@@ -1,0 +1,6 @@
+{
+  "name": "korea-3d-wgpu-map",
+  "private": true,
+  "type": "module",
+  "scripts": { "test": "node --test tests/geometry.test.js" }
+}
