@@ -19,11 +19,10 @@ export class MapRenderer {
     }
     /**
      * @param {HTMLCanvasElement} canvas
-     * @param {number} building_count
      * @returns {Promise<MapRenderer>}
      */
-    static create(canvas, building_count) {
-        const ret = wasm.maprenderer_create(canvas, building_count);
+    static create(canvas) {
+        const ret = wasm.maprenderer_create(canvas);
         return ret;
     }
     /**
@@ -45,14 +44,6 @@ export class MapRenderer {
      */
     resize(width, height) {
         wasm.maprenderer_resize(this.__wbg_ptr, width, height);
-    }
-    /**
-     * @param {Uint32Array} ids
-     */
-    select(ids) {
-        const ptr0 = passArray32ToWasm0(ids, wasm.__wbindgen_malloc);
-        const len0 = WASM_VECTOR_LEN;
-        wasm.maprenderer_select(this.__wbg_ptr, ptr0, len0);
     }
     /**
      * @param {Float32Array} values
@@ -947,12 +938,12 @@ function __wbg_get_imports() {
         },
         __wbindgen_generic_0000000000000003: function(arg0, arg1) {
             // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [NamedExternref("any")], shim_idx: 93, ret: Result(Unit), inner_ret: Some(Result(Unit)) }, mutable: true }) -> Externref`.
-            const ret = makeMutClosure(arg0, arg1, wasm_bindgen__convert__closures_____invoke__h20d05c87b40d7488_8);
+            const ret = makeMutClosure(arg0, arg1, wasm_bindgen__convert__closures_____invoke__h20d05c87b40d7488_7);
             return ret;
         },
         __wbindgen_generic_0000000000000004: function(arg0, arg1) {
             // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [NamedExternref("undefined")], shim_idx: 93, ret: Result(Unit), inner_ret: Some(Result(Unit)) }, mutable: true }) -> Externref`.
-            const ret = makeMutClosure(arg0, arg1, wasm_bindgen__convert__closures_____invoke__h20d05c87b40d7488_9);
+            const ret = makeMutClosure(arg0, arg1, wasm_bindgen__convert__closures_____invoke__h20d05c87b40d7488_8);
             return ret;
         },
         __wbindgen_generic_0000000000000005: function(arg0) {
@@ -1000,15 +991,15 @@ function wasm_bindgen__convert__closures_____invoke__h20d05c87b40d7488(arg0, arg
     }
 }
 
-function wasm_bindgen__convert__closures_____invoke__h20d05c87b40d7488_8(arg0, arg1, arg2) {
-    const ret = wasm.wasm_bindgen__convert__closures_____invoke__h20d05c87b40d7488_8(arg0, arg1, arg2);
+function wasm_bindgen__convert__closures_____invoke__h20d05c87b40d7488_7(arg0, arg1, arg2) {
+    const ret = wasm.wasm_bindgen__convert__closures_____invoke__h20d05c87b40d7488_7(arg0, arg1, arg2);
     if (ret[1]) {
         throw takeFromExternrefTable0(ret[0]);
     }
 }
 
-function wasm_bindgen__convert__closures_____invoke__h20d05c87b40d7488_9(arg0, arg1, arg2) {
-    const ret = wasm.wasm_bindgen__convert__closures_____invoke__h20d05c87b40d7488_9(arg0, arg1, arg2);
+function wasm_bindgen__convert__closures_____invoke__h20d05c87b40d7488_8(arg0, arg1, arg2) {
+    const ret = wasm.wasm_bindgen__convert__closures_____invoke__h20d05c87b40d7488_8(arg0, arg1, arg2);
     if (ret[1]) {
         throw takeFromExternrefTable0(ret[0]);
     }
@@ -1254,13 +1245,6 @@ function makeMutClosure(arg0, arg1, f) {
     };
     CLOSURE_DTORS.register(real, state, state);
     return real;
-}
-
-function passArray32ToWasm0(arg, malloc) {
-    const ptr = malloc(arg.length * 4, 4) >>> 0;
-    getUint32ArrayMemory0().set(arg, ptr / 4);
-    WASM_VECTOR_LEN = arg.length;
-    return ptr;
 }
 
 function passArrayF32ToWasm0(arg, malloc) {

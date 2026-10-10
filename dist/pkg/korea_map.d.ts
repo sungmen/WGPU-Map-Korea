@@ -5,10 +5,9 @@ export class MapRenderer {
     private constructor();
     free(): void;
     [Symbol.dispose](): void;
-    static create(canvas: HTMLCanvasElement, building_count: number): Promise<MapRenderer>;
+    static create(canvas: HTMLCanvasElement): Promise<MapRenderer>;
     render(values: Float32Array): boolean;
     resize(width: number, height: number): void;
-    select(ids: Uint32Array): void;
     upload_mesh(values: Float32Array): void;
 }
 
@@ -17,14 +16,13 @@ export type InitInput = RequestInfo | URL | Response | BufferSource | WebAssembl
 export interface InitOutput {
     readonly memory: WebAssembly.Memory;
     readonly __wbg_maprenderer_free: (a: number, b: number) => void;
-    readonly maprenderer_create: (a: any, b: number) => any;
+    readonly maprenderer_create: (a: any) => any;
     readonly maprenderer_render: (a: number, b: number, c: number) => [number, number, number];
     readonly maprenderer_resize: (a: number, b: number, c: number) => void;
-    readonly maprenderer_select: (a: number, b: number, c: number) => void;
     readonly maprenderer_upload_mesh: (a: number, b: number, c: number) => [number, number];
     readonly wasm_bindgen__convert__closures_____invoke__h20d05c87b40d7488: (a: number, b: number, c: any) => [number, number];
+    readonly wasm_bindgen__convert__closures_____invoke__h20d05c87b40d7488_7: (a: number, b: number, c: any) => [number, number];
     readonly wasm_bindgen__convert__closures_____invoke__h20d05c87b40d7488_8: (a: number, b: number, c: any) => [number, number];
-    readonly wasm_bindgen__convert__closures_____invoke__h20d05c87b40d7488_9: (a: number, b: number, c: any) => [number, number];
     readonly wasm_bindgen__convert__closures_____invoke__h4014f88214cb1ee3: (a: number, b: number, c: any) => [number, number];
     readonly wasm_bindgen__convert__closures_____invoke__h69f433ac91ed2081: (a: number, b: number, c: any, d: any) => void;
     readonly __wbindgen_malloc: (a: number, b: number) => number;

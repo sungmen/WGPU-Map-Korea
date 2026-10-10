@@ -1,48 +1,64 @@
 <!doctype html>
 <html lang="ko">
 <head>
-  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-  <meta name="theme-color" content="#111e29"><meta name="description" content="기준역 주변 건물을 드래그해 대략적인 높이를 살펴보는 3D 지도 베타.">
-  <title>기준역 · 건물 높이 탐색</title>
-  <link rel="stylesheet" href="./style.css">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#ffffff">
+<meta name="description" content="일반 지도와 위성지도 위에 입체 건물을 겹쳐 보는 기준역 지도 베타.">
+<title>기준역 지도</title>
+<link rel="stylesheet" href="./vendor/maplibre-gl.css"><link rel="stylesheet" href="./style.css">
 </head>
 <body>
-<header class="header">
-  <a class="brand" href="./" aria-label="건물 높이 탐색 홈"><span class="brand-icon">▥</span><span>HEIGHT <b>ATLAS</b></span><span class="beta">BETA</span></a>
-  <div class="location"><span class="line-badge">5</span><span>기준역 <span class="muted">/ 서울</span></span></div>
-  <div class="live"><i id="status-dot"></i><span id="status">지도를 준비하고 있습니다</span></div>
-</header>
-<main class="layout">
-  <aside class="sidebar">
-    <div class="intro"><div class="eyebrow">SEOUL</div><h1>우리 동네,<br>얼마나 높을까<span>?</span></h1><p>지도에서 영역을 드래그해<br>주변 건물의 높이를 살펴보세요.</p></div>
-    <div class="area-card"><span class="line-badge">5</span><div><b>기준역 주변</b><small>역 중심 약 2.2 × 2.2km</small></div><span class="area-icon">⌖</span></div>
-    <section class="summary" aria-label="선택 영역 높이 요약">
-      <div class="section-title"><h2 id="scope-title">전체 지역</h2><button id="clear" class="text-button" hidden>선택 해제</button></div>
-      <div class="big-stat"><strong id="total">—</strong><span>개의 건물</span></div>
-      <div class="coverage"><span id="coverage-bar"></span></div>
-      <div class="counts"><span><i class="swatch registered"></i>등록 <b id="registered-count">—</b></span><span><i class="swatch estimated"></i>추정 <b id="estimated-count">—</b></span><span><i class="swatch unknown"></i>정보 없음 <b id="unknown-count">—</b></span></div>
-      <div class="metrics"><div><span>등록 높이 최고</span><b id="max-height">—</b></div><div><span>등록 높이 평균</span><b id="average-height">—</b></div></div>
-      <p class="sample-note" id="sample-note">높이 등록값이 있는 건물 기준</p>
-    </section>
-    <section class="distribution"><div class="section-title"><h2>높이 분포</h2><span>등록 + 추정</span></div><div class="histogram" id="histogram"></div><div class="histogram-labels"><span>0–10m</span><span>10–30m</span><span>30–60m</span><span>60m+</span></div></section>
-    <section class="building-section"><div class="section-title"><h2 id="list-title">높은 건물 둘러보기</h2><span id="list-note">최대 40개</span></div><div id="building-list" class="building-list"></div></section>
-    <div class="data-note"><b>대략적인 높이를 확인하는 베타입니다.</b><p>등록값은 OpenStreetMap 데이터입니다.<br>추정값은 지상층수 × 3.0m로 계산합니다.<br>지면 높이와 옥상 구조물은 반영하지 않습니다.</p><a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">© OpenStreetMap contributors · Geofabrik</a><span>데이터 기준 2026.10.09</span></div>
-  </aside>
-  <section class="map-section" aria-label="기준역 3D 건물 높이 지도">
-    <canvas id="map" tabindex="0" aria-label="영역 선택 모드에서 마우스로 드래그하세요. 이동 모드에서 드래그하면 지도가 이동합니다."></canvas>
-    <div id="labels" class="labels" aria-hidden="true"></div>
-    <div class="map-toolbar"><div class="mode-switch"><button id="select-mode" class="active" aria-pressed="true"><span>▧</span> 영역 선택</button><button id="pan-mode" aria-pressed="false"><span>✥</span> 지도 이동</button></div><button id="example" class="example-button">역 주변 선택</button></div>
-    <div class="map-caption"><span class="caption-dot"></span><b>기준역</b><span>실제 건물 외곽선 기반</span></div>
-    <div class="view-controls"><button id="view-3d" class="active" aria-pressed="true">3D</button><button id="view-2d" aria-pressed="false">2D</button></div>
-    <div class="zoom-controls"><button id="zoom-in" aria-label="확대">+</button><button id="zoom-out" aria-label="축소">−</button><span></span><button id="reset" aria-label="역 중심으로 돌아가기">⌖</button></div>
-    <div id="selection-box" class="selection-box" hidden><span>영역을 놓아 높이 확인</span></div>
-    <div id="detail" class="detail-card" hidden></div>
-    <div class="legend"><span><i class="swatch registered"></i>등록 높이</span><span><i class="swatch estimated"></i>층수 추정</span><span><i class="swatch unknown"></i>정보 없음</span><span><i class="swatch selected"></i>선택한 건물</span></div>
-    <div class="map-footer"><div class="scale"><span id="scale-label">200m</span><i id="scale-bar"></i></div><span class="map-hint" id="map-hint">영역을 드래그하세요 · 휠로 확대·축소 · 건물 클릭</span><span class="north">↑ N</span></div>
-    <div id="loading" class="loading"><div class="spinner"></div><b>기준역 주변을 불러오는 중</b><span>실제 건물 데이터를 준비하고 있어요</span></div>
-    <div id="error" class="error-panel" hidden role="alert"></div>
+<main class="map-app" aria-label="일반 지도와 위성지도">
+  <div id="basemap" aria-label="기준역 주변 지도"></div>
+  <canvas id="buildings" aria-label="지도 위 입체 건물" aria-hidden="true"></canvas>
+  <header class="location-card">
+    <div class="location-icon" aria-hidden="true">⌖</div>
+    <div><h1>기준역 주변</h1><p>서울특별시 <span class="beta">베타</span></p></div>
+    <button id="home" class="home-button" aria-label="기준역 중심으로 이동" title="기준역 중심으로 이동">↗</button>
+  </header>
+  <div class="top-controls">
+    <div class="segmented basemap-switch" role="group" aria-label="배경지도 선택">
+      <button id="normal-map" class="active" aria-pressed="true">일반 지도</button>
+      <button id="satellite-map" aria-pressed="false">위성지도</button>
+    </div>
+    <button id="layer-toggle" class="layer-button active" aria-pressed="true" disabled><span aria-hidden="true">▥</span> 입체 건물 <span class="toggle-track"><i></i></span></button>
+  </div>
+  <div class="right-controls">
+    <div class="segmented view-switch" role="group" aria-label="지도 시점">
+      <button id="view-2d" aria-pressed="false">2D</button>
+      <button id="view-3d" class="active" aria-pressed="true">3D</button>
+    </div>
+    <div class="navigation-card">
+      <button id="north" aria-label="북쪽으로 방향 초기화"><span id="compass">↑</span><small>N</small></button>
+      <span class="divider"></span>
+      <button id="zoom-in" aria-label="지도 확대">+</button>
+      <button id="zoom-out" aria-label="지도 축소">−</button>
+    </div>
+    <button id="settings-toggle" class="square-button" aria-label="지도 표시 설정" aria-expanded="false">☷</button>
+  </div>
+  <section id="settings" class="settings-card" hidden aria-label="지도 표시 설정">
+    <div class="card-heading"><h2>지도 표시</h2><button id="settings-close" aria-label="설정 닫기">×</button></div>
+    <label for="pitch">기울기 <output id="pitch-value">45°</output></label>
+    <input id="pitch" type="range" min="0" max="60" value="45">
+    <label for="transparency">건물 투명도 <output id="transparency-value">20%</output></label>
+    <input id="transparency" type="range" min="0" max="70" value="20">
+    <label class="checkbox-label"><input id="show-coverage" type="checkbox">입체 건물 제공 범위 표시</label>
   </section>
+  <div class="bottom-info">
+    <span class="status-dot" id="status-dot"></span><span id="status" role="status">지도를 불러오는 중</span>
+    <button id="info-toggle" aria-label="지도 안내" aria-expanded="false">ⓘ</button>
+  </div>
+  <section id="info" class="info-card" hidden aria-label="지도 안내">
+    <div class="card-heading"><h2>지도 안내</h2><button id="info-close" aria-label="안내 닫기">×</button></div>
+    <p>드래그로 이동하고 휠로 확대·축소하세요. 오른쪽 버튼으로 2D·3D 시점을 전환할 수 있습니다.</p>
+    <p>3D에서는 오른쪽 버튼으로 드래그해 방향과 기울기를 조절할 수 있습니다.</p>
+    <p>입체 건물은 기준역 주변 약 2.2 × 2.2km 구간에 제공됩니다. 높이 자료가 없는 건물은 낮은 외곽선으로 표시됩니다.</p>
+    <p class="muted">건물은 OpenStreetMap 외곽선과 높이·층수를 사용합니다. 배경영상과 취득 시점이 달라 위치·형상이 일부 다를 수 있습니다. 지형 높이는 아직 반영하지 않습니다.</p>
+    <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">건물 데이터 © OpenStreetMap contributors / Geofabrik</a>
+  </section>
+  <div id="loading" class="loading"><span class="spinner"></span>지도를 준비하고 있습니다</div>
+  <div id="message" class="message" hidden role="alert"></div>
 </main>
-<div id="announcement" class="sr-only" aria-live="polite"></div>
 <script type="module" src="./main.js"></script>
-</body></html>
+</body>
+</html>

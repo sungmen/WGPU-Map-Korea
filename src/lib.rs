@@ -10,13 +10,11 @@ pub struct MapRenderer {
     config: wgpu::SurfaceConfiguration,
     pipeline: wgpu::RenderPipeline,
     uniforms: wgpu::Buffer,
-    flags: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
     vertices: Option<wgpu::Buffer>,
     vertex_count: u32,
     depth: wgpu::TextureView,
     color: wgpu::TextureView,
-    flag_count: usize,
 }
 
 fn error(message: impl std::fmt::Display) -> JsValue { JsValue::from_str(&message.to_string()) }
@@ -33,7 +31,7 @@ fn attachment(device: &wgpu::Device, config: &wgpu::SurfaceConfiguration, depth:
 
 #[wasm_bindgen]
 impl MapRenderer {
-    pub async fn create(canvas: HtmlCanvasElement, building_count: u32) -> Result<MapRenderer, JsValue> {
+    pub async fn create(canvas: HtmlCanvasElement) -> Result<MapRenderer, JsValue> {
         console_error_panic_hook::set_once();
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
             backends: wgpu::Backends::BROWSER_WEBGPU,
@@ -45,10 +43,11 @@ impl MapRenderer {
             ..Default::default()
         }).await.map_err(error)?;
         let (device, queue) = adapter.request_device(&wgpu::DeviceDescriptor {
-            label: Some("Korea height map"), ..Default::default()
+            label: Some("Korea building overlay"), ..Default::default()
         }).await.map_err(error)?;
-        let config = surface.get_default_config(&adapter, canvas.width().max(1), canvas.height().max(1))
+        let mut config = surface.get_default_config(&adapter, canvas.width().max(1), canvas.height().max(1))
             .ok_or_else(|| error("지도 화면을 초기화할 수 없습니다."))?;
+        config.alpha_mode = wgpu::CompositeAlphaMode::PreMultiplied;
         surface.configure(&device,&config);
         let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -61,7 +60,7 @@ impl MapRenderer {
                 buffers: &[Some(wgpu::VertexBufferLayout { array_stride:40, step_mode:wgpu::VertexStepMode::Vertex, attributes:&attributes })],
                 compilation_options:Default::default() },
             fragment: Some(wgpu::FragmentState { module:&shader, entry_point:Some("fs_main"),
-                targets:&[Some(wgpu::ColorTargetState { format:config.format, blend:None, write_mask:wgpu::ColorWrites::ALL })],
+                targets:&[Some(wgpu::ColorTargetState { format:config.format, blend:Some(wgpu::BlendState::ALPHA_BLENDING), write_mask:wgpu::ColorWrites::ALL })],
                 compilation_options:Default::default() }),
             primitive: wgpu::PrimitiveState { cull_mode:None, ..Default::default() },
             depth_stencil: Some(wgpu::DepthStencilState { format:wgpu::TextureFormat::Depth24Plus,
@@ -71,32 +70,21 @@ impl MapRenderer {
         });
         let uniforms=device.create_buffer(&wgpu::BufferDescriptor { label:Some("Camera"), size:80,
             usage:wgpu::BufferUsages::UNIFORM|wgpu::BufferUsages::COPY_DST,mapped_at_creation:false });
-        let flag_count=building_count as usize+1;
-        let flags=device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label:Some("Selection flags"),
-            contents:&vec![0u8;flag_count*4], usage:wgpu::BufferUsages::STORAGE|wgpu::BufferUsages::COPY_DST });
         let bind_group=device.create_bind_group(&wgpu::BindGroupDescriptor { label:Some("Map settings"),
             layout:&pipeline.get_bind_group_layout(0), entries:&[
-                wgpu::BindGroupEntry { binding:0,resource:uniforms.as_entire_binding() },
-                wgpu::BindGroupEntry { binding:1,resource:flags.as_entire_binding() }] });
+                wgpu::BindGroupEntry { binding:0,resource:uniforms.as_entire_binding() }] });
         let depth=attachment(&device,&config,true);
         let color=attachment(&device,&config,false);
         if let Some(issue)=validation.pop().await { return Err(error(issue)); }
-        Ok(Self { surface,device,queue,config,pipeline,uniforms,flags,bind_group,vertices:None,vertex_count:0,depth,color,flag_count })
+        Ok(Self { surface,device,queue,config,pipeline,uniforms,bind_group,vertices:None,vertex_count:0,depth,color })
     }
 
     pub fn upload_mesh(&mut self, values: &[f32]) -> Result<(),JsValue> {
         if values.len()%10!=0 || values.is_empty() { return Err(error("Invalid map mesh")); }
         self.vertices=Some(self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label:Some("Roads and buildings"), contents:&float_bytes(values),usage:wgpu::BufferUsages::VERTEX }));
+            label:Some("Building roofs and walls"), contents:&float_bytes(values),usage:wgpu::BufferUsages::VERTEX }));
         self.vertex_count=(values.len()/10) as u32;
         Ok(())
-    }
-
-    pub fn select(&self, ids: &[u32]) {
-        let mut values=vec![0u32;self.flag_count];
-        for &id in ids { if (id as usize)<self.flag_count { values[id as usize]=1; } }
-        let bytes:Vec<u8>=values.iter().flat_map(|v|v.to_le_bytes()).collect();
-        self.queue.write_buffer(&self.flags,0,&bytes);
     }
 
     pub fn resize(&mut self,width:u32,height:u32) {
@@ -122,7 +110,7 @@ impl MapRenderer {
             let mut pass=encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label:Some("Map render"),color_attachments:&[Some(wgpu::RenderPassColorAttachment {
                     view:&self.color,depth_slice:None,resolve_target:Some(&view),ops:wgpu::Operations {
-                        load:wgpu::LoadOp::Clear(wgpu::Color {r:0.72,g:0.77,b:0.79,a:1.0}),store:wgpu::StoreOp::Store }} )],
+                        load:wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),store:wgpu::StoreOp::Store }} )],
                 depth_stencil_attachment:Some(wgpu::RenderPassDepthStencilAttachment { view:&self.depth,
                     depth_ops:Some(wgpu::Operations {load:wgpu::LoadOp::Clear(1.0),store:wgpu::StoreOp::Store}),stencil_ops:None }),
                 ..Default::default()

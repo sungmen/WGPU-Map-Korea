@@ -8,9 +8,8 @@ from pathlib import Path
 import re
 import sys
 
-import osmium
 import shapely
-from shapely.geometry import shape, Polygon, LineString, box
+from shapely.geometry import Polygon, box
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT.parent / 'data/south-korea'
@@ -20,14 +19,20 @@ LON, LAT = 126.9779692, 37.5662952  # OSM station node 0.
 MX, MY = 111320 * math.cos(math.radians(LAT)), 111320
 LIMIT = 1100
 CLIP = box(-LIMIT, -LIMIT, LIMIT, LIMIT)
+CIRCUMFERENCE = 2 * math.pi * 6371008.8  # Same sphere as MapLibre.
+SCALE = 1 / (CIRCUMFERENCE * math.cos(math.radians(LAT)))
+ORIGIN_X = (LON + 180) / 360
+ORIGIN_Y = (1 - math.log(math.tan(math.pi / 4 + math.radians(LAT) / 2)) / math.pi) / 2
 vertices = array('f')
-buildings, roads, places = [], [], []
+buildings = []
 counts = Counter()
 
 
 def local(coordinate):
     # X east, Y height, Z south, a right-handed world for the camera.
-    return [(coordinate[0] - LON) * MX, -(coordinate[1] - LAT) * MY]
+    x = (coordinate[0] + 180) / 360
+    y = (1 - math.log(math.tan(math.pi / 4 + math.radians(coordinate[1]) / 2)) / math.pi) / 2
+    return [(x - ORIGIN_X) / SCALE, (y - ORIGIN_Y) / SCALE]
 
 
 def polygon_mesh(polygon, height, color, identifier, base=0.0, walls=True):
@@ -56,46 +61,6 @@ def polygon_mesh(polygon, height, color, identifier, base=0.0, walls=True):
                 vertices.extend([p[0],y,p[1], *normal, *color, identifier])
 
 
-polygon_mesh(CLIP, -0.1, [0.72,0.77,0.79], 0, walls=False)
-# Fine ground grid gives scale without requiring third-party map tiles.
-for axis in range(-1000,1001,100):
-    polygon_mesh(box(axis-0.3,-LIMIT,axis+0.3,LIMIT),0,[0.64,0.70,0.73],0,walls=False)
-    polygon_mesh(box(-LIMIT,axis-0.3,LIMIT,axis+0.3),0,[0.64,0.70,0.73],0,walls=False)
-
-
-class Context(osmium.SimpleHandler):
-    def way(self, way):
-        highway = way.tags.get('highway')
-        green = way.tags.get('leisure') in ('park','garden','pitch') or way.tags.get('landuse') in ('forest','grass','recreation_ground')
-        if not highway and not green:
-            return
-        try:
-            # First check a node without copying entire remote ways.
-            if not any(abs((n.lon-LON)*MX)<LIMIT+100 and abs((n.lat-LAT)*MY)<LIMIT+100 for n in way.nodes):
-                return
-            coords = [local([n.lon,n.lat]) for n in way.nodes]
-        except (osmium.InvalidLocationError, RuntimeError):
-            return
-        if green and len(coords)>=4 and coords[0]==coords[-1]:
-            polygon = shapely.make_valid(Polygon(coords)).intersection(CLIP)
-            polygon_mesh(polygon,0.05,[0.38,0.57,0.42],0,walls=False)
-            if way.tags.get('name'):
-                center=polygon.centroid
-                if not center.is_empty:
-                    places.append(dict(name=way.tags['name'],x=round(center.x,1),z=round(center.y,1),kind='park'))
-        if highway and len(coords)>=2:
-            width={'primary':24,'secondary':20,'tertiary':14,'residential':8,'service':5,'footway':2,'path':2,'cycleway':2,'living_street':5,'trunk':26,'motorway':26}.get(highway,4)
-            line=LineString(coords).intersection(CLIP)
-            if line.is_empty:
-                return
-            polygon_mesh(line.buffer(width/2,cap_style='flat',join_style='round'),0.1,[0.90,0.92,0.92],0,walls=False)
-            if highway in ('primary','secondary','tertiary'):
-                polygon_mesh(line.buffer(0.45,cap_style='flat'),0.12,[0.69,0.67,0.56],0,walls=False)
-            roads.append(dict(id=way.id,name=way.tags.get('name'),type=highway))
-
-
-print('Extracting real roads and parks…',flush=True)
-Context().apply_file(str(SOURCE/'raw/osm/south-korea-261009.osm.pbf'), locations=True, idx='flex_mem')
 print('Extracting building footprints…',flush=True)
 with (SOURCE/'processed/buildings.geojson').open() as source:
     next(source)
@@ -128,7 +93,7 @@ with (SOURCE/'processed/buildings.geojson').open() as source:
         else:
             height,kind=1.5,'unknown'  # Display marker only; excluded from statistics.
         identifier=len(buildings)+1
-        color={'registered':[0.05,0.47,0.44],'estimated':[0.70,0.38,0.15],'unknown':[0.39,0.46,0.49]}[kind]
+        color=[0.88,0.90,0.91] if kind!='unknown' else [0.72,0.77,0.79]
         valid_polygons=[]
         for geometry in polygons:
             parts=[geometry] if geometry.geom_type=='Polygon' else [p for p in geometry.geoms if p.geom_type=='Polygon']
@@ -147,9 +112,9 @@ if sys.byteorder!='little':
     vertices.byteswap()
 (OUT/'scene.bin').write_bytes(vertices.tobytes())
 metadata=dict(title='기준역 주변',center=dict(lon=LON,lat=LAT,osm_station_id=0),extent_m=LIMIT,
-              snapshot='2026-10-09',floor_height_m=3.0,buildings=buildings,places=places,
-              counts=dict(counts),roads=len(roads),vertices=len(vertices)//10,
+              snapshot='2026-10-09',floor_height_m=3.0,buildings=buildings,
+              counts=dict(counts),vertices=len(vertices)//10,mercator_units_per_meter=SCALE,
               source='© OpenStreetMap contributors / Geofabrik',license='ODbL 1.0',
-              projection='Local equirectangular approximation; X east, Y up, Z south. Flat ground.')
+              projection='Normalized Web Mercator relative to center, divided by mercator_units_per_meter; X east, Y up, Z south. Flat ground.')
 (OUT/'local.json').write_text(json.dumps(metadata,ensure_ascii=False,separators=(',',':'))+'\n')
-print(json.dumps(dict(counts=counts,buildings=len(buildings),roads=len(roads),vertices=len(vertices)//10,mesh_bytes=len(vertices)*4),ensure_ascii=False),flush=True)
+print(json.dumps(dict(counts=counts,buildings=len(buildings),vertices=len(vertices)//10,mesh_bytes=len(vertices)*4),ensure_ascii=False),flush=True)

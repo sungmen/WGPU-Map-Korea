@@ -2,5 +2,10 @@
   "name": "korea-3d-wgpu-map",
   "private": true,
   "type": "module",
-  "scripts": { "test": "node --test tests/geometry.test.js" }
+  "scripts": {
+    "test": "node --test tests/projection.test.js"
+  },
+  "dependencies": {
+    "maplibre-gl": "6.13.0"
+  }
 }
