@@ -39,7 +39,8 @@
   <section id="settings" class="settings-card" hidden aria-label="지도 표시 설정">
     <div class="card-heading"><h2>지도 표시</h2><button id="settings-close" aria-label="설정 닫기">×</button></div>
     <label for="pitch">기울기 <output id="pitch-value">45°</output></label>
-    <input id="pitch" type="range" min="0" max="60" value="45">
+    <input id="pitch" type="range" min="0" max="90" step="1" value="45" aria-describedby="pitch-guide">
+    <p id="pitch-guide" class="range-guide"><span>0° 위에서 보기</span><span>90° 수평으로 보기</span></p>
     <label for="transparency">건물 투명도 <output id="transparency-value">20%</output></label>
     <input id="transparency" type="range" min="0" max="70" value="20">
     <label class="checkbox-label"><input id="show-coverage" type="checkbox">입체 건물 제공 범위 표시</label>

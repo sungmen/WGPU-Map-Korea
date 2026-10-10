@@ -1,4 +1,5 @@
 @charset "UTF-8";
+.range-guide{display:flex;justify-content:space-between;gap:8px;margin:5px 0 15px;color:#6d7d8c;font-size:10px;line-height:1.5}
 :root{font-family:Arial,"Apple SD Gothic Neo","Malgun Gothic",sans-serif;color:#26323d;background:#e6e9e7;font-synthesis:none;--blue:#1675ee;--line:#e8edf1;--shadow:0 3px 15px #142b4518}
 *{box-sizing:border-box}html,body,.map-app{width:100%;height:100%;margin:0;overflow:hidden}button,input{font:inherit}button{cursor:pointer;border:0;background:#fff;color:inherit}button:disabled{cursor:wait;opacity:.6}button:focus-visible,input:focus-visible{outline:3px solid #7bb8ff;outline-offset:3px}button:hover{background:#f3f7fb}a{color:#52677a}[hidden]{display:none!important}
 #basemap,#buildings{position:absolute;inset:0;width:100%;height:100%}#buildings{z-index:2;pointer-events:none}

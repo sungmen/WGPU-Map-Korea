@@ -35,7 +35,7 @@ function failOverlay(error) {
 let map;
 try {map=new maplibre.Map({
   container:'basemap',center:[CENTER.lon,CENTER.lat],zoom:16.1,pitch:45,bearing:0,
-  minZoom:7,maxZoom:19,maxPitch:60,pixelRatio:Math.min(window.devicePixelRatio||1,2),
+  minZoom:7,maxZoom:19,maxPitch:90,pixelRatio:Math.min(window.devicePixelRatio||1,2),
   renderWorldCopies:false,attributionControl:false,fadeDuration:0,
   style:{
     version:8,projection:{type:'mercator'},
