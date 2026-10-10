@@ -1,5 +1,6 @@
 import * as maplibre from './vendor/maplibre-gl.mjs';
 import {overlayMatrix,localToLngLat} from './projection.js';
+import {skyAt} from './sky.js';
 const $=s=>document.querySelector(s);
 const CENTER={lon:126.9779692,lat:37.5662952};
 const canvas=$('#buildings');
@@ -35,10 +36,10 @@ function failOverlay(error) {
 let map;
 try {map=new maplibre.Map({
   container:'basemap',center:[CENTER.lon,CENTER.lat],zoom:16.1,pitch:45,bearing:0,
-  minZoom:7,maxZoom:19,maxPitch:90,pixelRatio:Math.min(window.devicePixelRatio||1,2),
+  minZoom:7,maxZoom:19,maxPitch:80,pixelRatio:Math.min(window.devicePixelRatio||1,2),
   renderWorldCopies:false,attributionControl:false,fadeDuration:0,
   style:{
-    version:8,projection:{type:'mercator'},
+    version:8,projection:{type:'mercator'},sky:skyAt(),
     sources:{
       normal:{type:'raster',tiles:['https://tile.openstreetmap.org/{z}/{x}/{y}.png'],tileSize:256,maxzoom:19,
         attribution:'© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap contributors</a>'},
@@ -61,6 +62,11 @@ map.addControl(new maplibre.AttributionControl({compact:false,
 const station=document.createElement('div');station.className='station-marker';
 station.innerHTML='<span class="station-line">5</span><span class="station-name">기준역</span>';
 new maplibre.Marker({element:station,anchor:'left',offset:[6,0]}).setLngLat([CENTER.lon,CENTER.lat]).addTo(map);
+function updateSky() {
+  if(mapReady&&!document.hidden)map.setSky(skyAt());
+}
+setInterval(updateSky,60000);
+document.addEventListener('visibilitychange',updateSky);
 function resizeOverlay() {
   const target=map.getCanvas(),width=target.width,height=target.height;
   if(canvas.width!==width||canvas.height!==height) {
@@ -94,7 +100,7 @@ function coverage() {
     paint:{'line-color':'#1675ee','line-width':2,'line-dasharray':[3,2],'line-opacity':.75}});
 }
 map.on('load',async()=>{
-  mapReady=true;$('#loading').hidden=true;updateStatus();
+  mapReady=true;$('#loading').hidden=true;updateStatus();updateSky();
   try {
     if(!navigator.gpu)throw new Error('WebGPU unavailable');
     const [module,jsonResponse,meshResponse]=await Promise.all([

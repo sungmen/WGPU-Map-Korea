@@ -39,8 +39,8 @@
   <section id="settings" class="settings-card" hidden aria-label="지도 표시 설정">
     <div class="card-heading"><h2>지도 표시</h2><button id="settings-close" aria-label="설정 닫기">×</button></div>
     <label for="pitch">기울기 <output id="pitch-value">45°</output></label>
-    <input id="pitch" type="range" min="0" max="90" step="1" value="45" aria-describedby="pitch-guide">
-    <p id="pitch-guide" class="range-guide"><span>0° 위에서 보기</span><span>90° 수평으로 보기</span></p>
+    <input id="pitch" type="range" min="0" max="80" step="1" value="45" aria-describedby="pitch-guide">
+    <p id="pitch-guide" class="range-guide"><span>0° 위에서 보기</span><span>80° 낮은 시점</span></p>
     <label for="transparency">건물 투명도 <output id="transparency-value">20%</output></label>
     <input id="transparency" type="range" min="0" max="70" value="20">
     <label class="checkbox-label"><input id="show-coverage" type="checkbox">입체 건물 제공 범위 표시</label>
@@ -53,6 +53,7 @@
     <div class="card-heading"><h2>지도 안내</h2><button id="info-close" aria-label="안내 닫기">×</button></div>
     <p>드래그로 이동하고 휠로 확대·축소하세요. 오른쪽 버튼으로 2D·3D 시점을 전환할 수 있습니다.</p>
     <p>3D에서는 오른쪽 버튼으로 드래그해 방향과 기울기를 조절할 수 있습니다.</p>
+    <p>기울기는 최대 80°까지 조절할 수 있습니다. 하늘 색은 한국 시간에 따라 낮·저녁·밤 색상으로 자동 변경됩니다.</p>
     <p>입체 건물은 기준역 주변 약 2.2 × 2.2km 구간에 제공됩니다. 높이 자료가 없는 건물은 낮은 외곽선으로 표시됩니다.</p>
     <p class="muted">건물은 OpenStreetMap 외곽선과 높이·층수를 사용합니다. 배경영상과 취득 시점이 달라 위치·형상이 일부 다를 수 있습니다. 지형 높이는 아직 반영하지 않습니다.</p>
     <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">건물 데이터 © OpenStreetMap contributors / Geofabrik</a>
