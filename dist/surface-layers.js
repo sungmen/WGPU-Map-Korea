@@ -25,6 +25,7 @@ export function syncSurfaceLayers(layers,renderer,{regional,urban,cityMetadata,c
       layer.uploadedMesh=mesh;
       layer.meshUploaded=true;
     }
+    renderer.set_layer_group?.(layer.gpuId,layer.id==='subway'?20:layer.id==='terrain'||layer.id==='city'||layer.id==='buildings'?0:layer.gpuId);
     renderer.set_layer_visible(layer.gpuId,layer.selected);
   }
 }

@@ -422,7 +422,7 @@ function loadLayer(layer) {
 rendererLifecycle=createRendererLifecycle({
   async create() {
     if(!navigator.gpu)throw new Error('WebGPU unavailable');
-    rendererModule??=await import('./pkg/korea_map.js');
+    rendererModule??=await import('./pkg/korea_map.js?v=scene-depth-20261012');
     wasmReady??=rendererModule.default().catch(error=>{wasmReady=undefined;throw error;});await wasmReady;
     resizeOverlay();return rendererModule.MapRenderer.create(canvas);
   },

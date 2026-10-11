@@ -51,3 +51,14 @@ test('downloaded mutable assets revalidate and gzip meshes and JSON decode befor
     await assert.rejects(()=>fetchJson('data/missing.json'),/404/);
   }finally {globalThis.fetch=previous;}
 });
+test('decoded stream limits reject oversized gzip and short files before GPU upload',async()=>{
+  const previous=globalThis.fetch;
+  try {
+    globalThis.fetch=async()=>new Response(gzipSync(new Uint8Array(360)));
+    await assert.rejects(()=>fetchMesh('large.bin.gz',{byteLength:120}),/용량/);
+    await assert.rejects(()=>fetchMesh('large.bin.gz',{maxBytes:240}),/용량/);
+    globalThis.fetch=async()=>new Response(new Uint8Array(120));
+    await assert.rejects(()=>fetchMesh('short.bin',{byteLength:240}),/용량/);
+    await assert.rejects(()=>fetchMesh('invalid.bin',{byteLength:-1}),/명세/);
+  }finally {globalThis.fetch=previous;}
+});
