@@ -1,3 +1,5 @@
+pub mod cpu_mesh;
+pub use cpu_mesh::CpuMesh;
 pub mod gpu_pipeline;
 pub mod render_plan;
 #[cfg(target_arch = "wasm32")]

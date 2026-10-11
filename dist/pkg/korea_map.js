@@ -1,5 +1,86 @@
 /* @ts-self-types="./korea_map.d.ts" */
 
+export class CpuMesh {
+    __destroy_into_raw() {
+        const ptr = this.__wbg_ptr;
+        this.__wbg_ptr = 0;
+        CpuMeshFinalization.unregister(this);
+        return ptr;
+    }
+    free() {
+        const ptr = this.__destroy_into_raw();
+        wasm.__wbg_cpumesh_free(ptr, 0);
+    }
+    /**
+     * @returns {number}
+     */
+    byte_length() {
+        const ret = wasm.cpumesh_byte_length(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
+     * @returns {number}
+     */
+    cpu_bytes() {
+        const ret = wasm.cpumesh_cpu_bytes(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
+     * @returns {number}
+     */
+    length() {
+        const ret = wasm.cpumesh_length(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
+     * @param {Float32Array} values
+     * @param {number} expected_bytes
+     * @param {number} expected_vertices
+     * @param {number} max_bytes
+     * @param {Uint32Array} ids
+     */
+    constructor(values, expected_bytes, expected_vertices, max_bytes, ids) {
+        const ptr0 = passArrayF32ToWasm0(values, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ptr1 = passArray32ToWasm0(ids, wasm.__wbindgen_malloc);
+        const len1 = WASM_VECTOR_LEN;
+        const ret = wasm.cpumesh_new(ptr0, len0, expected_bytes, expected_vertices, max_bytes, ptr1, len1);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        this.__wbg_ptr = ret[0];
+        CpuMeshFinalization.register(this, this.__wbg_ptr, this);
+        return this;
+    }
+    /**
+     * Result pairs are [ID, nearest WebGPU depth]. All overlapping IDs remain.
+     * @param {Float32Array} matrix
+     * @param {number} x
+     * @param {number} y
+     * @param {number} width
+     * @param {number} height
+     * @returns {Float64Array}
+     */
+    pick(matrix, x, y, width, height) {
+        const ptr0 = passArrayF32ToWasm0(matrix, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.cpumesh_pick(this.__wbg_ptr, ptr0, len0, x, y, width, height);
+        var v2 = getArrayF64FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 8, 8);
+        return v2;
+    }
+    /**
+     * @returns {Uint32Array}
+     */
+    pick_stats() {
+        const ret = wasm.cpumesh_pick_stats(this.__wbg_ptr);
+        var v1 = getArrayU32FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
+        return v1;
+    }
+}
+if (Symbol.dispose) CpuMesh.prototype[Symbol.dispose] = CpuMesh.prototype.free;
+
 export class MapRenderer {
     static __wrap(ptr) {
         const obj = Object.create(MapRenderer.prototype);
@@ -173,6 +254,19 @@ export class MapRenderer {
         const ptr0 = passArrayF32ToWasm0(values, wasm.__wbindgen_malloc);
         const len0 = WASM_VECTOR_LEN;
         const ret = wasm.maprenderer_update_layer(this.__wbg_ptr, id, ptr0, len0, opacity, emissive);
+        if (ret[1]) {
+            throw takeFromExternrefTable0(ret[0]);
+        }
+    }
+    /**
+     * @param {number} id
+     * @param {CpuMesh} mesh
+     * @param {number} opacity
+     * @param {boolean} emissive
+     */
+    upload_cpu_layer(id, mesh, opacity, emissive) {
+        _assertClass(mesh, CpuMesh);
+        const ret = wasm.maprenderer_upload_cpu_layer(this.__wbg_ptr, id, mesh.__wbg_ptr, opacity, emissive);
         if (ret[1]) {
             throw takeFromExternrefTable0(ret[0]);
         }
@@ -1123,12 +1217,12 @@ function __wbg_get_imports() {
         },
         __wbindgen_generic_0000000000000004: function(arg0, arg1) {
             // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [NamedExternref("any")], shim_idx: 96, ret: Result(Unit), inner_ret: Some(Result(Unit)) }, mutable: true }) -> Externref`.
-            const ret = makeMutClosure(arg0, arg1, wasm_bindgen__convert__closures_____invoke__h42ce7dfe5b11e720_23);
+            const ret = makeMutClosure(arg0, arg1, wasm_bindgen__convert__closures_____invoke__h42ce7dfe5b11e720_30);
             return ret;
         },
         __wbindgen_generic_0000000000000005: function(arg0, arg1) {
             // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [NamedExternref("undefined")], shim_idx: 96, ret: Result(Unit), inner_ret: Some(Result(Unit)) }, mutable: true }) -> Externref`.
-            const ret = makeMutClosure(arg0, arg1, wasm_bindgen__convert__closures_____invoke__h42ce7dfe5b11e720_24);
+            const ret = makeMutClosure(arg0, arg1, wasm_bindgen__convert__closures_____invoke__h42ce7dfe5b11e720_31);
             return ret;
         },
         __wbindgen_generic_0000000000000006: function(arg0) {
@@ -1180,15 +1274,15 @@ function wasm_bindgen__convert__closures_____invoke__h42ce7dfe5b11e720(arg0, arg
     }
 }
 
-function wasm_bindgen__convert__closures_____invoke__h42ce7dfe5b11e720_23(arg0, arg1, arg2) {
-    const ret = wasm.wasm_bindgen__convert__closures_____invoke__h42ce7dfe5b11e720_23(arg0, arg1, arg2);
+function wasm_bindgen__convert__closures_____invoke__h42ce7dfe5b11e720_30(arg0, arg1, arg2) {
+    const ret = wasm.wasm_bindgen__convert__closures_____invoke__h42ce7dfe5b11e720_30(arg0, arg1, arg2);
     if (ret[1]) {
         throw takeFromExternrefTable0(ret[0]);
     }
 }
 
-function wasm_bindgen__convert__closures_____invoke__h42ce7dfe5b11e720_24(arg0, arg1, arg2) {
-    const ret = wasm.wasm_bindgen__convert__closures_____invoke__h42ce7dfe5b11e720_24(arg0, arg1, arg2);
+function wasm_bindgen__convert__closures_____invoke__h42ce7dfe5b11e720_31(arg0, arg1, arg2) {
+    const ret = wasm.wasm_bindgen__convert__closures_____invoke__h42ce7dfe5b11e720_31(arg0, arg1, arg2);
     if (ret[1]) {
         throw takeFromExternrefTable0(ret[0]);
     }
@@ -1263,6 +1357,9 @@ const __wbindgen_enum_GpuVertexFormat = ["uint8", "uint8x2", "uint8x4", "sint8",
 
 
 const __wbindgen_enum_GpuVertexStepMode = ["vertex", "instance"];
+const CpuMeshFinalization = (typeof FinalizationRegistry === 'undefined')
+    ? { register: () => {}, unregister: () => {} }
+    : new FinalizationRegistry(ptr => wasm.__wbg_cpumesh_free(ptr, 1));
 const MapRendererFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_maprenderer_free(ptr, 1));
@@ -1271,6 +1368,12 @@ function addToExternrefTable0(obj) {
     const idx = wasm.__externref_table_alloc();
     wasm.__wbindgen_externrefs.set(idx, obj);
     return idx;
+}
+
+function _assertClass(instance, klass) {
+    if (!(instance instanceof klass)) {
+        throw new Error(`expected instance of ${klass.name}`);
+    }
 }
 
 const CLOSURE_DTORS = (typeof FinalizationRegistry === 'undefined')
@@ -1342,6 +1445,11 @@ function debugString(val) {
     return className;
 }
 
+function getArrayF64FromWasm0(ptr, len) {
+    ptr = ptr >>> 0;
+    return getFloat64ArrayMemory0().subarray(ptr / 8, ptr / 8 + len);
+}
+
 function getArrayJsValueViewFromWasm0(ptr, len) {
     ptr = ptr >>> 0;
     const mem = getDataViewMemory0();
@@ -1376,6 +1484,14 @@ function getFloat32ArrayMemory0() {
         cachedFloat32ArrayMemory0 = new Float32Array(wasm.memory.buffer);
     }
     return cachedFloat32ArrayMemory0;
+}
+
+let cachedFloat64ArrayMemory0 = null;
+function getFloat64ArrayMemory0() {
+    if (cachedFloat64ArrayMemory0 === null || cachedFloat64ArrayMemory0.byteLength === 0) {
+        cachedFloat64ArrayMemory0 = new Float64Array(wasm.memory.buffer);
+    }
+    return cachedFloat64ArrayMemory0;
 }
 
 function getStringFromWasm0(ptr, len) {
@@ -1532,6 +1648,7 @@ function __wbg_finalize_init(instance, module) {
     wasmModule = module;
     cachedDataViewMemory0 = null;
     cachedFloat32ArrayMemory0 = null;
+    cachedFloat64ArrayMemory0 = null;
     cachedUint32ArrayMemory0 = null;
     cachedUint8ArrayMemory0 = null;
     wasm.__wbindgen_start();

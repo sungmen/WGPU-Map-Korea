@@ -88,6 +88,31 @@ impl MapRenderer {
         }
         Ok(bytes)
     }
+    fn upload_validated(&mut self,id:u32,values:&[f32],bounds:crate::render_plan::Bounds,opacity:f32,emissive:bool) -> Result<(),JsValue> {
+        self.ensure_device()?;
+        if !opacity.is_finite() || values.len() as u64*4>self.device.limits().max_buffer_size {return Err(error("Layer exceeds device limits"));}
+        let vertices=self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label:Some("Layer geometry"), contents:bytemuck::cast_slice(values),usage:wgpu::BufferUsages::VERTEX|wgpu::BufferUsages::COPY_DST });
+        let uniforms=self.device.create_buffer(&wgpu::BufferDescriptor {label:Some("Layer camera"),size:80,
+            usage:wgpu::BufferUsages::UNIFORM|wgpu::BufferUsages::COPY_DST,mapped_at_creation:false});
+        let mut flags=vec![0u32;SELECTION_CAPACITY];
+        if id==10 {for feature in &self.selected_features {flags[*feature as usize]=1;}}
+        let selection_flags=self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label:Some("Layer selected feature IDs"),contents:bytemuck::cast_slice(&flags),
+            usage:wgpu::BufferUsages::STORAGE|wgpu::BufferUsages::COPY_DST });
+        let bind_group=layer_bind_group(&self.device,&self.pipeline,&uniforms,&selection_flags);
+        let count=(values.len()/10) as u32;
+        let layer=RenderLayer {id,depth_group:id,occluder:false,in_view:true,bounds,last_uniforms:None,vertices,vertex_count:count,draw_vertex_count:count,uniforms,bind_group,
+            selection_flags,selectable:id==10,
+            visible:true,opacity:opacity.clamp(0.0,1.0),emissive,slope:false};
+        self.remove_layer(id)?;
+        self.layers.push(layer);
+        self.layers.sort_by_key(|layer|(layer.depth_group,layer.id));
+        self.vertex_allocations=self.vertex_allocations.saturating_add(1);
+        Ok(())
+    }
+
+
 }
 
 #[wasm_bindgen]
@@ -132,25 +157,11 @@ impl MapRenderer {
         self.ensure_device()?;
         if values.is_empty() {return self.remove_layer(id);}
         self.validate_mesh(values,opacity)?;
-        let vertices=self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label:Some("Layer geometry"), contents:bytemuck::cast_slice(values),usage:wgpu::BufferUsages::VERTEX|wgpu::BufferUsages::COPY_DST });
-        let uniforms=self.device.create_buffer(&wgpu::BufferDescriptor {label:Some("Layer camera"),size:80,
-            usage:wgpu::BufferUsages::UNIFORM|wgpu::BufferUsages::COPY_DST,mapped_at_creation:false});
-        let mut flags=vec![0u32;SELECTION_CAPACITY];
-        if id==10 {for feature in &self.selected_features {flags[*feature as usize]=1;}}
-        let selection_flags=self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label:Some("Layer selected feature IDs"),contents:bytemuck::cast_slice(&flags),
-            usage:wgpu::BufferUsages::STORAGE|wgpu::BufferUsages::COPY_DST });
-        let bind_group=layer_bind_group(&self.device,&self.pipeline,&uniforms,&selection_flags);
-        let count=(values.len()/10) as u32;
-        let layer=RenderLayer {id,depth_group:id,occluder:false,in_view:true,bounds:crate::render_plan::Bounds::from_mesh(values),last_uniforms:None,vertices,vertex_count:count,draw_vertex_count:count,uniforms,bind_group,
-            selection_flags,selectable:id==10,
-            visible:true,opacity:opacity.clamp(0.0,1.0),emissive,slope:false};
-        self.remove_layer(id)?;
-        self.layers.push(layer);
-        self.layers.sort_by_key(|layer|(layer.depth_group,layer.id));
-        self.vertex_allocations=self.vertex_allocations.saturating_add(1);
-        Ok(())
+        self.upload_validated(id,values,crate::render_plan::Bounds::from_mesh(values),opacity,emissive)
+    }
+
+    pub fn upload_cpu_layer(&mut self,id:u32,mesh:&crate::CpuMesh,opacity:f32,emissive:bool) -> Result<(),JsValue> {
+        self.upload_validated(id,mesh.values(),mesh.bounds(),opacity,emissive)
     }
 
     pub fn update_layer(&mut self,id:u32,values:&[f32],opacity:f32,emissive:bool) -> Result<(),JsValue> {

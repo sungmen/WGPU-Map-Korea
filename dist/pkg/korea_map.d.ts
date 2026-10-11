@@ -1,6 +1,20 @@
 /* tslint:disable */
 /* eslint-disable */
 
+export class CpuMesh {
+    free(): void;
+    [Symbol.dispose](): void;
+    byte_length(): number;
+    cpu_bytes(): number;
+    length(): number;
+    constructor(values: Float32Array, expected_bytes: number, expected_vertices: number, max_bytes: number, ids: Uint32Array);
+    /**
+     * Result pairs are [ID, nearest WebGPU depth]. All overlapping IDs remain.
+     */
+    pick(matrix: Float32Array, x: number, y: number, width: number, height: number): Float64Array;
+    pick_stats(): Uint32Array;
+}
+
 export class MapRenderer {
     private constructor();
     free(): void;
@@ -22,6 +36,7 @@ export class MapRenderer {
     set_selected_features(ids: Uint32Array): void;
     stats(): Uint32Array;
     update_layer(id: number, values: Float32Array, opacity: number, emissive: boolean): void;
+    upload_cpu_layer(id: number, mesh: CpuMesh, opacity: number, emissive: boolean): void;
     upload_layer(id: number, values: Float32Array, opacity: number, emissive: boolean): void;
 }
 
@@ -31,7 +46,14 @@ export type InitInput = RequestInfo | URL | Response | BufferSource | WebAssembl
 
 export interface InitOutput {
     readonly memory: WebAssembly.Memory;
+    readonly __wbg_cpumesh_free: (a: number, b: number) => void;
     readonly __wbg_maprenderer_free: (a: number, b: number) => void;
+    readonly cpumesh_byte_length: (a: number) => number;
+    readonly cpumesh_cpu_bytes: (a: number) => number;
+    readonly cpumesh_length: (a: number) => number;
+    readonly cpumesh_new: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number, number];
+    readonly cpumesh_pick: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number];
+    readonly cpumesh_pick_stats: (a: number) => [number, number];
     readonly maprenderer_create: (a: any) => any;
     readonly maprenderer_dispose: (a: number) => void;
     readonly maprenderer_is_device_lost: (a: number) => number;
@@ -49,12 +71,13 @@ export interface InitOutput {
     readonly maprenderer_set_selected_features: (a: number, b: number, c: number) => [number, number];
     readonly maprenderer_stats: (a: number) => [number, number];
     readonly maprenderer_update_layer: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number];
+    readonly maprenderer_upload_cpu_layer: (a: number, b: number, c: number, d: number, e: number) => [number, number];
     readonly maprenderer_upload_layer: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number];
     readonly wasm_memory_bytes: () => number;
     readonly wasm_bindgen__convert__closures_____invoke__h0c2763978005ce60: (a: number, b: number, c: any, d: any) => void;
     readonly wasm_bindgen__convert__closures_____invoke__h42ce7dfe5b11e720: (a: number, b: number, c: any) => [number, number];
-    readonly wasm_bindgen__convert__closures_____invoke__h42ce7dfe5b11e720_23: (a: number, b: number, c: any) => [number, number];
-    readonly wasm_bindgen__convert__closures_____invoke__h42ce7dfe5b11e720_24: (a: number, b: number, c: any) => [number, number];
+    readonly wasm_bindgen__convert__closures_____invoke__h42ce7dfe5b11e720_30: (a: number, b: number, c: any) => [number, number];
+    readonly wasm_bindgen__convert__closures_____invoke__h42ce7dfe5b11e720_31: (a: number, b: number, c: any) => [number, number];
     readonly wasm_bindgen__convert__closures_____invoke__hd23dfb0583d52efd: (a: number, b: number, c: any) => [number, number];
     readonly wasm_bindgen__convert__closures_____invoke__h00ade1c8e5931b54: (a: number, b: number, c: any) => void;
     readonly __wbindgen_malloc: (a: number, b: number) => number;
