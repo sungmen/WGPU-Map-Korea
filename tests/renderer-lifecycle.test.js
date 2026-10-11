@@ -3,6 +3,63 @@ import assert from 'node:assert/strict';
 import {createRendererLifecycle} from '../dist/renderer-lifecycle.js';
 
 const deferred=()=>{let resolve,reject;const promise=new Promise((yes,no)=>{resolve=yes;reject=no;});return {promise,resolve,reject};};
+const flush=()=>new Promise(resolve=>setImmediate(resolve));
+
+test('shutdown frees a ready renderer once and rejects every later operation',async()=>{
+  const resource={},freed=[],states=[];let context;
+  const lifecycle=createRendererLifecycle({create:value=>{context=value;return resource;},dispose:value=>freed.push(value),onState:state=>states.push(state)});
+  await lifecycle.start();const closing=lifecycle.dispose();assert.equal(lifecycle.dispose(),closing);
+  assert.equal(lifecycle.state,'disposed');assert.equal(lifecycle.renderer,null);await closing;
+  assert.equal(context.signal.aborted,true);
+  for(const operation of ['start','restart','recover'])await assert.rejects(lifecycle[operation](),/disposed/);
+  lifecycle.confirmFrame();assert.deepEqual(freed,[resource]);assert.deepEqual(states,['recovering','ready','disposed']);
+});
+
+test('shutdown before startup begins prevents even the create hook',async()=>{
+  let creates=0;const states=[];
+  const lifecycle=createRendererLifecycle({create:()=>{creates++;return {};},onState:state=>states.push(state)});
+  const operation=lifecycle.start(),closing=lifecycle.dispose();
+  await assert.rejects(operation,/disposed/);await closing;
+  assert.equal(creates,0);assert.deepEqual(states,['disposed']);
+});
+
+test('shutdown during creation frees the late renderer without installing it',async()=>{
+  const gate=deferred(),resource={},freed=[],states=[];let context,installs=0;
+  const lifecycle=createRendererLifecycle({create:value=>{context=value;return gate.promise;},install:()=>installs++,
+    dispose:value=>freed.push(value),onState:state=>states.push(state)});
+  const operation=lifecycle.start();await flush();const closing=lifecycle.dispose();
+  assert.equal(context.signal.aborted,true);gate.resolve(resource);
+  await assert.rejects(operation,/disposed/);await closing;
+  assert.equal(installs,0);assert.deepEqual(freed,[resource]);assert.deepEqual(states,['recovering','disposed']);
+});
+
+test('shutdown during asynchronous installation waits to free its owner exactly once',async()=>{
+  const gate=deferred(),resource={},freed=[],states=[];let context;
+  const lifecycle=createRendererLifecycle({create:()=>resource,install:(_value,value)=>{context=value;return gate.promise;},
+    dispose:value=>freed.push(value),onState:state=>states.push(state)});
+  const operation=lifecycle.start();await flush();const closing=lifecycle.dispose();
+  assert.equal(context.signal.aborted,true);assert.deepEqual(freed,[],'installation retains ownership until its hook settles');
+  gate.resolve();await assert.rejects(operation,/disposed/);await closing;
+  assert.deepEqual(freed,[resource]);assert.deepEqual(states,['recovering','disposed']);
+});
+
+test('shutdown during retry delay never allocates or installs another renderer',async()=>{
+  const gate=deferred(),states=[];let creates=0,context;
+  const lifecycle=createRendererLifecycle({create:()=>{creates++;throw new Error('lost');},
+    delay:(_ms,value)=>{context=value;return gate.promise;},onState:state=>states.push(state)});
+  const operation=lifecycle.recover();await flush();const closing=lifecycle.dispose();
+  assert.equal(context.signal.aborted,true);gate.resolve();await assert.rejects(operation,/disposed/);await closing;
+  assert.equal(creates,1);assert.deepEqual(states,['recovering','disposed']);
+});
+
+test('shutdown from a ready observer cannot cause double disposal or return a freed renderer',async()=>{
+  const resource={},freed=[];let lifecycle;
+  lifecycle=createRendererLifecycle({create:()=>resource,dispose:value=>freed.push(value),onState:state=>{
+    if(state==='ready')void lifecycle.dispose();
+  }});
+  await assert.rejects(lifecycle.start(),/disposed/);await lifecycle.dispose();assert.deepEqual(freed,[resource]);
+  assert.equal(lifecycle.state,'disposed');assert.equal(lifecycle.renderer,null);
+});
 
 test('concurrent startup, manual restart and recovery share a single create/install operation',async()=>{
   const gate=deferred(),resource={id:1},created=[],installed=[],states=[];
@@ -12,7 +69,8 @@ test('concurrent startup, manual restart and recovery share a single create/inst
   assert.equal(lifecycle.start(),first);assert.equal(lifecycle.restart(),first);assert.equal(lifecycle.recover(),first);
   await Promise.resolve();assert.equal(lifecycle.state,'recovering');assert.equal(created.length,0);
   gate.resolve(resource);assert.equal(await first,resource);
-  assert.deepEqual(created,[{reason:'initial',attempt:1,automatic:false}]);
+  assert.deepEqual(created.map(({signal,...context})=>context),[{reason:'initial',attempt:1,automatic:false}]);
+  assert.equal(created[0].signal.aborted,false);
   assert.deepEqual(installed,[resource]);assert.deepEqual(states,['recovering','ready']);
   assert.equal(lifecycle.renderer,resource);assert.equal(await lifecycle.start(),resource);assert.equal(created.length,1);
 });
@@ -45,7 +103,7 @@ test('automatic creation failure retries twice then remains failed without reusi
     dispose:renderer=>disposed.push(renderer),delay:async(ms,context)=>waits.push([ms,context.attempt]),retryDelay:10});
   await lifecycle.start();broken=true;
   await assert.rejects(lifecycle.recover('lost'),failure=>failure===error);
-  assert.deepEqual(contexts.slice(1),[1,2,3].map(attempt=>({reason:'lost',attempt,automatic:true})));
+  assert.deepEqual(contexts.slice(1).map(({signal,...context})=>context),[1,2,3].map(attempt=>({reason:'lost',attempt,automatic:true})));
   assert.deepEqual(waits,[[10,1],[10,2]]);assert.deepEqual(disposed,[old]);
   assert.equal(lifecycle.renderer,null);assert.equal(lifecycle.state,'failed');
   await assert.rejects(lifecycle.recover(),failure=>failure===error);assert.equal(contexts.length,4);

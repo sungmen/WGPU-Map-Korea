@@ -125,3 +125,22 @@ test('native geographic context releases provisional owners when a catalog is in
  assert.throws(()=>createNativeGeo(module,bytes,meta,valid,{tiles:[{key:'bad',bounds:[0,0,0,10]}]}));
  const good=createNativeGeo(module,bytes,meta,valid,valid);assert.equal(good.field.local(0,0),0);good.dispose();good.dispose();
 });
+
+test('native geographic context rejects trailing, short, unaligned and oversized grid bytes before creating owners',async()=>{
+ const module=await import('../dist/pkg/korea_map.js'),{createNativeGeo}=await import('../dist/beta_2/native-resources.js');
+ const meta={origin:{lon:126.978,lat:37.5665},extent_m:30,grid:{rows:3,columns:3,step_m:30}};
+ const catalog={tiles:[{key:'a',bounds:[0,0,10,10]}]};
+ let created=0;const guarded={...module,GroundField:class {constructor(){created++;throw new Error('Rust owner must not be created');}}};
+ const invalid=[null,new ArrayBuffer(36),new Uint8Array(37),new Uint8Array(35),new Uint8Array(32),new Uint8Array(40),new Uint8Array(new ArrayBuffer(40),1,36)];
+ for(const bytes of invalid){assert.throws(()=>createNativeGeo(guarded,bytes,meta,catalog,catalog),/ground grid/i);
+  assert.throws(()=>createNativeGeo(module,bytes,meta,catalog,catalog),/ground grid/i);}
+ for(const rows of [NaN,1,3.5,2049,Number.MAX_SAFE_INTEGER]){
+  const bad={...meta,grid:{...meta.grid,rows,columns:rows}};
+  assert.throws(()=>createNativeGeo(guarded,new Uint8Array(36),bad,catalog,catalog),/ground grid/i);
+ }
+ assert.throws(()=>createNativeGeo(guarded,new Uint8Array(36),{...meta,byteLength:37},catalog,catalog),/ground grid/i);
+ const oversizedRows=2049,oversized=new Uint8Array(oversizedRows*oversizedRows*4);
+ assert.throws(()=>createNativeGeo(guarded,oversized,{...meta,grid:{...meta.grid,rows:oversizedRows,columns:oversizedRows}},catalog,catalog),/ground grid/i);
+ assert.equal(created,0);
+ const good=createNativeGeo(module,new Uint8Array(36),meta,catalog,catalog);assert.equal(good.field.local(0,0),0);good.dispose();
+});

@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createTileStream,visibleTiles} from '../dist/beta_2/tile-stream.js';
+import {loadTogether} from '../dist/beta_2/async-load.js';
 
 const tile=(id,x=0)=>({id,bounds:[x,0,x+10,10]});
 const mesh=(triangles=1)=>({mesh:new Float32Array(triangles*30),metadata:{triangles}});
@@ -13,6 +14,31 @@ function harness(options={}) {
     upload:(t,r,lod)=>uploads.push({t,r,lod}),remove:t=>removals.push(t),onError:e=>errors.push(e),...options});
   return {stream,uploads,removals,errors,loads};
 }
+
+test('paired download failures keep their real stream slot until the cancelled sibling settles',async()=>{
+  const a=deferred(),b=deferred();let calls=0,siblingSignal;
+  const {stream}=harness({maxConcurrent:1,load:(_tile,_lod,signal)=>{
+    if(++calls>1)return mesh();
+    return loadTogether([()=>a.promise,s=>{siblingSignal=s;return b.promise;}],signal).then(()=>mesh());
+  }});
+  stream.update(view([tile('a'),tile('b',10)]));await flush();a.reject(new Error('metadata missing'));await flush();
+  assert.equal(siblingSignal.aborted,true);assert.equal(stream.stats.pending,1);assert.equal(calls,1);
+  b.resolve(new Uint8Array(120));await stream.idle();
+  assert.equal(calls,2);assert.equal(stream.stats.failed,1);assert.equal(stream.stats.active,1);assert.equal(stream.stats.pending,0);
+});
+test('terminal stream disposal suppresses late UI callbacks while still disposing resources and resolving idle',async()=>{
+  const late=deferred();let freed=0,notifications=0;
+  const {stream}=harness({load:()=>late.promise,onChange:()=>notifications++,disposeResource:()=>freed++});
+  stream.update(view([tile('a')]));await flush();stream.dispose();const before=notifications;
+  const idle=stream.idle();late.resolve(mesh());await idle;
+  assert.equal(notifications,before);assert.equal(freed,1);assert.equal(stream.stats.cached,0);
+});
+test('teardown remove failures cannot notify a closed application or retain cache owners',async()=>{
+  let errors=0,freed=0;
+  const {stream}=harness({remove:()=>{throw new Error('lost GPU');},onError:()=>errors++,disposeResource:()=>freed++});
+  stream.update(view([tile('a')]));await stream.idle();stream.dispose();
+  assert.equal(errors,0);assert.equal(freed,1);assert.equal(stream.stats.cached,0);assert.equal(stream.stats.active,0);
+});
 
 test('viewport selection includes seams and prioritizes the nearest tiles within its count limit',()=>{
   const a=tile('a',0),b=tile('b',10),c=tile('c',20);

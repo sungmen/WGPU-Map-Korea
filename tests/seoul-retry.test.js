@@ -40,3 +40,23 @@ test('failed GPU selection writes are not recorded as applied and can be retried
   assert.throws(()=>sync.apply(renderer,100,new Uint32Array([4])));
   assert.equal(sync.apply(renderer,100,new Uint32Array([4])),true);assert.equal(attempts,2);
 });
+
+test('terminal lazy resource disposal aborts pending work and frees a late native owner once',async()=>{
+  let finish,signal,freed=0,changes=0;
+  const resource={dispose(){freed++;}};
+  const loader=createRetryResource(s=>{signal=s;return new Promise(resolve=>finish=resolve);},{disposeResource:r=>r.dispose(),onChange:()=>changes++});
+  const pending=loader.ensure();await Promise.resolve();loader.dispose();loader.dispose();
+  const before=changes;assert.equal(signal.aborted,true);finish(resource);assert.equal(await pending,null);
+  assert.equal(freed,1);assert.equal(loader.resource,null);assert.equal(changes,before);
+  assert.equal(await loader.ensure(),null);assert.equal(await loader.retry(),null);
+});
+test('terminal lazy resource disposal frees an existing owner once without notifying observers',async()=>{
+  let freed=0,changes=0;const resource={};
+  const loader=createRetryResource(()=>resource,{disposeResource:r=>{assert.equal(r,resource);freed++;},onChange:()=>changes++});
+  await loader.ensure();const before=changes;loader.dispose();loader.dispose();
+  assert.equal(freed,1);assert.equal(loader.resource,null);assert.equal(changes,before);
+});
+test('disposing a queued lazy load prevents it from starting',async()=>{
+  let calls=0;const loader=createRetryResource(()=>{calls++;return {};});
+  const queued=loader.ensure();loader.dispose();assert.equal(await queued,null);assert.equal(calls,0);
+});
