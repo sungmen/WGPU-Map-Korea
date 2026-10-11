@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {createLayerStates,selectLayer,LAYER_DEFINITIONS} from '../dist/layers.js';
 
 test('every building/subway selection combination remains independently selectable',()=>{
-  const layers=createLayerStates();
+  const layers=createLayerStates(LAYER_DEFINITIONS.filter(layer=>layer.id!=='terrain'));
   for(const [buildings,subway] of [[true,true],[false,true],[false,false],[true,false],[true,true]]) {
     selectLayer(layers,'buildings',buildings);
     selectLayer(layers,'subway',subway);
@@ -12,7 +12,8 @@ test('every building/subway selection combination remains independently selectab
 });
 
 test('a future layer can join existing selections without changing their configuration',()=>{
-  const layers=createLayerStates([...LAYER_DEFINITIONS,{id:'roads',gpuId:2,opacity:.6}]);
+  const definitions=LAYER_DEFINITIONS.filter(layer=>layer.id!=='terrain');
+  const layers=createLayerStates([...definitions,{id:'roads',gpuId:30,opacity:.6}]);
   selectLayer(layers,'subway',false);
   selectLayer(layers,'roads',false);
   selectLayer(layers,'roads',true);
@@ -20,5 +21,13 @@ test('a future layer can join existing selections without changing their configu
   assert.equal(layers[0].opacity,.8);
   assert.equal(layers[1].opacity,1);
   assert.equal(layers[2].opacity,.6);
-  assert.deepEqual(createLayerStates().map(layer=>layer.selected),[true,true]);
+  assert.deepEqual(createLayerStates(definitions).map(layer=>layer.selected),[true,true]);
+});
+
+test('terrain, building, and subway support all eight combinations without cancelling one another',()=>{
+  const layers=createLayerStates();
+  for(let flags=0;flags<8;flags++) {
+    layers.forEach((layer,index)=>selectLayer(layers,layer.id,Boolean(flags&(1<<index))));
+    assert.deepEqual(layers.map(layer=>layer.selected),[0,1,2].map(index=>Boolean(flags&(1<<index))));
+  }
 });

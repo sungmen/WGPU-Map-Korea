@@ -3,19 +3,28 @@
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="theme-color" content="#ffffff">
-<meta name="description" content="일반·위성지도 위에 건물과 지하철을 각각 선택해 함께 표시하는 wgpu 3D 지도.">
+<meta name="description" content="일반·위성지도 위에 산과 지형, 건물, 지하철을 함께 표시하고 표면 고도를 확인하는 wgpu 3D 지도.">
 <title>기준역 지도</title>
 <link rel="stylesheet" href="./vendor/maplibre-gl.css"><link rel="stylesheet" href="./style.css">
 </head>
 <body>
 <main class="map-app" aria-label="일반 지도와 위성지도">
   <div id="basemap" aria-label="기준역 주변 지도"></div>
-  <canvas id="overlays" aria-label="건물과 지하철 3D 레이어" aria-hidden="true"></canvas>
+  <canvas id="overlays" aria-label="산·지형, 건물과 지하철 3D 레이어" aria-hidden="true"></canvas>
+  <span class="map-center-point" aria-hidden="true"></span>
   <header class="location-card">
     <div class="location-icon" aria-hidden="true">⌖</div>
     <div><h1>기준역 주변</h1><p>서울특별시 <span class="beta">베타</span></p></div>
     <button id="home" class="home-button" aria-label="기준역 중심으로 이동" title="기준역 중심으로 이동">↗</button>
   </header>
+  <section id="terrain-card" class="terrain-card" hidden aria-label="지형 고도 정보">
+    <p id="terrain-location">지도 중심 지점</p>
+    <div class="terrain-height"><span>표면 고도</span><strong id="surface-height">—</strong></div>
+    <p id="terrain-coordinate" class="terrain-coordinate"></p>
+    <p class="terrain-note">약 30m 간격 자료 · EGM2008 기준<br>나무·건물 표면 포함 · 높이 배율 1×</p>
+    <div id="mountain-shortcuts" class="mountain-shortcuts" role="group" aria-label="산으로 이동"></div>
+    <small id="terrain-mode"></small>
+  </section>
   <div class="top-controls">
     <div class="segmented basemap-switch" role="group" aria-label="배경지도 선택">
       <button id="normal-map" class="active" aria-pressed="true">일반 지도</button>
@@ -59,11 +68,15 @@
     <p>3D에서는 오른쪽 버튼으로 드래그해 방향과 기울기를 조절할 수 있습니다.</p>
     <p>기울기는 최대 80°까지 조절할 수 있습니다. 하늘 색은 한국 시간에 따라 낮·저녁·밤 색상으로 자동 변경됩니다.</p>
     <p>입체 건물은 기준역 주변 약 2.2 × 2.2km 구간에 제공됩니다. 높이 자료가 없는 건물은 낮은 외곽선으로 표시됩니다.</p>
-    <p>건물·지하철을 각각 켜거나 끌 수 있습니다. 선택한 지하철은 배경지도와 건물에 가려지지 않도록 겹쳐 표시합니다.</p>
+    <p>산·지형, 건물, 지하철을 각각 켜거나 끌 수 있습니다. 여러 레이어를 함께 선택할 수 있으며 지하철은 다른 레이어에 가려지지 않도록 표시합니다.</p>
+    <p>산·지형은 기준역 중심 약 24 × 24km 범위입니다. Copernicus GLO-30 표면 고도로 실제 굴곡을 그리며 높이를 과장하지 않습니다. 원자료는 약 30m 간격이고 wgpu 지형 메시는 표시 성능을 위해 120m 간격입니다. 지도 중심의 고도가 표시되고 지도에서 한 지점을 클릭해 그 지점의 고도를 볼 수 있습니다.</p>
+    <p>고도 자료는 약 30m 간격이며 나무·건물 표면을 포함합니다. 정밀한 맨땅 고도나 공식 산 정상 표고와 다를 수 있습니다. 건물 바닥은 주변 낮은 표면값으로 추정하여 연결하며, 지하철과 고도 자료의 수직 기준 차이는 정밀 보정하지 않았습니다.</p>
     <p>지하철은 기준역 주변 지하철입니다. 실제 선로 경로에 공식 역별 레일 높이를 연결했으며, 역 사이 높이는 보간한 추정값입니다. 선로 굵기는 보기 위한 표시 크기입니다.</p>
-    <p class="muted">건물은 OpenStreetMap 외곽선과 높이·층수를 사용합니다. 배경영상과 취득 시점이 달라 위치·형상이 일부 다를 수 있습니다. 지형 높이는 아직 반영하지 않습니다.</p>
+    <p class="muted">건물은 OpenStreetMap 외곽선과 높이·층수를 사용합니다. 배경영상과 고도 자료의 취득 시점이 달라 위치·형상이 일부 다를 수 있습니다.</p>
     <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">건물·선로 © OpenStreetMap contributors / Geofabrik</a>
     <a href="https://www.data.go.kr/data/15071319/fileData.do" target="_blank" rel="noopener">역 좌표·레일 높이: 서울교통공사</a>
+    <a href="https://dataspace.copernicus.eu/explore-data/data-collections/copernicus-contributing-missions/collections-description/COP-DEM" target="_blank" rel="noopener">지형 고도: Copernicus GLO-30 · 원자료 설명</a>
+    <p id="terrain-attribution" class="muted source-notice"></p>
   </section>
   <div id="loading" class="loading"><span class="spinner"></span>지도를 준비하고 있습니다</div>
   <div id="message" class="message" hidden role="alert"></div>
