@@ -66,6 +66,9 @@
   </div>
   <section id="settings" class="settings-card" hidden aria-label="지도 표시 설정">
     <div class="card-heading"><h2>지도 표시</h2><button id="settings-close" aria-label="설정 닫기">×</button></div>
+    <label for="render-quality">렌더링 품질</label>
+    <select id="render-quality"><option value="economy">절약 · 1× MSAA</option><option value="balanced" selected>균형 · 4× MSAA</option><option value="sharp">선명 · 4× MSAA</option></select>
+    <details class="render-details"><summary>렌더링 정보</summary><p id="render-stats" aria-live="off"></p><small>정점 버퍼 용량 · GPU 전체 메모리와 실행 시간은 아님</small></details>
     <label for="pitch">기울기 <output id="pitch-value">45°</output></label>
     <input id="pitch" type="range" min="0" max="80" step="1" value="45" aria-describedby="pitch-guide">
     <p id="pitch-guide" class="range-guide"><span>0° 위에서 보기</span><span>80° 낮은 시점</span></p>

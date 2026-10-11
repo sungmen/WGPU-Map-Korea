@@ -7,6 +7,7 @@ import {syncSurfaceLayers} from './surface-layers.js';
 import {pickBuildings} from './picking.js';
 import {readLayerData} from './mesh-data.js';
 import {surfaceVertexCount,SLOPE_STOPS} from './surface-style.js';
+import {QUALITY_PRESETS,qualityDimensions} from './quality.js';
 import {urbanWeight,cityCoordinates,urbanHeight} from './city.js';
 const $=s=>document.querySelector(s);
 const CENTER={lon:126.9779692,lat:37.5662952};
@@ -19,6 +20,7 @@ let cityDemKeys=new Set(),activeTerrainSource=null;
 let renderRetries=0,noticeTimer,lastCamera=null,heightPopup=null;
 let selectionPanelOpen=false,buildingCandidates=[];
 let contoursVisible=true,slopeVisible=false;
+let renderQuality='balanced',frameStamps=[],submitTimes=[],lastStatsUpdate=0;
 const selectedBuildings=new Set();
 const tileErrors=new Map();
 function notice(text,persistent=false) {
@@ -249,11 +251,39 @@ function updateSky() {
 setInterval(updateSky,60000);
 document.addEventListener('visibilitychange',updateSky);
 function resizeOverlay() {
-  const target=map.getCanvas(),width=target.width,height=target.height;
+  const target=map.getCanvas();
+  const {width,height}=qualityDimensions(target.width,target.height,QUALITY_PRESETS[renderQuality].scale,renderer?.max_texture_dimension()??8192);
   if(canvas.width!==width||canvas.height!==height) {
     canvas.width=width;canvas.height=height;renderer?.resize(width,height);
   }
 }
+function updateRenderStats(force=false) {
+  const now=performance.now();
+  if(!force&&(now-lastStatsUpdate<300||$('#settings').hidden))return;
+  lastStatsUpdate=now;
+  if(!renderer||overlayFailed){$('#render-stats').textContent='3D 레이어 준비 중';return;}
+  const [bytes,totalVertices,visibleVertices,totalLayers,visibleLayers,samples]=renderer.stats();
+  const span=frameStamps.at(-1)-frameStamps[0];
+  const fps=frameStamps.length>1&&span>0?Math.round((frameStamps.length-1)*1000/span):0;
+  const submit=submitTimes.length?submitTimes.reduce((a,b)=>a+b,0)/submitTimes.length:0;
+  $('#render-stats').textContent=samples+'× MSAA · '+canvas.width+' × '+canvas.height+'\n'+
+    '활성 정점 '+visibleVertices.toLocaleString()+' / '+totalVertices.toLocaleString()+'\n'+
+    '정점 버퍼 '+(bytes/1048576).toFixed(1)+' MiB · 레이어 '+visibleLayers+'/'+totalLayers+'\n'+
+    (map.isMoving()&&fps?'화면 갱신 약 '+fps+' fps':'화면 요청 시 갱신')+' · 제출 CPU '+submit.toFixed(2)+' ms';
+}
+function recordFrame(start) {
+  const now=performance.now();
+  if(now-(frameStamps.at(-1)??0)>500){frameStamps=[];submitTimes=[];}
+  frameStamps.push(now);frameStamps=frameStamps.filter(time=>now-time<=1000);
+  submitTimes.push(now-start);if(submitTimes.length>90)submitTimes.shift();
+  updateRenderStats();
+}
+$('#render-quality').addEventListener('change',event=>{
+  const next=event.target.value;if(!QUALITY_PRESETS[next])return;
+  renderQuality=next;
+  if(renderer&&!overlayFailed){renderer.set_sample_count(QUALITY_PRESETS[next].samples);resizeOverlay();}
+  map.triggerRepaint();updateRenderStats(true);
+});
 function setBasemap(next) {
   basemap=next;
   map.setLayoutProperty('normal','visibility',next==='normal'?'visible':'none');
@@ -323,6 +353,7 @@ map.on('load',async()=>{
     if(!navigator.gpu)throw new Error('WebGPU unavailable');
     const module=await import('./pkg/korea_map.js');
     await module.default();resizeOverlay();renderer=await module.MapRenderer.create(canvas);
+    renderer.set_sample_count(QUALITY_PRESETS[renderQuality].samples);resizeOverlay();
     // The hook supplies the same Mercator camera that draws the raster tiles.
     // Every mesh is drawn by Rust/wgpu, with an independent depth pass per layer.
     map.addLayer({
@@ -334,7 +365,8 @@ map.on('load',async()=>{
         uniforms.set(overlayMatrix(args.defaultProjectionData.mainMatrix,CENTER));
         lastCamera=uniforms.slice(0,16);
         try{
-          if(renderer.render(uniforms)){renderRetries=0;}
+          const start=performance.now();
+          if(renderer.render(uniforms)){renderRetries=0;recordFrame(start);}
           else if(++renderRetries<4)map.triggerRepaint();
           else throw new Error('WebGPU surface unavailable');
         }catch(error){failOverlay(error);}
@@ -406,7 +438,7 @@ $('#show-coverage').addEventListener('change',event=>{
   if(map.getLayer('coverage-outline'))map.setLayoutProperty('coverage-outline','visibility',event.target.checked?'visible':'none');
 });
 function panel(id,button,open) {$(id).hidden=!open;$(button).setAttribute('aria-expanded',String(open));}
-$('#settings-toggle').addEventListener('click',()=>panel('#settings','#settings-toggle',$('#settings').hidden));
+$('#settings-toggle').addEventListener('click',()=>{panel('#settings','#settings-toggle',$('#settings').hidden);updateRenderStats(true);});
 $('#settings-close').addEventListener('click',()=>panel('#settings','#settings-toggle',false));
 $('#info-toggle').addEventListener('click',()=>panel('#info','#info-toggle',$('#info').hidden));
 $('#info-close').addEventListener('click',()=>panel('#info','#info-toggle',false));

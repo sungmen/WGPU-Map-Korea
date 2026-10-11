@@ -26,20 +26,50 @@ pub struct MapRenderer {
     pipeline: wgpu::RenderPipeline,
     layers: Vec<RenderLayer>,
     depth: wgpu::TextureView,
-    color: wgpu::TextureView,
+    color: Option<wgpu::TextureView>,
     selection_flags: wgpu::Buffer,
+    sample_count: u32,
 }
 
 fn error(message: impl std::fmt::Display) -> JsValue { JsValue::from_str(&message.to_string()) }
 fn float_bytes(values: &[f32]) -> Vec<u8> { values.iter().flat_map(|v| v.to_le_bytes()).collect() }
-fn attachment(device: &wgpu::Device, config: &wgpu::SurfaceConfiguration, depth: bool) -> wgpu::TextureView {
+fn attachment(device: &wgpu::Device, config: &wgpu::SurfaceConfiguration, depth: bool, sample_count: u32) -> wgpu::TextureView {
     device.create_texture(&wgpu::TextureDescriptor {
         label: Some(if depth { "Depth" } else { "Antialiasing" }),
         size: wgpu::Extent3d { width: config.width, height: config.height, depth_or_array_layers: 1 },
-        mip_level_count: 1, sample_count: 4, dimension: wgpu::TextureDimension::D2,
+        mip_level_count: 1, sample_count, dimension: wgpu::TextureDimension::D2,
         format: if depth { wgpu::TextureFormat::Depth24Plus } else { config.format },
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT, view_formats: &[],
     }).create_view(&Default::default())
+}
+
+fn pipeline(device: &wgpu::Device, format: wgpu::TextureFormat, sample_count: u32) -> wgpu::RenderPipeline {
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("Independent layers"), source: wgpu::ShaderSource::Wgsl(include_str!("map.wgsl").into())
+    });
+    let attributes = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x3, 3 => Float32];
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("Map pipeline"), layout: None,
+        vertex: wgpu::VertexState { module: &shader, entry_point: Some("vs_main"),
+            buffers: &[Some(wgpu::VertexBufferLayout { array_stride:40, step_mode:wgpu::VertexStepMode::Vertex, attributes:&attributes })],
+            compilation_options:Default::default() },
+        fragment: Some(wgpu::FragmentState { module:&shader, entry_point:Some("fs_main"),
+            targets:&[Some(wgpu::ColorTargetState { format, blend:Some(wgpu::BlendState::ALPHA_BLENDING), write_mask:wgpu::ColorWrites::ALL })],
+            compilation_options:Default::default() }),
+        primitive: wgpu::PrimitiveState { cull_mode:None, ..Default::default() },
+        depth_stencil: Some(wgpu::DepthStencilState { format:wgpu::TextureFormat::Depth24Plus,
+            depth_write_enabled:Some(true), depth_compare:Some(wgpu::CompareFunction::LessEqual),
+            stencil:Default::default(), bias:Default::default() }),
+        multisample:wgpu::MultisampleState { count:sample_count, ..Default::default() }, multiview_mask:None, cache:None
+    })
+}
+
+fn layer_bind_group(device: &wgpu::Device, pipeline: &wgpu::RenderPipeline,
+    uniforms: &wgpu::Buffer, selection_flags: &wgpu::Buffer) -> wgpu::BindGroup {
+    device.create_bind_group(&wgpu::BindGroupDescriptor {label:Some("Layer settings"),
+        layout:&pipeline.get_bind_group_layout(0),entries:&[
+            wgpu::BindGroupEntry {binding:0,resource:uniforms.as_entire_binding()},
+            wgpu::BindGroupEntry {binding:1,resource:selection_flags.as_entire_binding()}]})
 }
 
 #[wasm_bindgen]
@@ -63,31 +93,15 @@ impl MapRenderer {
         config.alpha_mode = wgpu::CompositeAlphaMode::PreMultiplied;
         surface.configure(&device,&config);
         let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("Independent layers"), source: wgpu::ShaderSource::Wgsl(include_str!("map.wgsl").into())
-        });
-        let attributes = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x3, 3 => Float32];
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("Map pipeline"), layout: None,
-            vertex: wgpu::VertexState { module: &shader, entry_point: Some("vs_main"),
-                buffers: &[Some(wgpu::VertexBufferLayout { array_stride:40, step_mode:wgpu::VertexStepMode::Vertex, attributes:&attributes })],
-                compilation_options:Default::default() },
-            fragment: Some(wgpu::FragmentState { module:&shader, entry_point:Some("fs_main"),
-                targets:&[Some(wgpu::ColorTargetState { format:config.format, blend:Some(wgpu::BlendState::ALPHA_BLENDING), write_mask:wgpu::ColorWrites::ALL })],
-                compilation_options:Default::default() }),
-            primitive: wgpu::PrimitiveState { cull_mode:None, ..Default::default() },
-            depth_stencil: Some(wgpu::DepthStencilState { format:wgpu::TextureFormat::Depth24Plus,
-                depth_write_enabled:Some(true), depth_compare:Some(wgpu::CompareFunction::LessEqual),
-                stencil:Default::default(), bias:Default::default() }),
-            multisample:wgpu::MultisampleState { count:4, ..Default::default() }, multiview_mask:None, cache:None
-        });
+        let sample_count=4;
+        let pipeline=pipeline(&device,config.format,sample_count);
         let selection_flags=device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label:Some("Selected building IDs"),contents:&vec![0u8;SELECTION_CAPACITY*4],
             usage:wgpu::BufferUsages::STORAGE|wgpu::BufferUsages::COPY_DST });
-        let depth=attachment(&device,&config,true);
-        let color=attachment(&device,&config,false);
+        let depth=attachment(&device,&config,true,sample_count);
+        let color=Some(attachment(&device,&config,false,sample_count));
         if let Some(issue)=validation.pop().await { return Err(error(issue)); }
-        Ok(Self { surface,device,queue,config,pipeline,layers:Vec::new(),depth,color,selection_flags })
+        Ok(Self { surface,device,queue,config,pipeline,layers:Vec::new(),depth,color,selection_flags,sample_count })
     }
 
     pub fn upload_layer(&mut self, id:u32, values: &[f32], opacity:f32, emissive:bool) -> Result<(),JsValue> {
@@ -97,10 +111,7 @@ impl MapRenderer {
             label:Some("Layer geometry"), contents:&float_bytes(values),usage:wgpu::BufferUsages::VERTEX });
         let uniforms=self.device.create_buffer(&wgpu::BufferDescriptor {label:Some("Layer camera"),size:80,
             usage:wgpu::BufferUsages::UNIFORM|wgpu::BufferUsages::COPY_DST,mapped_at_creation:false});
-        let bind_group=self.device.create_bind_group(&wgpu::BindGroupDescriptor {label:Some("Layer settings"),
-            layout:&self.pipeline.get_bind_group_layout(0),entries:&[
-                wgpu::BindGroupEntry {binding:0,resource:uniforms.as_entire_binding()},
-                wgpu::BindGroupEntry {binding:1,resource:self.selection_flags.as_entire_binding()}]});
+        let bind_group=layer_bind_group(&self.device,&self.pipeline,&uniforms,&self.selection_flags);
         let count=(values.len()/10) as u32;
         let layer=RenderLayer {id,vertices,vertex_count:count,draw_vertex_count:count,uniforms,bind_group,
             visible:true,opacity:opacity.clamp(0.0,1.0),emissive,slope:false};
@@ -138,12 +149,41 @@ impl MapRenderer {
         layer.slope=slope;Ok(())
     }
 
+    pub fn set_sample_count(&mut self,sample_count:u32) -> Result<(),JsValue> {
+        if sample_count!=1 && sample_count!=4 {return Err(error("Map samples must be 1 or 4"));}
+        if sample_count==self.sample_count {return Ok(());}
+        let pipeline=pipeline(&self.device,self.config.format,sample_count);
+        // Automatic layouts belong to their pipeline. Keep the mesh/uniform
+        // buffers but bind them to the replacement pipeline's layout.
+        for layer in &mut self.layers {
+            layer.bind_group=layer_bind_group(&self.device,&pipeline,&layer.uniforms,&self.selection_flags);
+        }
+        self.pipeline=pipeline;
+        self.depth=attachment(&self.device,&self.config,true,sample_count);
+        self.color=if sample_count==4 {Some(attachment(&self.device,&self.config,false,sample_count))} else {None};
+        self.sample_count=sample_count;Ok(())
+    }
+
+    pub fn max_texture_dimension(&self) -> u32 {
+        self.device.limits().max_texture_dimension_2d
+    }
+
+    pub fn stats(&self) -> Vec<u32> {
+        let bytes=self.layers.iter().fold(0u64,|sum,layer|sum.saturating_add(layer.vertices.size()));
+        let total=self.layers.iter().fold(0u64,|sum,layer|sum.saturating_add(layer.vertex_count as u64));
+        let visible=self.layers.iter().filter(|layer|layer.visible);
+        let drawn=visible.clone().fold(0u64,|sum,layer|sum.saturating_add(layer.draw_vertex_count as u64));
+        let clamp=|value:u64|value.min(u32::MAX as u64) as u32;
+        vec![clamp(bytes),clamp(total),clamp(drawn),clamp(self.layers.len() as u64),
+            clamp(visible.count() as u64),self.sample_count]
+    }
+
     pub fn resize(&mut self,width:u32,height:u32) {
         let limit=self.device.limits().max_texture_dimension_2d;
         self.config.width=width.clamp(1,limit);self.config.height=height.clamp(1,limit);
         self.surface.configure(&self.device,&self.config);
-        self.depth=attachment(&self.device,&self.config,true);
-        self.color=attachment(&self.device,&self.config,false);
+        self.depth=attachment(&self.device,&self.config,true,self.sample_count);
+        self.color=if self.sample_count==4 {Some(attachment(&self.device,&self.config,false,self.sample_count))} else {None};
     }
 
     pub fn render(&self,values:&[f32]) -> Result<bool,JsValue> {
@@ -162,11 +202,13 @@ impl MapRenderer {
             self.queue.write_buffer(&layer.uniforms,0,&float_bytes(&settings));
         }
         let view=frame.texture.create_view(&Default::default());
+        let color_view=self.color.as_ref().unwrap_or(&view);
+        let resolve_target=if self.sample_count==4 {Some(&view)} else {None};
         let mut encoder=self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {label:Some("Map frame")});
         {
             let _clear=encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label:Some("Clear overlay"),color_attachments:&[Some(wgpu::RenderPassColorAttachment {
-                    view:&self.color,depth_slice:None,resolve_target:Some(&view),ops:wgpu::Operations {
+                    view:color_view,depth_slice:None,resolve_target,ops:wgpu::Operations {
                         load:wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),store:wgpu::StoreOp::Store }} )],
                 ..Default::default()
             });
@@ -176,7 +218,7 @@ impl MapRenderer {
         for layer in self.layers.iter().filter(|layer|layer.visible) {
             let mut pass=encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label:Some("Independent layer"),color_attachments:&[Some(wgpu::RenderPassColorAttachment {
-                    view:&self.color,depth_slice:None,resolve_target:Some(&view),ops:wgpu::Operations {
+                    view:color_view,depth_slice:None,resolve_target,ops:wgpu::Operations {
                         load:wgpu::LoadOp::Load,store:wgpu::StoreOp::Store }} )],
                 depth_stencil_attachment:Some(wgpu::RenderPassDepthStencilAttachment { view:&self.depth,
                     depth_ops:Some(wgpu::Operations {load:wgpu::LoadOp::Clear(1.0),store:wgpu::StoreOp::Store}),stencil_ops:None }),

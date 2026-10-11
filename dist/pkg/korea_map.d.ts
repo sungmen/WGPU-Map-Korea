@@ -6,12 +6,15 @@ export class MapRenderer {
     free(): void;
     [Symbol.dispose](): void;
     static create(canvas: HTMLCanvasElement): Promise<MapRenderer>;
+    max_texture_dimension(): number;
     render(values: Float32Array): boolean;
     resize(width: number, height: number): void;
     set_layer_opacity(id: number, opacity: number): void;
     set_layer_surface_style(id: number, vertex_limit: number, slope: boolean): void;
     set_layer_visible(id: number, visible: boolean): void;
+    set_sample_count(sample_count: number): void;
     set_selected_features(ids: Uint32Array): void;
+    stats(): Uint32Array;
     upload_layer(id: number, values: Float32Array, opacity: number, emissive: boolean): void;
 }
 
@@ -21,16 +24,19 @@ export interface InitOutput {
     readonly memory: WebAssembly.Memory;
     readonly __wbg_maprenderer_free: (a: number, b: number) => void;
     readonly maprenderer_create: (a: any) => any;
+    readonly maprenderer_max_texture_dimension: (a: number) => number;
     readonly maprenderer_render: (a: number, b: number, c: number) => [number, number, number];
     readonly maprenderer_resize: (a: number, b: number, c: number) => void;
     readonly maprenderer_set_layer_opacity: (a: number, b: number, c: number) => [number, number];
     readonly maprenderer_set_layer_surface_style: (a: number, b: number, c: number, d: number) => [number, number];
     readonly maprenderer_set_layer_visible: (a: number, b: number, c: number) => [number, number];
+    readonly maprenderer_set_sample_count: (a: number, b: number) => [number, number];
     readonly maprenderer_set_selected_features: (a: number, b: number, c: number) => [number, number];
+    readonly maprenderer_stats: (a: number) => [number, number];
     readonly maprenderer_upload_layer: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number];
     readonly wasm_bindgen__convert__closures_____invoke__h20d05c87b40d7488: (a: number, b: number, c: any) => [number, number];
-    readonly wasm_bindgen__convert__closures_____invoke__h20d05c87b40d7488_11: (a: number, b: number, c: any) => [number, number];
-    readonly wasm_bindgen__convert__closures_____invoke__h20d05c87b40d7488_12: (a: number, b: number, c: any) => [number, number];
+    readonly wasm_bindgen__convert__closures_____invoke__h20d05c87b40d7488_14: (a: number, b: number, c: any) => [number, number];
+    readonly wasm_bindgen__convert__closures_____invoke__h20d05c87b40d7488_15: (a: number, b: number, c: any) => [number, number];
     readonly wasm_bindgen__convert__closures_____invoke__h4014f88214cb1ee3: (a: number, b: number, c: any) => [number, number];
     readonly wasm_bindgen__convert__closures_____invoke__h69f433ac91ed2081: (a: number, b: number, c: any, d: any) => void;
     readonly __wbindgen_malloc: (a: number, b: number) => number;
