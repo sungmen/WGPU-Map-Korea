@@ -7,11 +7,14 @@ const SELECTION_CAPACITY: usize = 1024;
 
 struct RenderLayer {
     id: u32,
+    depth_group: u32,
     vertices: wgpu::Buffer,
     vertex_count: u32,
     draw_vertex_count: u32,
     uniforms: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
+    selection_flags: wgpu::Buffer,
+    selectable: bool,
     visible: bool,
     opacity: f32,
     emissive: bool,
@@ -28,7 +31,7 @@ pub struct MapRenderer {
     layers: Vec<RenderLayer>,
     depth: wgpu::TextureView,
     color: Option<wgpu::TextureView>,
-    selection_flags: wgpu::Buffer,
+    selected_features: Vec<u32>,
     sample_count: u32,
     device_lost: Arc<AtomicBool>,
     vertex_allocations: u64,
@@ -127,16 +130,13 @@ impl MapRenderer {
         let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let sample_count=4;
         let pipeline=pipeline(&device,config.format,sample_count);
-        let selection_flags=device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label:Some("Selected building IDs"),contents:&vec![0u8;SELECTION_CAPACITY*4],
-            usage:wgpu::BufferUsages::STORAGE|wgpu::BufferUsages::COPY_DST });
         let depth=attachment(&device,&config,true,sample_count);
         let color=Some(attachment(&device,&config,false,sample_count));
         if let Some(issue)=validation.pop().await {device.destroy();return Err(error(issue));}
         if device_lost.load(Ordering::Acquire) {
             device.destroy();return Err(error("3D 장치를 연결할 수 없습니다. 다시 연결해 주세요."));
         }
-        Ok(Self { surface,device,queue,config,pipeline,layers:Vec::new(),depth,color,selection_flags,sample_count,device_lost,
+        Ok(Self { surface,device,queue,config,pipeline,layers:Vec::new(),depth,color,selected_features:Vec::new(),sample_count,device_lost,
             vertex_allocations:0,reused_writes:0 })
     }
 
@@ -148,13 +148,19 @@ impl MapRenderer {
             label:Some("Layer geometry"), contents:&float_bytes(values),usage:wgpu::BufferUsages::VERTEX|wgpu::BufferUsages::COPY_DST });
         let uniforms=self.device.create_buffer(&wgpu::BufferDescriptor {label:Some("Layer camera"),size:80,
             usage:wgpu::BufferUsages::UNIFORM|wgpu::BufferUsages::COPY_DST,mapped_at_creation:false});
-        let bind_group=layer_bind_group(&self.device,&self.pipeline,&uniforms,&self.selection_flags);
+        let mut flags=vec![0u32;SELECTION_CAPACITY];
+        if id==10 {for feature in &self.selected_features {flags[*feature as usize]=1;}}
+        let selection_flags=self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label:Some("Layer selected feature IDs"),contents:&flags.iter().flat_map(|value|value.to_le_bytes()).collect::<Vec<_>>(),
+            usage:wgpu::BufferUsages::STORAGE|wgpu::BufferUsages::COPY_DST });
+        let bind_group=layer_bind_group(&self.device,&self.pipeline,&uniforms,&selection_flags);
         let count=(values.len()/10) as u32;
-        let layer=RenderLayer {id,vertices,vertex_count:count,draw_vertex_count:count,uniforms,bind_group,
+        let layer=RenderLayer {id,depth_group:id,vertices,vertex_count:count,draw_vertex_count:count,uniforms,bind_group,
+            selection_flags,selectable:id==10,
             visible:true,opacity:opacity.clamp(0.0,1.0),emissive,slope:false};
         self.remove_layer(id)?;
         self.layers.push(layer);
-        self.layers.sort_by_key(|layer|layer.id);
+        self.layers.sort_by_key(|layer|(layer.depth_group,layer.id));
         self.vertex_allocations=self.vertex_allocations.saturating_add(1);
         Ok(())
     }
@@ -193,7 +199,7 @@ impl MapRenderer {
         self.ensure_device()?;
         if let Some(index)=self.layers.iter().position(|layer|layer.id==id) {
             let layer=self.layers.remove(index);
-            layer.vertices.destroy();layer.uniforms.destroy();
+            layer.vertices.destroy();layer.uniforms.destroy();layer.selection_flags.destroy();
         }
         Ok(())
     }
@@ -203,10 +209,34 @@ impl MapRenderer {
         if ids.iter().any(|id|*id as usize>=SELECTION_CAPACITY) {
             return Err(error("Selected building ID exceeds capacity"));
         }
+        self.selected_features=ids.to_vec();
+        if self.layers.iter().any(|layer|layer.id==10) {
+            self.set_layer_selected_features(10,ids)?;
+        }
+        Ok(())
+    }
+
+    // IDs are local to this mesh tile. The same feature number in another tile
+    // has its own flags, avoiding a city-wide selection array and collisions.
+    pub fn set_layer_selected_features(&mut self,id:u32,ids:&[u32]) -> Result<(),JsValue> {
+        self.ensure_device()?;
+        if ids.iter().any(|feature|*feature as usize>=SELECTION_CAPACITY) {
+            return Err(error("Selected tile feature ID exceeds capacity"));
+        }
+        let layer=self.layers.iter_mut().find(|layer|layer.id==id).ok_or_else(||error("Unknown layer"))?;
         let mut flags=vec![0u32;SELECTION_CAPACITY];
-        for id in ids {flags[*id as usize]=1;}
+        for feature in ids {flags[*feature as usize]=1;}
         let bytes:Vec<u8>=flags.iter().flat_map(|value|value.to_le_bytes()).collect();
-        self.queue.write_buffer(&self.selection_flags,0,&bytes);
+        self.queue.write_buffer(&layer.selection_flags,0,&bytes);
+        layer.selectable=true;
+        Ok(())
+    }
+
+    pub fn set_layer_group(&mut self,id:u32,group:u32) -> Result<(),JsValue> {
+        self.ensure_device()?;
+        let layer=self.layers.iter_mut().find(|layer|layer.id==id).ok_or_else(||error("Unknown layer"))?;
+        layer.depth_group=group;
+        self.layers.sort_by_key(|layer|(layer.depth_group,layer.id));
         Ok(())
     }
 
@@ -238,7 +268,7 @@ impl MapRenderer {
         // Automatic layouts belong to their pipeline. Keep the mesh/uniform
         // buffers but bind them to the replacement pipeline's layout.
         for layer in &mut self.layers {
-            layer.bind_group=layer_bind_group(&self.device,&pipeline,&layer.uniforms,&self.selection_flags);
+            layer.bind_group=layer_bind_group(&self.device,&pipeline,&layer.uniforms,&layer.selection_flags);
         }
         self.pipeline=pipeline;
         self.depth=attachment(&self.device,&self.config,true,sample_count);
@@ -291,7 +321,7 @@ impl MapRenderer {
         for layer in self.layers.iter().filter(|layer|layer.visible) {
             let mut settings=values.to_vec();
             settings[16]=layer.opacity;settings[17]=if layer.emissive {1.0} else {0.0};
-            settings[18]=if layer.id==10 {1.0} else {0.0};
+            settings[18]=if layer.selectable {1.0} else {0.0};
             settings[19]=if layer.slope {1.0} else {0.0};
             self.queue.write_buffer(&layer.uniforms,0,&float_bytes(&settings));
         }
@@ -307,15 +337,18 @@ impl MapRenderer {
                 ..Default::default()
             });
         }
-        // Depth belongs to each layer. Only geometry within the same layer can
-        // occlude itself; a later layer remains visible through earlier layers.
+        // Tiles in one category share depth; categories remain independently
+        // visible. Legacy layers default to their own group, retaining behavior.
+        let mut previous_group=None;
         for layer in self.layers.iter().filter(|layer|layer.visible) {
+            let depth_load=if previous_group==Some(layer.depth_group) {wgpu::LoadOp::Load} else {wgpu::LoadOp::Clear(1.0)};
+            previous_group=Some(layer.depth_group);
             let mut pass=encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label:Some("Independent layer"),color_attachments:&[Some(wgpu::RenderPassColorAttachment {
                     view:color_view,depth_slice:None,resolve_target,ops:wgpu::Operations {
                         load:wgpu::LoadOp::Load,store:wgpu::StoreOp::Store }} )],
                 depth_stencil_attachment:Some(wgpu::RenderPassDepthStencilAttachment { view:&self.depth,
-                    depth_ops:Some(wgpu::Operations {load:wgpu::LoadOp::Clear(1.0),store:wgpu::StoreOp::Store}),stencil_ops:None }),
+                    depth_ops:Some(wgpu::Operations {load:depth_load,store:wgpu::StoreOp::Store}),stencil_ops:None }),
                 ..Default::default()
             });
             pass.set_pipeline(&self.pipeline);pass.set_bind_group(0,&layer.bind_group,&[]);
