@@ -64,3 +64,4 @@ h1{font-size:17px;line-height:1.3;margin:0 0 5px;font-weight:700;letter-spacing:
 .ribbon-actions{display:flex;gap:6px}.ribbon-actions button{flex:1;border:1px solid #e5d4bd;border-radius:5px;padding:7px;font-size:11px}
 #basemap.drawing .maplibregl-canvas{cursor:crosshair}
 @media(max-width:680px){:root{--layer-top:90px;--layer-limit:clamp(120px,calc(100dvh - 460px),420px)}.settings-card{top:var(--tools-top);max-height:calc(100dvh - var(--tools-top) - 100px)}.ribbon-card{left:14px;top:142px;width:min(180px,calc(100vw - 218px));min-width:132px;padding:10px;max-height:calc(var(--tools-top) - 155px)}.ribbon-card strong{font-size:20px}.ribbon-actions{flex-direction:column}.ribbon-card .card-heading{align-items:start;gap:3px}.ribbon-card .card-heading h2{font-size:12px}.ribbon-card .card-heading button{padding:5px;font-size:10px}}
+:root .seoul-beta-link{color:#2479da;font-size:10px;white-space:nowrap;text-decoration:none;margin-left:5px}

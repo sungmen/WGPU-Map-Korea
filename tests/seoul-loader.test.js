@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {validateMesh,groundSampler,lngLatToLocal,validateBuildingTile} from '../dist/beta_2/data-loader.js';
+import {validateMesh,groundSampler,lngLatToLocal,validateBuildingTile,fetchMesh,fetchJson} from '../dist/beta_2/data-loader.js';
+import {gzipSync} from 'node:zlib';
 import {localToLngLat} from '../dist/projection.js';
 const origin={lon:126.978,lat:37.5665};
 test('Seoul coordinates roundtrip without global Float32 loss',()=>{
@@ -32,4 +33,20 @@ test('building tiles require a complete unique metadata mapping before GPU uploa
     {buildings:[{...b,id:1024}]},{buildings:[{...b,bounds:[0,0,0,10]}]},
     {buildings:[b,{...b,id:2}]}])assert.throws(()=>validateBuildingTile(mesh,bad));
   mesh[29]=2;assert.throws(()=>validateBuildingTile(mesh,metadata));
+});
+test('downloaded mutable assets revalidate and gzip meshes decode before GPU admission',async()=>{
+  const previous=globalThis.fetch;
+  const vertices=new Float32Array(30);vertices[4]=1;
+  globalThis.fetch=async(_url,options)=>{
+    assert.equal(options.cache,'no-cache');
+    return new Response(gzipSync(new Uint8Array(vertices.buffer)));
+  };
+  try {
+    const mesh=await fetchMesh('data/tile.bin.gz',{byteLength:120,vertexCount:3});
+    assert.deepEqual(mesh,vertices);
+    await assert.rejects(()=>fetchMesh('data/tile.bin.gz',{vertexCount:6}));
+    globalThis.fetch=async()=>new Response('missing',{status:404});
+    await assert.rejects(()=>fetchMesh('data/missing.bin.gz'),/404/);
+    await assert.rejects(()=>fetchJson('data/missing.json'),/404/);
+  }finally {globalThis.fetch=previous;}
 });
