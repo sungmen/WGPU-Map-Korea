@@ -84,7 +84,7 @@ impl MapRenderer {
     }
 
     fn validate_mesh(&self,values:&[f32],opacity:f32) -> Result<u64,JsValue> {
-        if values.is_empty() || values.len()%30!=0 {
+        if values.is_empty() || !values.len().is_multiple_of(30) {
             return Err(error("Map mesh must contain complete triangles"));
         }
         if !opacity.is_finite() {return Err(error("Invalid layer opacity"));}

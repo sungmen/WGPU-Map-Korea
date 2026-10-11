@@ -12,6 +12,7 @@ function fixture(id, overrides = {}) {
     ...(['terrain', 'city'].includes(id) ? {
       origin: {lon: 127.16, lat: 37.55}, grid_size: 3, grid_step_m: 30
     } : {}),
+    ...(id === 'city' ? {edge_blend_m: 10} : {}),
     ...overrides
   };
   const mesh = new Float32Array(30);
@@ -128,6 +129,42 @@ test('terrain grid must match the declared dimensions and contain only finite he
     const data = fixture('city');
     data.routes.set('./data/city-grid.bin', {arrayBuffer: async () => bytes});
     await assert.rejects(readLayerData(data.definition, data.fetcher), /Terrain grid/);
+  }
+});
+
+test('geographic origins outside Web Mercator fail before projection or GPU upload', async () => {
+  for (const origin of [{lon:181,lat:37.55},{lon:-181,lat:37.55},{lon:126.98,lat:90},
+    {lon:127.16,lat:-90},{lon:127.16,lat:85.1}]) {
+    const data = fixture('terrain', {origin});
+    await assert.rejects(readLayerData(data.definition, data.fetcher), /origin/);
+    assert.equal(data.requests.length, 2);
+  }
+});
+
+test('invalid displayed mesh step and contour cutoff are rejected before surface controls use them', async () => {
+  for (const overrides of [{mesh_step_m:0},{mesh_step_m:NaN},{surface_vertex_count:-3},
+    {surface_vertex_count:2},{surface_vertex_count:6},{surface_vertex_count:0}]) {
+    const data = fixture('city', overrides);
+    await assert.rejects(readLayerData(data.definition, data.fetcher), /mesh_step_m|surface_vertex_count/);
+    assert.equal(data.requests.length, 2);
+  }
+});
+
+test('city contour draw cutoff agrees with complete surface-first contour triangles', () => {
+  const mesh = new Float32Array(90);
+  for (let i = 69; i < mesh.length; i += 10) mesh[i] = -3;
+  assert.equal(validateMesh(mesh.buffer, {vertex_count:9,surface_vertex_count:6}, 'city').length, 90);
+  const reordered = new Float32Array([...mesh.slice(60), ...mesh.slice(0,60)]);
+  assert.throws(() => validateMesh(reordered.buffer, {vertex_count:9,surface_vertex_count:6}, 'city'), /surface_vertex_count/);
+  mesh[79] = -2;
+  assert.throws(() => validateMesh(mesh.buffer, {vertex_count:9,surface_vertex_count:6}, 'city'), /surface_vertex_count/);
+});
+
+test('city ground blending requires a finite positive width within its extent', async () => {
+  for (const edge_blend_m of [undefined,0,-10,Infinity,NaN,31]) {
+    const data = fixture('city', {edge_blend_m});
+    await assert.rejects(readLayerData(data.definition, data.fetcher), /edge_blend_m/);
+    assert.equal(data.requests.length, 2);
   }
 });
 

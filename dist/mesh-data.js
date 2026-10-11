@@ -1,5 +1,6 @@
 const FLOATS_PER_VERTEX = 10;
 const GRID_LAYERS = new Set(['terrain', 'city']);
+const MERCATOR_LATITUDE_LIMIT = 85.0511287798066;
 
 function finitePositive(value) {
   return Number.isFinite(value) && value > 0;
@@ -49,8 +50,20 @@ export function validateMetadata(metadata, layerId) {
     if (!finitePositive(step)) {
       throw new Error('Terrain metadata grid_step_m must be positive and finite.');
     }
-    if (!origin || !Number.isFinite(origin.lon) || !Number.isFinite(origin.lat)) {
-      throw new Error('Terrain metadata origin must contain finite lon and lat.');
+    if (!origin || !Number.isFinite(origin.lon) || Math.abs(origin.lon) > 180 ||
+        !Number.isFinite(origin.lat) || Math.abs(origin.lat) > MERCATOR_LATITUDE_LIMIT) {
+      throw new Error('Terrain metadata origin must contain supported Web Mercator lon and lat.');
+    }
+    if (metadata.mesh_step_m !== undefined && !finitePositive(metadata.mesh_step_m)) {
+      throw new Error('Terrain metadata mesh_step_m must be positive and finite.');
+    }
+    const surfaceCount = metadata.surface_vertex_count;
+    if (surfaceCount !== undefined && (!Number.isSafeInteger(surfaceCount) || surfaceCount < 0 ||
+        surfaceCount % 3 !== 0 || (metadata.vertex_count !== undefined && surfaceCount > metadata.vertex_count))) {
+      throw new Error('Terrain metadata surface_vertex_count must contain complete triangles within the mesh.');
+    }
+    if (layerId === 'city' && (!finitePositive(metadata.edge_blend_m) || metadata.edge_blend_m > metadata.extent_m)) {
+      throw new Error('City metadata edge_blend_m must be positive, finite, and within extent_m.');
     }
     const expectedExtent = (size - 1) * step / 2;
     if (Math.abs(expectedExtent - metadata.extent_m) > Math.max(1e-6, metadata.extent_m * 1e-6)) {
@@ -84,6 +97,18 @@ export function validateMesh(bytes, metadata = {}, layerId) {
   }
   if (metadata.vertex_count !== undefined && metadata.vertex_count !== vertexCount) {
     throw new Error(`Mesh vertex count ${vertexCount} does not match metadata ${metadata.vertex_count}.`);
+  }
+  if (metadata.surface_vertex_count !== undefined && metadata.surface_vertex_count > vertexCount) {
+    throw new Error('Mesh surface_vertex_count exceeds the available triangle vertices.');
+  }
+  if (layerId === 'city' && metadata.surface_vertex_count !== undefined) {
+    for (let offset = 0; offset < mesh.length; offset += FLOATS_PER_VERTEX * 3) {
+      const contour = offset / FLOATS_PER_VERTEX >= metadata.surface_vertex_count;
+      const ids = [mesh[offset + 9], mesh[offset + 19], mesh[offset + 29]];
+      if (ids.some(id => (id === -3) !== contour)) {
+        throw new Error('City mesh surface_vertex_count must precede complete contour triangles.');
+      }
+    }
   }
   if (layerId === 'buildings') {
     const ids = new Set(metadata.buildings.map(building => building.id));
