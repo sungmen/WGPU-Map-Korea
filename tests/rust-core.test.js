@@ -42,6 +42,11 @@ test('WASM admission rejects invalid size, nonfinite data and metadata/triangle 
  assert.throws(()=>owned(data,[2]));assert.throws(()=>owned(data,[1,1]));
  data[29]=2;assert.throws(()=>owned(data,[1,2]));data[29]=1;data[0]=NaN;assert.throws(()=>owned(data));
 });
+test('actual WASM retains 28B vertices and rejects unsupported packed attributes',()=>{
+ const data=new Float32Array(roof(1,.4)),native=owned(data);
+ try{assert.equal(native.length(),30);assert.equal(native.byte_length(),84);compare(data,native,identity,[{x:600,y:380}]);}finally{native.free();}
+ for(const [offset,value] of [[3,1.01],[4,-1.01],[6,-.01],[8,1.01]]){const bad=data.slice();bad[offset]=value;assert.throws(()=>owned(bad));}
+});
 test('actual Seoul Rust/WASM picking agrees with full triangle reference and bounds index memory',()=>{
  const root=new URL('../dist/beta_2/',import.meta.url),catalog=JSON.parse(readFileSync(new URL('data/buildings-catalog.json',root)));
  const distance=t=>((t.bounds[0]+t.bounds[2])/2)**2+((t.bounds[1]+t.bounds[3])/2)**2;
@@ -55,6 +60,7 @@ test('actual Seoul Rust/WASM picking agrees with full triangle reference and bou
    const points=Array.from({length:9},(_,i)=>({x:(i%3+.5)*view.width/3,y:(Math.floor(i/3)+.5)*view.height/3}));
    const p=projectPoint([0,1,2].map(a=>(mesh[a]+mesh[a+10]+mesh[a+20])/3),camera,view);if(p)points.push(p);
    compare(mesh,native,camera,points);
+   assert.equal(native.byte_length(),mesh.length/10*28);
    const stats=native.pick_stats();tested+=stats[5];total+=stats[1];
    assert.ok(stats[2]<=metadata.buildings.length*160,'contiguous buildings need no per-triangle index');
    const oblique=camera.slice();oblique[8]=.2/2000;oblique[1]=.15/2000;oblique[5]=1/2000;compare(mesh,native,oblique,points);

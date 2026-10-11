@@ -80,18 +80,15 @@ impl MapRenderer {
             return Err(error("Map mesh must contain complete triangles"));
         }
         if !opacity.is_finite() {return Err(error("Invalid layer opacity"));}
-        if values.iter().any(|value|!value.is_finite()) {
-            return Err(error("Map mesh contains a non-finite value"));
-        }
-        let bytes=(values.len() as u64).checked_mul(4).ok_or_else(||error("Map mesh is too large"))?;
+        let bytes=(values.len() as u64/10).checked_mul(crate::vertex::STRIDE as u64).ok_or_else(||error("Map mesh is too large"))?;
         if bytes>self.device.limits().max_buffer_size || values.len()/10>u32::MAX as usize {
             return Err(error("Map mesh exceeds the device buffer limit"));
         }
         Ok(bytes)
     }
-    fn upload_validated(&mut self,id:u32,values:&[f32],bounds:crate::render_plan::Bounds,opacity:f32,emissive:bool) -> Result<(),JsValue> {
+    fn upload_validated(&mut self,id:u32,values:&[crate::vertex::GpuVertex],bounds:crate::render_plan::Bounds,opacity:f32,emissive:bool) -> Result<(),JsValue> {
         self.ensure_device()?;
-        if !opacity.is_finite() || values.len() as u64*4>self.device.limits().max_buffer_size {return Err(error("Layer exceeds device limits"));}
+        if !opacity.is_finite() || values.len() as u64*crate::vertex::STRIDE as u64>self.device.limits().max_buffer_size || values.len()>u32::MAX as usize {return Err(error("Layer exceeds device limits"));}
         let vertices=self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label:Some("Layer geometry"), contents:bytemuck::cast_slice(values),usage:wgpu::BufferUsages::VERTEX|wgpu::BufferUsages::COPY_DST });
         let uniforms=self.device.create_buffer(&wgpu::BufferDescriptor {label:Some("Layer camera"),size:80,
@@ -102,7 +99,7 @@ impl MapRenderer {
             label:Some("Layer selected feature IDs"),contents:bytemuck::cast_slice(&flags),
             usage:wgpu::BufferUsages::STORAGE|wgpu::BufferUsages::COPY_DST });
         let bind_group=layer_bind_group(&self.device,&self.pipeline,&uniforms,&selection_flags);
-        let count=(values.len()/10) as u32;
+        let count=values.len() as u32;
         let layer=RenderLayer {id,depth_group:id,occluder:false,in_view:true,bounds,last_uniforms:None,vertices,vertex_count:count,draw_vertex_count:count,uniforms,bind_group,
             selection_flags,selectable:id==10,
             visible:true,opacity:opacity.clamp(0.0,1.0),emissive,slope:false};
@@ -158,11 +155,12 @@ impl MapRenderer {
         self.ensure_device()?;
         if values.is_empty() {return self.remove_layer(id);}
         self.validate_mesh(values,opacity)?;
-        self.upload_validated(id,values,crate::render_plan::Bounds::from_mesh(values),opacity,emissive)
+        let packed=crate::vertex::pack(values).map_err(error)?;
+        self.upload_validated(id,&packed,crate::render_plan::Bounds::from_mesh(values),opacity,emissive)
     }
 
     pub fn upload_cpu_layer(&mut self,id:u32,mesh:&crate::CpuMesh,opacity:f32,emissive:bool) -> Result<(),JsValue> {
-        self.upload_validated(id,mesh.values(),mesh.bounds(),opacity,emissive)
+        self.upload_validated(id,mesh.vertices(),mesh.bounds(),opacity,emissive)
     }
 
     pub fn update_layer(&mut self,id:u32,values:&[f32],opacity:f32,emissive:bool) -> Result<(),JsValue> {
@@ -172,7 +170,8 @@ impl MapRenderer {
         let Some(layer)=self.layers.iter_mut().find(|layer|layer.id==id) else {
             return self.upload_layer(id,values,opacity,emissive);
         };
-        let bytes=bytemuck::cast_slice(values);
+        let packed=crate::vertex::pack(values).map_err(error)?;
+        let bytes=bytemuck::cast_slice(&packed);
         if needed<=layer.vertices.size() {
             self.queue.write_buffer(&layer.vertices,0,bytes);
             self.reused_writes=self.reused_writes.saturating_add(1);

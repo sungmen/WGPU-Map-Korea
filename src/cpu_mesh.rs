@@ -1,5 +1,6 @@
 //! Immutable CPU mesh ownership and indexed picking, shared by native/WASM tests.
 use crate::render_plan::Bounds;
+use crate::vertex::{GpuVertex, STRIDE, pack};
 #[cfg(target_arch = "wasm32")]
 use wasm_bindgen::prelude::*;
 const MIN_W: f64 = 1e-8;
@@ -8,7 +9,7 @@ type Clip = [f64; 4];
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
 pub struct CpuMesh {
-    values: Vec<f32>,
+    vertices: Vec<GpuVertex>,
     bounds: Bounds,
     picker: Option<Picker>,
 }
@@ -31,9 +32,7 @@ impl CpuMesh {
         {
             return Err("Invalid mesh length, triangle count or memory limit".into());
         }
-        if values.iter().any(|v| !v.is_finite()) {
-            return Err("Non-finite mesh value".into());
-        }
+        let vertices = pack(&values)?;
         let picker = if ids.is_empty() {
             None
         } else {
@@ -41,26 +40,26 @@ impl CpuMesh {
         };
         let bounds = Bounds::from_mesh(&values);
         Ok(Self {
-            values,
+            vertices,
             bounds,
             picker,
         })
     }
     pub fn length(&self) -> usize {
-        self.values.len()
+        self.vertices.len() * 10
     }
     pub fn byte_length(&self) -> usize {
-        self.values.len() * 4
+        self.vertices.len() * STRIDE
     }
     pub fn cpu_bytes(&self) -> usize {
-        self.values.capacity() * 4
+        self.vertices.capacity() * STRIDE
             + self.picker.as_ref().map_or(0, Picker::heap_bytes)
             + std::mem::size_of::<Self>()
     }
     /// Result pairs are [ID, nearest WebGPU depth]. All overlapping IDs remain.
     pub fn pick(&mut self, matrix: &[f32], x: f64, y: f64, width: f64, height: f64) -> Vec<f64> {
         self.picker.as_mut().map_or_else(Vec::new, |p| {
-            p.pick(&self.values, matrix, [x, y], [width, height])
+            p.pick(&self.vertices, matrix, [x, y], [width, height])
         })
     }
     pub fn pick_stats(&self) -> Vec<u32> {
@@ -69,7 +68,7 @@ impl CpuMesh {
             |p| {
                 vec![
                     p.features.len() as u32,
-                    (self.values.len() / 30) as u32,
+                    (self.vertices.len() / 3) as u32,
                     p.heap_bytes() as u32,
                     p.projection_builds,
                     p.candidates,
@@ -80,8 +79,8 @@ impl CpuMesh {
     }
 }
 impl CpuMesh {
-    pub fn values(&self) -> &[f32] {
-        &self.values
+    pub fn vertices(&self) -> &[GpuVertex] {
+        &self.vertices
     }
     pub fn bounds(&self) -> Bounds {
         self.bounds
@@ -230,7 +229,7 @@ impl Picker {
     }
     fn pick(
         &mut self,
-        mesh: &[f32],
+        mesh: &[GpuVertex],
         matrix: &[f32],
         point: [f64; 2],
         viewport: [f64; 2],
@@ -268,7 +267,7 @@ impl Picker {
             let mut test = |offset: usize| {
                 self.tested += 1;
                 if let Some(depth) =
-                    triangle_hit(&mesh[offset..offset + 30], matrix, point, viewport)
+                    triangle_hit(&mesh[offset / 10..offset / 10 + 3], matrix, point, viewport)
                 {
                     nearest = nearest.min(depth);
                 }
@@ -309,7 +308,7 @@ fn plane(p: Clip, index: usize) -> f64 {
     }
 }
 fn triangle_hit(
-    vertices: &[f32],
+    vertices: &[GpuVertex],
     matrix: &[f32],
     point: [f64; 2],
     viewport: [f64; 2],
@@ -318,15 +317,8 @@ fn triangle_hit(
     // Fixed storage avoids heap allocation inside every triangle/plane loop.
     let mut polygon = [[0.; 4]; 16];
     let mut count = 3;
-    for (i, offset) in [0, 10, 20].into_iter().enumerate() {
-        polygon[i] = transform(
-            [
-                vertices[offset] as f64,
-                vertices[offset + 1] as f64,
-                vertices[offset + 2] as f64,
-            ],
-            matrix,
-        );
+    for (i, vertex) in vertices.iter().enumerate() {
+        polygon[i] = transform(vertex.position.map(f64::from), matrix);
     }
     for index in 0..7 {
         let mut clipped = [[0.; 4]; 16];

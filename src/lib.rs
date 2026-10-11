@@ -1,6 +1,7 @@
 pub mod geo_core;
 pub use geo_core::{GroundField,TileIndex,local_coordinates,compose_camera,coverage_mask};
 pub mod cpu_mesh;
+pub mod vertex;
 pub use cpu_mesh::CpuMesh;
 pub mod gpu_pipeline;
 pub mod render_plan;

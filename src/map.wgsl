@@ -4,8 +4,8 @@ struct Camera { matrix: mat4x4f, settings: vec4f };
 
 struct VertexInput {
     @location(0) position: vec3f,
-    @location(1) normal: vec3f,
-    @location(2) color: vec3f,
+    @location(1) normal: vec4f,
+    @location(2) color: vec4f,
     @location(3) id: f32,
 };
 struct VertexOutput {
@@ -17,8 +17,8 @@ struct VertexOutput {
 @vertex fn vs_main(input: VertexInput) -> VertexOutput {
     var output: VertexOutput;
     output.position = camera.matrix * vec4f(input.position, 1.0);
-    output.color = input.color;
-    output.normal = input.normal;
+    output.color = input.color.xyz;
+    output.normal = input.normal.xyz;
     output.id = input.id;
     return output;
 }

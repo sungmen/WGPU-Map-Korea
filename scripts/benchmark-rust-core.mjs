@@ -18,5 +18,6 @@ assert.deepEqual(rust(),js());
 const samples=fn=>{const values=[];for(let i=0;i<60;i++){const t=performance.now();fn();values.push(performance.now()-t);}values.sort((a,b)=>a-b);return{medianMs:values[29],p95Ms:values[56]};};
 const result={tiles:24,vertices:data.reduce((n,d)=>n+d.mesh.length/10,0),jsBuildMs:jsBuild,rustImportValidationAndBuildMs:rustImport,
  jsIndexBytes:reference.reduce((n,p)=>n+p.stats.indexBytes,0),rustIndexBytes:native.reduce((n,p)=>n+p.pick_stats()[2],0),
+ sourceVertexBytes:data.reduce((n,d)=>n+d.mesh.byteLength,0),packedVertexBytes:native.reduce((n,p)=>n+p.byte_length(),0),
  jsClick:samples(js),rustClick:samples(rust),scope:'Node WASM CPU; 60 warm samples, same camera/click; not browser FPS'};
 console.log(JSON.stringify(result,null,2));for(const p of native)p.free();

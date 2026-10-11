@@ -2,11 +2,11 @@ pub fn pipeline(device: &wgpu::Device, format: wgpu::TextureFormat, sample_count
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("Independent layers"), source: wgpu::ShaderSource::Wgsl(include_str!("map.wgsl").into())
     });
-    let attributes = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x3, 3 => Float32];
+    let attributes = wgpu::vertex_attr_array![0 => Float32x3, 1 => Snorm16x4, 2 => Unorm8x4, 3 => Float32];
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some("Map pipeline"), layout: None,
         vertex: wgpu::VertexState { module: &shader, entry_point: Some("vs_main"),
-            buffers: &[Some(wgpu::VertexBufferLayout { array_stride:40, step_mode:wgpu::VertexStepMode::Vertex, attributes:&attributes })],
+            buffers: &[Some(wgpu::VertexBufferLayout { array_stride:crate::vertex::STRIDE as u64, step_mode:wgpu::VertexStepMode::Vertex, attributes:&attributes })],
             compilation_options:Default::default() },
         fragment: Some(wgpu::FragmentState { module:&shader, entry_point:Some("fs_main"),
             targets:&[Some(wgpu::ColorTargetState { format, blend:Some(wgpu::BlendState::ALPHA_BLENDING), write_mask:wgpu::ColorWrites::ALL })],

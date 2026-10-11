@@ -17,7 +17,7 @@ fn mountains_occlude_buildings_and_camera_reverse_reveals_front_objects() {
  let flags=device.create_buffer_init(&wgpu::util::BufferInitDescriptor{label:None,contents:bytemuck::cast_slice(&[0u32;1024]),usage:wgpu::BufferUsages::STORAGE});
  let mut buffers=Vec::new();let mut groups=Vec::new();
  for (z,color,opacity) in [(0.2,[0.,1.,0.],alpha),(0.8,[1.,0.,0.],1.)] {
- let mesh=geometry(z,color);buffers.push(device.create_buffer_init(&wgpu::util::BufferInitDescriptor{label:None,contents:bytemuck::cast_slice(&mesh),usage:wgpu::BufferUsages::VERTEX}));
+ let mesh=korea_3d_wgpu_map::vertex::pack(&geometry(z,color)).unwrap();buffers.push(device.create_buffer_init(&wgpu::util::BufferInitDescriptor{label:None,contents:bytemuck::cast_slice(&mesh),usage:wgpu::BufferUsages::VERTEX}));
  let values:[f32;20]=[1.,0.,0.,0.,0.,1.,0.,0.,0.,0.,if reverse{-1.}else{1.},0.,0.,0.,if reverse{1.}else{0.},1.,opacity,1.,0.,0.];
  let uniforms=device.create_buffer_init(&wgpu::util::BufferInitDescriptor{label:None,contents:bytemuck::cast_slice(&values),usage:wgpu::BufferUsages::UNIFORM});
  groups.push(device.create_bind_group(&wgpu::BindGroupDescriptor{label:None,layout:&pipeline.get_bind_group_layout(0),entries:&[wgpu::BindGroupEntry{binding:0,resource:uniforms.as_entire_binding()},wgpu::BindGroupEntry{binding:1,resource:flags.as_entire_binding()}]}));
