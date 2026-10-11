@@ -34,16 +34,17 @@ test('building tiles require a complete unique metadata mapping before GPU uploa
     {buildings:[b,{...b,id:2}]}])assert.throws(()=>validateBuildingTile(mesh,bad));
   mesh[29]=2;assert.throws(()=>validateBuildingTile(mesh,metadata));
 });
-test('downloaded mutable assets revalidate and gzip meshes decode before GPU admission',async()=>{
+test('downloaded mutable assets revalidate and gzip meshes and JSON decode before GPU admission',async()=>{
   const previous=globalThis.fetch;
   const vertices=new Float32Array(30);vertices[4]=1;
-  globalThis.fetch=async(_url,options)=>{
+  globalThis.fetch=async(url,options)=>{
     assert.equal(options.cache,'no-cache');
-    return new Response(gzipSync(new Uint8Array(vertices.buffer)));
+    return new Response(gzipSync(url.endsWith('.json.gz')?JSON.stringify({buildings:[{id:1}]}):new Uint8Array(vertices.buffer)));
   };
   try {
     const mesh=await fetchMesh('data/tile.bin.gz',{byteLength:120,vertexCount:3});
     assert.deepEqual(mesh,vertices);
+    assert.deepEqual(await fetchJson('data/metadata.json.gz'),{buildings:[{id:1}]});
     await assert.rejects(()=>fetchMesh('data/tile.bin.gz',{vertexCount:6}));
     globalThis.fetch=async()=>new Response('missing',{status:404});
     await assert.rejects(()=>fetchMesh('data/missing.bin.gz'),/404/);

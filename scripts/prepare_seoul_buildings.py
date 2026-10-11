@@ -302,16 +302,19 @@ def write_tile(output: Path, key: str, records: list[dict], ground: GroundSample
         compressed = gzip.compress(raw, compresslevel=9, mtime=0)
         filename = f"{tile_key}.bin.gz"
         (output / filename).write_bytes(compressed)
-        meta_name = f"{tile_key}.json"
+        meta_name = f"{tile_key}.json.gz"
         document = {"origin": ORIGIN, "key": tile_key, "vertexCount": len(values), "buildings": retained}
         meta_bytes = (json.dumps(document, ensure_ascii=False, separators=(",", ":")) + "\n").encode()
-        (output / meta_name).write_bytes(meta_bytes)
+        meta_compressed = gzip.compress(meta_bytes, compresslevel=9, mtime=0)
+        (output / meta_name).write_bytes(meta_compressed)
         yield {"key": tile_key, "bounds": [round(value, 3) for value in union_bounds(retained)],
                "url": f"data/buildings/{filename}", "metadataUrl": f"data/buildings/{meta_name}",
                "byteLength": len(raw), "compressedByteLength": len(compressed), "vertexCount": len(values),
                "buildingCount": len(retained), "sha256": hashlib.sha256(compressed).hexdigest(),
                "uncompressedSha256": hashlib.sha256(raw).hexdigest(),
-               "metadataSha256": hashlib.sha256(meta_bytes).hexdigest()}
+               "metadataSha256": hashlib.sha256(meta_bytes).hexdigest(),
+               "metadataCompressedSha256": hashlib.sha256(meta_compressed).hexdigest(),
+               "metadataByteLength": len(meta_bytes), "metadataCompressedByteLength": len(meta_compressed)}
 
 
 def self_test():
@@ -385,7 +388,7 @@ def main():
     target.mkdir(exist_ok=True)
     # Clear only this script's own previous generated tile files. The catalog
     # is written last; failed generation never advertises an incomplete result.
-    for pattern in ("x*.bin.gz", "x*.json"):
+    for pattern in ("x*.bin.gz", "x*.json", "x*.json.gz"):
         for existing in target.glob(pattern):
             existing.unlink()
     cells = defaultdict(list)
@@ -402,7 +405,7 @@ def main():
             print(f"Generated {index + 1}/{len(cells)} cells, {len(tiles)} bounded tiles…", flush=True)
     unique_ids = set()
     for tile in tiles:
-        document = json.loads((args.output / tile["metadataUrl"].removeprefix("data/")).read_text())
+        document = json.loads(gzip.decompress((args.output / tile["metadataUrl"].removeprefix("data/")).read_bytes()))
         unique_ids.update(building["globalId"] for building in document["buildings"])
         if tile["byteLength"] > MAX_BYTES or tile["buildingCount"] > MAX_BUILDINGS:
             raise ValueError("Generated tile exceeds its declared budget")
@@ -422,7 +425,9 @@ def main():
                "groundGridSha256": hashlib.sha256((args.output / "ground-grid.bin").read_bytes()).hexdigest(),
                "groundGridMetadataSha256": hashlib.sha256((args.output / "ground-grid.json").read_bytes()).hexdigest(),
                "totalVertexCount": sum(tile["vertexCount"] for tile in tiles), "totalByteLength": sum(tile["byteLength"] for tile in tiles),
-               "totalCompressedByteLength": sum(tile["compressedByteLength"] for tile in tiles), "tiles": tiles}
+               "totalCompressedByteLength": sum(tile["compressedByteLength"] for tile in tiles),
+               "metadataCompression": "gzip", "totalMetadataByteLength": sum(tile["metadataByteLength"] for tile in tiles),
+               "totalMetadataCompressedByteLength": sum(tile["metadataCompressedByteLength"] for tile in tiles), "tiles": tiles}
     (args.output / "buildings-catalog.json").write_text(json.dumps(catalog, ensure_ascii=False, separators=(",", ":")) + "\n")
     print(json.dumps({"buildings": len(records), "tiles": len(tiles), "vertices": catalog["totalVertexCount"],
                       "bytes": catalog["totalByteLength"], "compressedBytes": catalog["totalCompressedByteLength"],

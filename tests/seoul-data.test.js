@@ -7,7 +7,10 @@ import {groundSampler,lngLatToLocal,validateMesh} from '../dist/beta_2/data-load
 import {localToLngLat} from '../dist/projection.js';
 
 const root=new URL('../dist/beta_2/',import.meta.url);
-const readJson=path=>JSON.parse(readFileSync(new URL(path,root),'utf8'));
+function readJson(path) {
+  const bytes=readFileSync(new URL(path,root));
+  return JSON.parse((path.endsWith('.gz')?gunzipSync(bytes):bytes).toString('utf8'));
+}
 const terrain=readJson('data/terrain-catalog.json');
 const buildings=readJson('data/buildings-catalog.json');
 const boundary=readJson('data/boundary.geojson');
@@ -125,6 +128,24 @@ test('retained Seoul ground keeps actual city and mountain variation at height s
   assert.ok(town>10&&town<80);assert.ok(namsan>200&&namsan<300);assert.ok(bukhansan>600&&bukhansan<800);
   near(town,grid[(1537**2-1)/2],1e-5);
   assert.equal(sample(126.4,37.56),null);
+});
+
+test('all compressed Seoul building metadata remains lossless with matching byte counts and hashes',()=>{
+  for(const tile of buildings.tiles) {
+    assert.match(tile.metadataUrl,/\.json\.gz$/);
+    const bytes=readFileSync(new URL(tile.metadataUrl,root));
+    assert.equal(bytes[0],0x1f);assert.equal(bytes[1],0x8b);
+    assert.equal(bytes.length,tile.metadataCompressedByteLength);
+    assert.equal(sha256(bytes),tile.metadataCompressedSha256);
+    const inflated=gunzipSync(bytes);
+    assert.equal(inflated.length,tile.metadataByteLength);
+    assert.equal(sha256(inflated),tile.metadataSha256);
+    const metadata=JSON.parse(inflated.toString('utf8'));
+    assert.deepEqual(metadata.origin,buildings.origin);
+    assert.equal(metadata.vertexCount,tile.vertexCount);
+    assert.equal(metadata.buildings.length,tile.buildingCount);
+    assert.equal(new Set(metadata.buildings.map(building=>building.id)).size,tile.buildingCount);
+  }
 });
 
 test('Seoul DEM coverage has local files and its fallback encodes zero elevation',()=>{
