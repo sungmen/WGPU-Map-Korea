@@ -3,6 +3,7 @@ use web_sys::HtmlCanvasElement;
 use wgpu::util::DeviceExt;
 use std::sync::{Arc,atomic::{AtomicBool,Ordering}};
 use crate::frame_uniforms::{CAMERA_BYTES,LAYER_SETTINGS_BYTES,UniformCache};
+use crate::pass_plan::{PassPolicy,scene_passes};
 
 const SELECTION_CAPACITY: usize = 1024;
 
@@ -24,6 +25,11 @@ struct RenderLayer {
     opacity: f32,
     emissive: bool,
     slope: bool,
+}
+impl RenderLayer {
+    fn drawable(&self) -> bool {
+        (self.visible||self.occluder)&&self.in_view&&self.draw_vertex_count>0
+    }
 }
 
 #[wasm_bindgen]
@@ -305,7 +311,7 @@ impl MapRenderer {
     pub fn stats(&self) -> Vec<u32> {
         let bytes=self.layers.iter().fold(0u64,|sum,layer|sum.saturating_add(layer.vertices.size()));
         let total=self.layers.iter().fold(0u64,|sum,layer|sum.saturating_add(layer.vertex_count as u64));
-        let visible=self.layers.iter().filter(|layer|(layer.visible||layer.occluder)&&layer.in_view);
+        let visible=self.layers.iter().filter(|layer|layer.drawable());
         let drawn=visible.clone().fold(0u64,|sum,layer|sum.saturating_add(layer.draw_vertex_count as u64));
         let clamp=|value:u64|value.min(u32::MAX as u64) as u32;
         vec![clamp(bytes),clamp(total),clamp(drawn),clamp(self.layers.len() as u64),
@@ -350,7 +356,7 @@ impl MapRenderer {
         }
         for layer in &mut self.layers {
             layer.in_view=layer.bounds.in_frustum(values);
-            if !(layer.visible||layer.occluder) {continue;}
+            if !(layer.visible||layer.occluder)||layer.draw_vertex_count==0 {continue;}
             if !layer.in_view {self.last_culled+=1;continue;}
             let settings=[if layer.visible {layer.opacity} else {0.0},
                 f32::from(layer.emissive),f32::from(layer.selectable),f32::from(layer.slope)];
@@ -364,32 +370,28 @@ impl MapRenderer {
         let mut encoder=self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {label:Some("Map frame")});
         // One pass per depth group, never per tile. Terrain and buildings belong
         // to the same scene; explicit subway overlays retain a separate group.
-        let mut start=0;let mut first=true;
-        while start<self.layers.len() {
-            let group=self.layers[start].depth_group;
-            let end=start+self.layers[start..].iter().take_while(|l|l.depth_group==group).count();
-            let layers=&self.layers[start..end];start=end;
-            if !layers.iter().any(|l|(l.visible||l.occluder)&&l.in_view) {continue;}
+        for scene in scene_passes(&self.layers,|layer|layer.depth_group,RenderLayer::drawable) {
+            let policy=PassPolicy::scene(self.sample_count,scene.first,scene.last);
             let mut pass=encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label:Some("Scene depth group"),color_attachments:&[Some(wgpu::RenderPassColorAttachment {
-                    view:color_view,depth_slice:None,resolve_target:None,ops:wgpu::Operations {
-                        load:if first {wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)} else {wgpu::LoadOp::Load},store:wgpu::StoreOp::Store }})],
+                    view:color_view,depth_slice:None,resolve_target:policy.resolve.then_some(&view),ops:policy.color})],
                 depth_stencil_attachment:Some(wgpu::RenderPassDepthStencilAttachment {view:&self.depth,
-                    depth_ops:Some(wgpu::Operations {load:wgpu::LoadOp::Clear(1.0),store:wgpu::StoreOp::Store}),stencil_ops:None}),
+                    depth_ops:policy.depth,stencil_ops:None}),
                 ..Default::default()
             });
-            first=false;self.last_passes+=1;pass.set_pipeline(&self.pipeline);
-            for layer in layers.iter().filter(|l|(l.visible||l.occluder)&&l.in_view) {
+            self.last_passes+=1;pass.set_pipeline(&self.pipeline);
+            for layer in scene.layers.iter().filter(|layer|layer.drawable()) {
                 pass.set_bind_group(0,&layer.bind_group,&[]);
                 pass.set_vertex_buffer(0,layer.vertices.slice(..));pass.draw(0..layer.draw_vertex_count,0..1);
             }
         }
-        // Resolve MSAA exactly once after every group, or clear an empty frame.
-        if self.color.is_some()||first {
+        // The last drawable group resolves MSAA. An empty frame still clears
+        // the previous overlay, with exactly one pass and no depth attachment.
+        if self.last_passes==0 {
+            let policy=PassPolicy::empty(self.sample_count);
             let _pass=encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label:Some("Final resolve"),color_attachments:&[Some(wgpu::RenderPassColorAttachment {
-                    view:color_view,depth_slice:None,resolve_target:if self.color.is_some(){Some(&view)}else{None},
-                    ops:wgpu::Operations {load:if first{wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)}else{wgpu::LoadOp::Load},store:wgpu::StoreOp::Store}})],
+                label:Some("Empty map frame"),color_attachments:&[Some(wgpu::RenderPassColorAttachment {
+                    view:color_view,depth_slice:None,resolve_target:policy.resolve.then_some(&view),ops:policy.color})],
                 ..Default::default()
             });self.last_passes+=1;
         }

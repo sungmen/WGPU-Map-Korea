@@ -422,8 +422,8 @@ function loadLayer(layer) {
 rendererLifecycle=createRendererLifecycle({
   async create() {
     if(!navigator.gpu)throw new Error('WebGPU unavailable');
-    rendererModule??=await import('./pkg/korea_map.js?v=rust-uniforms-20261012');
-    wasmReady??=rendererModule.default({module_or_path:new URL('./pkg/korea_map_bg.wasm?v=rust-uniforms-20261012',import.meta.url)}).catch(error=>{wasmReady=undefined;throw error;});await wasmReady;
+    rendererModule??=await import('./pkg/korea_map.js?v=rust-passes-20261012');
+    wasmReady??=rendererModule.default({module_or_path:new URL('./pkg/korea_map_bg.wasm?v=rust-passes-20261012',import.meta.url)}).catch(error=>{wasmReady=undefined;throw error;});await wasmReady;
     resizeOverlay();return rendererModule.MapRenderer.create(canvas);
   },
   install(next) {
