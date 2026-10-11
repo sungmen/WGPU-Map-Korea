@@ -2,8 +2,9 @@ import * as maplibre from './vendor/maplibre-gl.mjs';
 import {overlayMatrix,localToLngLat} from './projection.js';
 import {skyAt} from './sky.js';
 import {createLayerStates,selectLayer} from './layers.js';
-import {createTerrainSampler,elevateMesh} from './terrain.js';
-import {urbanWeight,cityCoordinates,urbanHeight,urbanSurfaceMesh} from './city.js';
+import {createTerrainSampler} from './terrain.js';
+import {syncSurfaceLayers} from './surface-layers.js';
+import {urbanWeight,cityCoordinates,urbanHeight} from './city.js';
 const $=s=>document.querySelector(s);
 const CENTER={lon:126.9779692,lat:37.5662952};
 const canvas=$('#overlays');
@@ -48,8 +49,8 @@ for(const layer of layers) {
   const text=document.createElement('span');text.className='layer-name';text.append(document.createTextNode(layer.label),document.createElement('small'));
   row.append(input,icon,text);$('#layer-list').append(row);updateLayerControl(layer);
   input.addEventListener('change',()=>{
-    selectLayer(layers,layer.id,input.checked);renderer?.set_layer_visible(layer.gpuId,layer.selected);
-    if(layer.id==='terrain'||layer.id==='city')syncTerrain();
+    selectLayer(layers,layer.id,input.checked);
+    syncTerrain();
     updateLayerControl(layer);updateStatus();map.triggerRepaint();
   });
 }
@@ -108,23 +109,7 @@ function syncTerrain() {
   const regional=terrainEnabled()&&Boolean(terrainSampler),urban=cityEnabled();
   const source=urban?(regional?'city-surface-dem':'city-only-dem'):(regional?'surface-dem':null);
   if(source!==activeTerrainSource){map.setTerrain(source?{source,exaggeration:1}:null);activeTerrainSource=source;}
-  const ground=(x,z)=>urban&&urbanWeight(x,z,cityMetadata)>0
-    ?urbanHeight(x,z,cityMetadata,citySampler,terrainSampler,regional)
-    :regional?terrainSampler.estimatedGround(x,z):0;
-  for(const layer of layers.filter(layer=>layer.state==='ready')) {
-    const key=Number(regional)+'-'+Number(urban);
-    layer.variants??=new Map();
-    if(!layer.variants.has(key)) {
-      let mesh=layer.flatMesh;
-      if(urban&&(layer.id==='city'||layer.id==='terrain'))
-        mesh=urbanSurfaceMesh(layer,cityMetadata,citySampler,terrainSampler,regional);
-      if((regional||urban)&&(layer.id==='buildings'||layer.id==='subway'))
-        mesh=elevateMesh(layer,{estimatedGround:ground,local:ground});
-      layer.variants.set(key,mesh);
-    }
-    renderer.upload_layer(layer.gpuId,layer.variants.get(key),layer.opacity,layer.emissive);
-    renderer.set_layer_visible(layer.gpuId,layer.selected);
-  }
+  syncSurfaceLayers(layers,renderer,{regional,urban,cityMetadata,citySampler,terrainSampler});
   updateTerrainInfo();map.triggerRepaint();
 }
 function heightAt(lon,lat) {
@@ -145,7 +130,8 @@ function updateTerrainInfo() {
   $('#raw-surface').textContent='원본 표면 약 '+Math.round(sample.raw)+' m';
   $('#terrain-location').textContent=focusedPeak?focusedPeak.name+' 주변 · 지도 중심':'지도 중심 지점';
   $('#terrain-coordinate').textContent=center.lat.toFixed(5)+'° N, '+center.lng.toFixed(5)+'° E';
-  $('#terrain-mode').textContent=cityEnabled()?'도시 지형 위 건물 · 등고선 5m 간격':terrainEnabled()?'산·지형 입체 표시 중':'입체 지형 꺼짐';
+  const buildingsVisible=layers.some(layer=>layer.id==='buildings'&&layer.selected&&layer.state==='ready');
+  $('#terrain-mode').textContent=cityEnabled()?(buildingsVisible?'도시 지형 위 건물 · 등고선 5m 간격':'도시 지형 · 등고선 5m 간격'):terrainEnabled()?'산·지형 입체 표시 중':'입체 지형 꺼짐';
 }
 function demSource(id,path,bounds) {
   map.addSource(id,{type:'raster-dem',tiles:[new URL('./data/'+path+'/{z}/{x}/{y}.png',location.href).href.replaceAll('%7B','{').replaceAll('%7D','}')],
@@ -244,10 +230,7 @@ map.on('load',async()=>{
         if(!jsonResponse.ok||!meshResponse.ok)throw new Error('Layer data unavailable');
         const [metadata,bytes]=await Promise.all([jsonResponse.json(),meshResponse.arrayBuffer()]);
         layer.flatMesh=new Float32Array(bytes);
-        renderer.upload_layer(layer.gpuId,layer.flatMesh,layer.opacity,layer.emissive);
-        layer.meshUploaded=true;
-        renderer.set_layer_visible(layer.gpuId,layer.selected);
-        layer.metadata=metadata;layer.state='ready';
+        layer.metadata=metadata;
         if(layer.id==='buildings'){data=metadata;coverage();}
         if(layer.id==='terrain') {
           const response=await fetch('./data/terrain-grid.bin');
@@ -259,6 +242,7 @@ map.on('load',async()=>{
           if(!response.ok)throw new Error('City elevation grid unavailable');
           setupCity(metadata,new Float32Array(await response.arrayBuffer()));
         }
+        layer.state='ready';
         syncTerrain();
       }catch(error){
         layer.state='error';if(layer.meshUploaded)renderer.set_layer_visible(layer.gpuId,false);
