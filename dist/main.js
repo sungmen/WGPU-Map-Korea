@@ -6,6 +6,7 @@ import {createTerrainSampler} from './terrain.js';
 import {syncSurfaceLayers} from './surface-layers.js';
 import {pickBuildings} from './picking.js';
 import {readLayerData} from './mesh-data.js';
+import {surfaceVertexCount,SLOPE_STOPS} from './surface-style.js';
 import {urbanWeight,cityCoordinates,urbanHeight} from './city.js';
 const $=s=>document.querySelector(s);
 const CENTER={lon:126.9779692,lat:37.5662952};
@@ -17,6 +18,7 @@ let terrainSampler=null,citySampler=null,cityMetadata=null,focusedPeak=null;
 let cityDemKeys=new Set(),activeTerrainSource=null;
 let renderRetries=0,noticeTimer,lastCamera=null,heightPopup=null;
 let selectionPanelOpen=false,buildingCandidates=[];
+let contoursVisible=true,slopeVisible=false;
 const selectedBuildings=new Set();
 const tileErrors=new Map();
 function notice(text,persistent=false) {
@@ -43,6 +45,7 @@ function updateLayerControl(layer) {
   row.classList.toggle('active',layer.selected&&layer.state==='ready');
   row.querySelector('small').textContent=overlayFailed?'3D 표시 불가':layer.state==='loading'?'불러오는 중':layer.state==='error'?'불러오기 실패':layer.detail;
   $('#retry-'+layer.id).hidden=layer.state!=='error'||overlayFailed;
+  $('#opacity-'+layer.id).disabled=layer.state!=='ready'||overlayFailed;
 }
 for(const layer of layers) {
   const container=document.createElement('div');container.className='layer-row';
@@ -57,13 +60,38 @@ for(const layer of layers) {
   retry.className='layer-retry';retry.textContent='다시 불러오기';retry.hidden=true;
   retry.setAttribute('aria-label',layer.label+' 다시 불러오기');
   retry.addEventListener('click',()=>loadLayer(layer));
-  row.append(input,icon,text);container.append(row,retry);$('#layer-list').append(container);updateLayerControl(layer);
+  const opacity=document.createElement('label');opacity.className='layer-opacity';opacity.textContent='투명도 ';
+  const range=document.createElement('input');range.type='range';range.min=0;range.max=100;range.step=1;
+  range.id='opacity-'+layer.id;range.value=Math.round((1-layer.opacity)*100);range.setAttribute('aria-label',layer.label+' 투명도');
+  const output=document.createElement('output');output.id='opacity-value-'+layer.id;output.textContent=range.value+'%';
+  range.addEventListener('input',()=>setLayerTransparency(layer,Number(range.value)));
+  opacity.append(range,output);
+  row.append(input,icon,text);container.append(row,opacity,retry);$('#layer-list').append(container);updateLayerControl(layer);
   input.addEventListener('change',()=>{
     selectLayer(layers,layer.id,input.checked);
     syncTerrain();
     updateLayerControl(layer);updateBuildingSelection();updateStatus();map.triggerRepaint();
   });
 }
+function setLayerTransparency(layer,value) {
+  layer.opacity=1-value/100;$('#opacity-'+layer.id).value=value;$('#opacity-value-'+layer.id).value=value+'%';
+  if(layer.state==='ready'&&!overlayFailed)renderer.set_layer_opacity(layer.gpuId,layer.opacity);
+  if(layer.id==='buildings'){$('#transparency').value=value;$('#transparency-value').value=value+'%';}
+  map.triggerRepaint();
+}
+function applySurfaceStyles() {
+  if(!renderer||overlayFailed)return;
+  for(const layer of layers.filter(layer=>layer.state==='ready'&&layer.meshUploaded)) {
+    const terrain=layer.id==='terrain'||layer.id==='city';
+    renderer.set_layer_surface_style(layer.gpuId,surfaceVertexCount(layer,contoursVisible),terrain&&slopeVisible);
+  }
+}
+for(const stop of SLOPE_STOPS) {
+  const label=document.createElement('span');label.textContent=stop.degrees+'°'+(stop.degrees===45?'+':'');
+  label.style.borderColor='rgb('+stop.color.map(value=>Math.round(value*255)).join(',')+')';$('#slope-legend').append(label);
+}
+$('#show-contours').addEventListener('change',event=>{contoursVisible=event.target.checked;applySurfaceStyles();updateTerrainInfo();map.triggerRepaint();});
+$('#show-slope').addEventListener('change',event=>{slopeVisible=event.target.checked;$('#slope-legend').hidden=!slopeVisible;applySurfaceStyles();map.triggerRepaint();});
 function buildingName(building) {return (building.name||'이름 없는 건물')+' #'+building.id;}
 function buildingHeightInfo(building) {
   if(!Number.isFinite(building.height))return '높이 자료 없음 · 낮은 외곽선';
@@ -158,6 +186,7 @@ function syncTerrain() {
   const source=urban?(regional?'city-surface-dem':'city-only-dem'):(regional?'surface-dem':null);
   if(source!==activeTerrainSource){map.setTerrain(source?{source,exaggeration:1}:null);activeTerrainSource=source;}
   syncSurfaceLayers(layers,renderer,{regional,urban,cityMetadata,citySampler,terrainSampler});
+  applySurfaceStyles();
   updateTerrainInfo();updateBuildingSelection();map.triggerRepaint();
 }
 function heightAt(lon,lat) {
@@ -179,7 +208,7 @@ function updateTerrainInfo() {
   $('#terrain-location').textContent=focusedPeak?focusedPeak.name+' 주변 · 지도 중심':'지도 중심 지점';
   $('#terrain-coordinate').textContent=center.lat.toFixed(5)+'° N, '+center.lng.toFixed(5)+'° E';
   const buildingsVisible=layers.some(layer=>layer.id==='buildings'&&layer.selected&&layer.state==='ready');
-  $('#terrain-mode').textContent=cityEnabled()?(buildingsVisible?'도시 지형 위 건물 · 등고선 5m 간격':'도시 지형 · 등고선 5m 간격'):terrainEnabled()?'산·지형 입체 표시 중':'입체 지형 꺼짐';
+  $('#terrain-mode').textContent=sample.urban?(buildingsVisible?'도시 지형 위 건물':'도시 지형')+(contoursVisible?' · 등고선 5m 간격':' · 등고선 꺼짐'):terrainEnabled()?'산·지형 입체 표시 중':'입체 지형 꺼짐';
 }
 function demSource(id,path,bounds) {
   if(map.getSource(id))return;
@@ -371,9 +400,7 @@ $('#home').addEventListener('click',()=>{focusedPeak=null;map.easeTo({center:[CE
 $('#pitch').addEventListener('input',event=>map.setPitch(Number(event.target.value)));
 $('#transparency').addEventListener('input',event=>{
   const value=Number(event.target.value),layer=layers.find(layer=>layer.id==='buildings');
-  layer.opacity=1-value/100;
-  if(layer.state==='ready')renderer.set_layer_opacity(layer.gpuId,layer.opacity);
-  $('#transparency-value').value=value+'%';map.triggerRepaint();
+  setLayerTransparency(layer,value);
 });
 $('#show-coverage').addEventListener('change',event=>{
   if(map.getLayer('coverage-outline'))map.setLayoutProperty('coverage-outline','visibility',event.target.checked?'visible':'none');

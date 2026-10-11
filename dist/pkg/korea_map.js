@@ -57,6 +57,17 @@ export class MapRenderer {
     }
     /**
      * @param {number} id
+     * @param {number} vertex_limit
+     * @param {boolean} slope
+     */
+    set_layer_surface_style(id, vertex_limit, slope) {
+        const ret = wasm.maprenderer_set_layer_surface_style(this.__wbg_ptr, id, vertex_limit, slope);
+        if (ret[1]) {
+            throw takeFromExternrefTable0(ret[0]);
+        }
+    }
+    /**
+     * @param {number} id
      * @param {boolean} visible
      */
     set_layer_visible(id, visible) {
@@ -972,12 +983,12 @@ function __wbg_get_imports() {
         },
         __wbindgen_generic_0000000000000003: function(arg0, arg1) {
             // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [NamedExternref("any")], shim_idx: 93, ret: Result(Unit), inner_ret: Some(Result(Unit)) }, mutable: true }) -> Externref`.
-            const ret = makeMutClosure(arg0, arg1, wasm_bindgen__convert__closures_____invoke__h20d05c87b40d7488_10);
+            const ret = makeMutClosure(arg0, arg1, wasm_bindgen__convert__closures_____invoke__h20d05c87b40d7488_11);
             return ret;
         },
         __wbindgen_generic_0000000000000004: function(arg0, arg1) {
             // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [NamedExternref("undefined")], shim_idx: 93, ret: Result(Unit), inner_ret: Some(Result(Unit)) }, mutable: true }) -> Externref`.
-            const ret = makeMutClosure(arg0, arg1, wasm_bindgen__convert__closures_____invoke__h20d05c87b40d7488_11);
+            const ret = makeMutClosure(arg0, arg1, wasm_bindgen__convert__closures_____invoke__h20d05c87b40d7488_12);
             return ret;
         },
         __wbindgen_generic_0000000000000005: function(arg0) {
@@ -1025,15 +1036,15 @@ function wasm_bindgen__convert__closures_____invoke__h20d05c87b40d7488(arg0, arg
     }
 }
 
-function wasm_bindgen__convert__closures_____invoke__h20d05c87b40d7488_10(arg0, arg1, arg2) {
-    const ret = wasm.wasm_bindgen__convert__closures_____invoke__h20d05c87b40d7488_10(arg0, arg1, arg2);
+function wasm_bindgen__convert__closures_____invoke__h20d05c87b40d7488_11(arg0, arg1, arg2) {
+    const ret = wasm.wasm_bindgen__convert__closures_____invoke__h20d05c87b40d7488_11(arg0, arg1, arg2);
     if (ret[1]) {
         throw takeFromExternrefTable0(ret[0]);
     }
 }
 
-function wasm_bindgen__convert__closures_____invoke__h20d05c87b40d7488_11(arg0, arg1, arg2) {
-    const ret = wasm.wasm_bindgen__convert__closures_____invoke__h20d05c87b40d7488_11(arg0, arg1, arg2);
+function wasm_bindgen__convert__closures_____invoke__h20d05c87b40d7488_12(arg0, arg1, arg2) {
+    const ret = wasm.wasm_bindgen__convert__closures_____invoke__h20d05c87b40d7488_12(arg0, arg1, arg2);
     if (ret[1]) {
         throw takeFromExternrefTable0(ret[0]);
     }

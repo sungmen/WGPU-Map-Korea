@@ -22,19 +22,31 @@ struct VertexOutput {
     output.id = input.id;
     return output;
 }
+fn slope_color(normal: vec3f) -> vec3f {
+    let angle=degrees(atan2(length(normal.xz),abs(normal.y)));
+    let green=vec3f(0.18,0.64,0.36);
+    let yellow=vec3f(0.98,0.83,0.20);
+    let orange=vec3f(0.98,0.46,0.16);
+    let red=vec3f(0.87,0.15,0.19);
+    if angle<=15.0 {return mix(green,yellow,angle/15.0);}
+    if angle<=30.0 {return mix(yellow,orange,(angle-15.0)/15.0);}
+    return mix(orange,red,clamp((angle-30.0)/15.0,0.0,1.0));
+}
 @fragment fn fs_main(input: VertexOutput) -> @location(0) vec4f {
     let light = normalize(vec3f(-0.5,0.9,-0.35));
     let shade = 0.53 + 0.47 * max(dot(normalize(input.normal), light),0.0);
     let brightness = mix(shade, 1.0, camera.settings.y);
     let contour = input.id < -2.5;
-    let opacity = select(camera.settings.x,0.85,contour);
-    var color=input.color*select(brightness,1.0,contour);
+    let opacity = select(camera.settings.x,min(0.85,camera.settings.x*3.55),contour);
+    var base=input.color;
+    if camera.settings.w>0.5 && !contour {base=slope_color(input.normal);}
+    var color=base*select(brightness,1.0,contour);
     var alpha=opacity;
     if camera.settings.z>0.5 && input.id>0.0 {
         let feature=u32(input.id);
         if feature<arrayLength(&selected_flags) && selected_flags[feature]!=0u {
             color=mix(color,vec3f(0.05,0.55,1.0),0.78);
-            alpha=max(alpha,0.92);
+            alpha=max(alpha,min(0.92,camera.settings.x*1.15));
         }
     }
     return vec4f(color,alpha);

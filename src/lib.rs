@@ -8,11 +8,13 @@ struct RenderLayer {
     id: u32,
     vertices: wgpu::Buffer,
     vertex_count: u32,
+    draw_vertex_count: u32,
     uniforms: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
     visible: bool,
     opacity: f32,
     emissive: bool,
+    slope: bool,
 }
 
 #[wasm_bindgen]
@@ -99,8 +101,9 @@ impl MapRenderer {
             layout:&self.pipeline.get_bind_group_layout(0),entries:&[
                 wgpu::BindGroupEntry {binding:0,resource:uniforms.as_entire_binding()},
                 wgpu::BindGroupEntry {binding:1,resource:self.selection_flags.as_entire_binding()}]});
-        let layer=RenderLayer {id,vertices,vertex_count:(values.len()/10) as u32,uniforms,bind_group,
-            visible:true,opacity:opacity.clamp(0.0,1.0),emissive};
+        let count=(values.len()/10) as u32;
+        let layer=RenderLayer {id,vertices,vertex_count:count,draw_vertex_count:count,uniforms,bind_group,
+            visible:true,opacity:opacity.clamp(0.0,1.0),emissive,slope:false};
         self.layers.retain(|existing|existing.id!=id);
         self.layers.push(layer);
         self.layers.sort_by_key(|layer|layer.id);
@@ -129,6 +132,12 @@ impl MapRenderer {
         layer.opacity=opacity.clamp(0.0,1.0);Ok(())
     }
 
+    pub fn set_layer_surface_style(&mut self,id:u32,vertex_limit:u32,slope:bool) -> Result<(),JsValue> {
+        let layer=self.layers.iter_mut().find(|layer|layer.id==id).ok_or_else(||error("Unknown layer"))?;
+        layer.draw_vertex_count=vertex_limit.min(layer.vertex_count)/3*3;
+        layer.slope=slope;Ok(())
+    }
+
     pub fn resize(&mut self,width:u32,height:u32) {
         let limit=self.device.limits().max_texture_dimension_2d;
         self.config.width=width.clamp(1,limit);self.config.height=height.clamp(1,limit);
@@ -149,6 +158,7 @@ impl MapRenderer {
             let mut settings=values.to_vec();
             settings[16]=layer.opacity;settings[17]=if layer.emissive {1.0} else {0.0};
             settings[18]=if layer.id==10 {1.0} else {0.0};
+            settings[19]=if layer.slope {1.0} else {0.0};
             self.queue.write_buffer(&layer.uniforms,0,&float_bytes(&settings));
         }
         let view=frame.texture.create_view(&Default::default());
@@ -173,7 +183,7 @@ impl MapRenderer {
                 ..Default::default()
             });
             pass.set_pipeline(&self.pipeline);pass.set_bind_group(0,&layer.bind_group,&[]);
-            pass.set_vertex_buffer(0,layer.vertices.slice(..));pass.draw(0..layer.vertex_count,0..1);
+            pass.set_vertex_buffer(0,layer.vertices.slice(..));pass.draw(0..layer.draw_vertex_count,0..1);
         }
         self.queue.submit([encoder.finish()]);self.queue.present(frame);Ok(true)
     }
