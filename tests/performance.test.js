@@ -15,5 +15,5 @@ test('memory report distinguishes allocations and estimates instead of summing o
   const m=createPerformanceMonitor();m.frame(.5);
   const text=m.describe({gpu:[1048576,0,0,0,0,4,0,0,1048576,4194304,3,2,160],wasm:8388608,cpuMeshes:2097152,grid:1048576});
   assert.match(text,/GPU 소유 버퍼 2.0 MiB/);assert.match(text,/화면 4.0 MiB 추정/);
-  assert.match(text,/CPU 메시·지면 3.0 MiB/);assert.match(text,/WASM 선형 메모리 8.0 MiB/);
+  assert.match(text,/CPU 자원 예산 3.0 MiB/);assert.match(text,/WASM 예약 메모리 8.0 MiB/);
 });

@@ -43,6 +43,7 @@ pub struct MapRenderer {
     last_passes: u32,
     last_culled: u32,
     last_uniform_bytes: u32,
+    last_camera: Option<[f32;20]>,
 }
 
 fn error(message: impl std::fmt::Display) -> JsValue { JsValue::from_str(&message.to_string()) }
@@ -150,7 +151,7 @@ impl MapRenderer {
             device.destroy();return Err(error("3D 장치를 연결할 수 없습니다. 다시 연결해 주세요."));
         }
         Ok(Self { surface,device,queue,config,pipeline,layers:Vec::new(),depth,color,selected_features:Vec::new(),sample_count,device_lost,
-            vertex_allocations:0,reused_writes:0,last_passes:0,last_culled:0,last_uniform_bytes:0 })
+            vertex_allocations:0,reused_writes:0,last_passes:0,last_culled:0,last_uniform_bytes:0,last_camera:None })
     }
 
     pub fn upload_layer(&mut self, id:u32, values: &[f32], opacity:f32, emissive:bool) -> Result<(),JsValue> {
@@ -320,9 +321,17 @@ impl MapRenderer {
         self.color=if self.sample_count==4 {Some(attachment(&self.device,&self.config,false,self.sample_count))} else {None};
     }
 
+    pub fn render_map(&mut self,matrix:&[f64],lon:f64,lat:f64) -> Result<bool,JsValue> {
+        let local=crate::geo_core::camera_matrix(matrix,lon,lat).map_err(error)?;
+        let mut values=[0.;20];values[..16].copy_from_slice(&local);self.render(&values)
+    }
+    pub fn pick_cpu(&self,mesh:&mut crate::CpuMesh,x:f64,y:f64,width:f64,height:f64) -> Vec<f64> {
+        self.last_camera.map_or_else(Vec::new,|m|mesh.pick(&m[..16],x,y,width,height))
+    }
     pub fn render(&mut self,values:&[f32]) -> Result<bool,JsValue> {
         self.ensure_device()?;
         if values.len()!=20 || values.iter().any(|v|!v.is_finite()) { return Err(error("Invalid camera settings")); }
+        self.last_camera=Some(values.try_into().unwrap());
         let frame=match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(f)|wgpu::CurrentSurfaceTexture::Suboptimal(f)=>f,
             wgpu::CurrentSurfaceTexture::Outdated=>{self.surface.configure(&self.device,&self.config);return Ok(false)},

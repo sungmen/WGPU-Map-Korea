@@ -1,0 +1,310 @@
+//! GIS/camera/coverage kernels. Browser adapters pass data and display results.
+#[cfg(target_arch = "wasm32")]
+use wasm_bindgen::prelude::*;
+const CIRCUMFERENCE: f64 = 2. * std::f64::consts::PI * 6_371_008.8;
+fn origin(lon: f64, lat: f64) -> Result<[f64; 3], String> {
+    if !lon.is_finite() || !lat.is_finite() || lon.abs() > 180. || lat.abs() > 85.05112878 {
+        return Err("Invalid Mercator origin".into());
+    }
+    let p = mercator(lon, lat);
+    Ok([p[0], p[1], 1. / (CIRCUMFERENCE * lat.to_radians().cos())])
+}
+fn mercator(lon: f64, lat: f64) -> [f64; 2] {
+    [
+        (lon + 180.) / 360.,
+        (1. - (std::f64::consts::FRAC_PI_4 + lat.to_radians() / 2.)
+            .tan()
+            .ln()
+            / std::f64::consts::PI)
+            / 2.,
+    ]
+}
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
+pub fn local_coordinates(
+    lon: f64,
+    lat: f64,
+    origin_lon: f64,
+    origin_lat: f64,
+) -> Result<Vec<f64>, String> {
+    let o = origin(origin_lon, origin_lat)?;
+    if !lon.is_finite() || !lat.is_finite() || lat.abs() > 85.05112878 {
+        return Err("Invalid Mercator position".into());
+    }
+    let p = mercator(lon, lat);
+    Ok(vec![(p[0] - o[0]) / o[2], (p[1] - o[1]) / o[2]])
+}
+pub fn camera_matrix(matrix: &[f64], lon: f64, lat: f64) -> Result<[f32; 16], String> {
+    if matrix.len() != 16 || matrix.iter().any(|v| !v.is_finite()) {
+        return Err("Invalid map camera matrix".into());
+    }
+    let [x, y, s] = origin(lon, lat)?;
+    let mut result = [0f32; 16];
+    for row in 0..4 {
+        result[row] = (matrix[row] * s) as f32;
+        result[4 + row] = (matrix[8 + row] * s) as f32;
+        result[8 + row] = (matrix[4 + row] * s) as f32;
+        result[12 + row] = (matrix[row] * x + matrix[4 + row] * y + matrix[12 + row]) as f32;
+    }
+    for col in 0..4 {
+        result[col * 4 + 2] =
+            ((result[col * 4 + 2] as f64 + result[col * 4 + 3] as f64) * 0.5) as f32;
+    }
+    if result.iter().any(|v| !v.is_finite()) {
+        return Err("Camera exceeds Float32 range".into());
+    }
+    Ok(result)
+}
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
+pub fn compose_camera(matrix: &[f64], lon: f64, lat: f64) -> Result<Vec<f32>, String> {
+    Ok(camera_matrix(matrix, lon, lat)?.to_vec())
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
+pub struct GroundField {
+    values: Vec<f32>,
+    rows: usize,
+    extent: f64,
+    step: f64,
+    origin: [f64; 3],
+}
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
+impl GroundField {
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(constructor))]
+    pub fn new(
+        values: Vec<f32>,
+        rows: usize,
+        step: f64,
+        extent: f64,
+        lon: f64,
+        lat: f64,
+    ) -> Result<Self, String> {
+        if rows < 2
+            || rows.checked_mul(rows) != Some(values.len())
+            || values.len() > 4 * 1024 * 1024
+            || !step.is_finite()
+            || step <= 0.
+            || !extent.is_finite()
+            || extent <= 0.
+            || ((rows - 1) as f64 * step - 2. * extent).abs() > 1e-6
+            || values.iter().any(|v| !v.is_finite())
+        {
+            return Err("Invalid bounded ground grid".into());
+        }
+        Ok(Self {
+            values,
+            rows,
+            step,
+            extent,
+            origin: origin(lon, lat)?,
+        })
+    }
+    pub fn cpu_bytes(&self) -> usize {
+        self.values.capacity() * 4 + std::mem::size_of::<Self>()
+    }
+    pub fn sample(&self, lon: f64, lat: f64) -> Option<f64> {
+        if !lon.is_finite() || !lat.is_finite() || lat.abs() > 85.05112878 {
+            return None;
+        }
+        let p = mercator(lon, lat);
+        self.local(
+            (p[0] - self.origin[0]) / self.origin[2],
+            (p[1] - self.origin[1]) / self.origin[2],
+        )
+    }
+    pub fn local(&self, x: f64, z: f64) -> Option<f64> {
+        if !x.is_finite() || !z.is_finite() || x.abs() > self.extent || z.abs() > self.extent {
+            return None;
+        }
+        let c = (x + self.extent) / self.step;
+        let r = (z + self.extent) / self.step;
+        let a = (c.floor() as usize).min(self.rows - 2);
+        let b = (r.floor() as usize).min(self.rows - 2);
+        let fx = c - a as f64;
+        let fz = r - b as f64;
+        Some(
+            self.values[b * self.rows + a] as f64 * (1. - fx) * (1. - fz)
+                + self.values[b * self.rows + a + 1] as f64 * fx * (1. - fz)
+                + self.values[(b + 1) * self.rows + a] as f64 * (1. - fx) * fz
+                + self.values[(b + 1) * self.rows + a + 1] as f64 * fx * fz,
+        )
+    }
+}
+fn valid_rect(r: &[f64]) -> bool {
+    r.len() == 4 && r.iter().all(|v| v.is_finite()) && r[0] < r[2] && r[1] < r[3]
+}
+fn intersects(a: &[f64], b: &[f64]) -> bool {
+    a[0] <= b[2] && a[2] >= b[0] && a[1] <= b[3] && a[3] >= b[1]
+}
+pub fn covered(bounds: &[f64], terrain: &[f64]) -> bool {
+    if !valid_rect(bounds)
+        || !terrain.len().is_multiple_of(4)
+        || terrain.chunks_exact(4).any(|r| !valid_rect(r))
+    {
+        return false;
+    }
+    let tiles = terrain
+        .chunks_exact(4)
+        .filter(|r| intersects(bounds, r))
+        .collect::<Vec<_>>();
+    if tiles
+        .iter()
+        .any(|r| r[0] <= bounds[0] && r[1] <= bounds[1] && r[2] >= bounds[2] && r[3] >= bounds[3])
+    {
+        return true;
+    }
+    let mut xs = vec![bounds[0], bounds[2]];
+    let mut zs = vec![bounds[1], bounds[3]];
+    for r in &tiles {
+        for x in [r[0], r[2]] {
+            if x > bounds[0] && x < bounds[2] {
+                xs.push(x);
+            }
+        }
+        for z in [r[1], r[3]] {
+            if z > bounds[1] && z < bounds[3] {
+                zs.push(z);
+            }
+        }
+    }
+    xs.sort_by(f64::total_cmp);
+    xs.dedup();
+    zs.sort_by(f64::total_cmp);
+    zs.dedup();
+    for z in zs.windows(2) {
+        for x in xs.windows(2) {
+            let px = (x[0] + x[1]) / 2.;
+            let pz = (z[0] + z[1]) / 2.;
+            if !tiles
+                .iter()
+                .any(|r| px >= r[0] && px <= r[2] && pz >= r[1] && pz <= r[3])
+            {
+                return false;
+            }
+        }
+    }
+    true
+}
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
+pub fn coverage_mask(buildings: &[f64], terrain: &[f64]) -> Vec<u8> {
+    if !buildings.len().is_multiple_of(4) || buildings.len() > 4 * 24 || terrain.len() > 4 * 144 {
+        return Vec::new();
+    }
+    buildings
+        .chunks_exact(4)
+        .map(|r| u8::from(covered(r, terrain)))
+        .collect()
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
+pub struct TileIndex {
+    bounds: Vec<f64>,
+    keys: Vec<String>,
+}
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
+impl TileIndex {
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(constructor))]
+    pub fn new(bounds: Vec<f64>, keys: Vec<String>) -> Result<Self, String> {
+        if !bounds.len().is_multiple_of(4)
+            || bounds.len() / 4 != keys.len()
+            || bounds.chunks_exact(4).any(|r| !valid_rect(r))
+            || keys.iter().any(|k| k.is_empty())
+        {
+            return Err("Invalid tile catalog".into());
+        }
+        let unique = keys.iter().collect::<std::collections::HashSet<_>>();
+        if unique.len() != keys.len() {
+            return Err("Duplicate tile key".into());
+        }
+        Ok(Self { bounds, keys })
+    }
+    pub fn cpu_bytes(&self) -> usize {
+        self.bounds.capacity() * 8
+            + self.keys.capacity() * std::mem::size_of::<String>()
+            + self.keys.iter().map(String::capacity).sum::<usize>()
+            + std::mem::size_of::<Self>()
+    }
+    pub fn visible(&self, view: &[f64], x: f64, z: f64) -> Result<Vec<u32>, String> {
+        if view.len() != 4
+            || view.iter().any(|v| !v.is_finite())
+            || view[0] > view[2]
+            || view[1] > view[3]
+            || !x.is_finite()
+            || !z.is_finite()
+        {
+            return Err("Invalid tile viewport".into());
+        }
+        let mut visible = self
+            .bounds
+            .chunks_exact(4)
+            .enumerate()
+            .filter(|(_, r)| intersects(r, view))
+            .map(|(i, r)| {
+                let dx = (r[0] + r[2]) / 2. - x;
+                let dz = (r[1] + r[3]) / 2. - z;
+                (i, dx * dx + dz * dz)
+            })
+            .collect::<Vec<_>>();
+        visible.sort_by(|a, b| {
+            a.1.total_cmp(&b.1)
+                .then_with(|| self.keys[a.0].cmp(&self.keys[b.0]))
+        });
+        Ok(visible.into_iter().map(|(i, _)| i as u32).collect())
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn ground_interpolates_edges_and_rejects_unsafe_grids() {
+        let g = GroundField::new(
+            vec![0., 10., 20., 10., 20., 30., 20., 30., 40.],
+            3,
+            30.,
+            30.,
+            126.978,
+            37.5665,
+        )
+        .unwrap();
+        assert_eq!(g.local(15., 15.), Some(30.));
+        assert_eq!(g.local(30., 30.), Some(40.));
+        assert_eq!(g.local(31., 0.), None);
+        assert!(GroundField::new(vec![0.; 8], 3, 30., 30., 126.978, 37.5665).is_err());
+    }
+    #[test]
+    fn coverage_preserves_seams_and_rejects_holes() {
+        assert!(covered(
+            &[5., 2., 15., 8.],
+            &[0., 0., 10., 10., 10., 0., 20., 10.]
+        ));
+        assert!(!covered(
+            &[5., 2., 15., 8.],
+            &[0., 0., 9., 10., 10., 0., 20., 10.]
+        ));
+        assert!(!covered(&[5., 2., 15., 8.], &[]));
+    }
+    #[test]
+    fn tile_priority_is_stable_and_inclusive() {
+        let index = TileIndex::new(
+            vec![0., 0., 10., 10., 10., 0., 20., 10., 20., 0., 30., 10.],
+            vec!["a".into(), "b".into(), "c".into()],
+        )
+        .unwrap();
+        assert_eq!(
+            index.visible(&[10., 0., 20., 10.], 15., 5.).unwrap(),
+            vec![1, 0, 2]
+        );
+        assert!(index.visible(&[10., 0., 20., 10.], f64::NAN, 5.).is_err());
+        assert!(
+            TileIndex::new(
+                vec![0., 0., 10., 10., 0., 0., 10., 10.],
+                vec!["a".into(), "a".into()]
+            )
+            .is_err()
+        );
+    }
+    #[test]
+    fn camera_rejects_nonfinite_and_overflowed_matrices() {
+        assert!(camera_matrix(&[f64::NAN; 16], 126.978, 37.5665).is_err());
+        assert!(camera_matrix(&[f64::MAX; 16], 126.978, 37.5665).is_err());
+    }
+}

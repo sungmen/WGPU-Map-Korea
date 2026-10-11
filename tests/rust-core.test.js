@@ -81,3 +81,41 @@ test('real WASM owners survive GPU reset and are freed on eviction and late arri
  const s=createTileStream({load:()=>late,upload:()=>assert.fail('late upload'),remove:()=>{},validateResource:validateNativeResource,disposeResource:r=>r.dispose()});
  s.update(view);await new Promise(r=>setImmediate(r));s.dispose();const abandoned=resource();resolve(abandoned);await s.idle();assert.equal(abandoned.disposed,true);
 });
+
+test('actual WASM ground/projection/camera kernels match the original Float64-first calculations',async()=>{
+ const module=await import('../dist/pkg/korea_map.js');const {groundSampler,lngLatToLocal}=await import('../dist/beta_2/data-loader.js');
+ const {overlayMatrix,localToLngLat}=await import('../dist/projection.js');const origin={lon:126.978,lat:37.5665};
+ const metadata={origin,extent_m:30,grid:{rows:3,columns:3,step_m:30}},values=new Float32Array([0,10,20,10,20,30,20,30,40]);
+ const field=new module.GroundField(values,3,30,30,origin.lon,origin.lat),reference=groundSampler(metadata,values);
+ try {
+  for(const position of [[0,0],[15,15],[-20,10]]){const ll=localToLngLat(...position,origin);assert.ok(Math.abs(field.sample(...ll)-reference(...ll))<1e-7);}
+  assert.equal(field.local(30,30),40);assert.equal(field.local(30.01,0),undefined);assert.equal(field.sample(NaN,0),undefined);
+  for(const p of [[126.978,37.5665],[127.20,37.68],[126.70,37.40]]){
+   const actual=module.local_coordinates(...p,origin.lon,origin.lat),expected=lngLatToLocal(...p,origin);actual.forEach((v,i)=>assert.ok(Math.abs(v-expected[i])<1e-7));
+  }
+  for(const matrix of [Array.from(identity),[1000,2,3,4,5,1200,7,8,9,10,1100,12,-500,-600,-700,16]]){
+   assert.deepEqual(module.compose_camera(new Float64Array(matrix),origin.lon,origin.lat),overlayMatrix(matrix,origin));
+  }
+  assert.throws(()=>new module.GroundField(new Float32Array(8),3,30,30,origin.lon,origin.lat));
+  assert.throws(()=>module.compose_camera(new Float64Array(16).fill(NaN),origin.lon,origin.lat));
+ }finally{field.free();}
+});
+test('WASM batched coverage and tile priorities preserve seams and detect holes',async()=>{
+ const module=await import('../dist/pkg/korea_map.js');const {hasTerrainCoverage}=await import('../dist/beta_2/terrain-coverage.js');
+ const tiles=[{bounds:[0,0,10,10]},{bounds:[10,0,20,10]}],buildings=[[5,2,15,8],[0,0,10,10],[19,0,21,10]];
+ const masks=module.coverage_mask(new Float64Array(buildings.flat()),new Float64Array(tiles.flatMap(t=>t.bounds)));
+ assert.deepEqual(Array.from(masks),buildings.map(b=>Number(hasTerrainCoverage(b,tiles))));
+ assert.equal(module.coverage_mask(new Float64Array([5,2,15,8]),new Float64Array([0,0,9,10,10,0,20,10]))[0],0);
+ const index=new module.TileIndex(new Float64Array([0,0,10,10,10,0,20,10,20,0,30,10]),['a','b','c']);
+ try{assert.deepEqual(Array.from(index.visible(new Float64Array([10,0,20,10]),15,5)),[1,0,2]);
+  assert.throws(()=>index.visible(new Float64Array([0,0,1,1]),NaN,0));
+  assert.throws(()=>new module.TileIndex(new Float64Array([0,0,1,1,0,0,1,1]),['a','a']));
+ }finally{index.free();}
+});
+test('native geographic context releases provisional owners when a catalog is invalid',async()=>{
+ const module=await import('../dist/pkg/korea_map.js'),{createNativeGeo}=await import('../dist/beta_2/native-resources.js');
+ const bytes=new Uint8Array(new Float32Array(9).buffer),meta={origin:{lon:126.978,lat:37.5665},extent_m:30,grid:{rows:3,columns:3,step_m:30}};
+ const valid={tiles:[{key:'a',bounds:[0,0,10,10]}]};
+ assert.throws(()=>createNativeGeo(module,bytes,meta,valid,{tiles:[{key:'bad',bounds:[0,0,0,10]}]}));
+ const good=createNativeGeo(module,bytes,meta,valid,valid);assert.equal(good.field.local(0,0),0);good.dispose();good.dispose();
+});

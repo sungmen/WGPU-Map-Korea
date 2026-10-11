@@ -15,6 +15,15 @@ export class CpuMesh {
     pick_stats(): Uint32Array;
 }
 
+export class GroundField {
+    free(): void;
+    [Symbol.dispose](): void;
+    cpu_bytes(): number;
+    local(x: number, z: number): number | undefined;
+    constructor(values: Float32Array, rows: number, step: number, extent: number, lon: number, lat: number);
+    sample(lon: number, lat: number): number | undefined;
+}
+
 export class MapRenderer {
     private constructor();
     free(): void;
@@ -23,8 +32,10 @@ export class MapRenderer {
     dispose(): void;
     is_device_lost(): boolean;
     max_texture_dimension(): number;
+    pick_cpu(mesh: CpuMesh, x: number, y: number, width: number, height: number): Float64Array;
     remove_layer(id: number): void;
     render(values: Float32Array): boolean;
+    render_map(matrix: Float64Array, lon: number, lat: number): boolean;
     resize(width: number, height: number): void;
     set_layer_group(id: number, group: number): void;
     set_layer_occluder(id: number, enabled: boolean): void;
@@ -40,6 +51,20 @@ export class MapRenderer {
     upload_layer(id: number, values: Float32Array, opacity: number, emissive: boolean): void;
 }
 
+export class TileIndex {
+    free(): void;
+    [Symbol.dispose](): void;
+    cpu_bytes(): number;
+    constructor(bounds: Float64Array, keys: string[]);
+    visible(view: Float64Array, x: number, z: number): Uint32Array;
+}
+
+export function compose_camera(matrix: Float64Array, lon: number, lat: number): Float32Array;
+
+export function coverage_mask(buildings: Float64Array, terrain: Float64Array): Uint8Array;
+
+export function local_coordinates(lon: number, lat: number, origin_lon: number, origin_lat: number): Float64Array;
+
 export function wasm_memory_bytes(): number;
 
 export type InitInput = RequestInfo | URL | Response | BufferSource | WebAssembly.Module;
@@ -47,19 +72,30 @@ export type InitInput = RequestInfo | URL | Response | BufferSource | WebAssembl
 export interface InitOutput {
     readonly memory: WebAssembly.Memory;
     readonly __wbg_cpumesh_free: (a: number, b: number) => void;
+    readonly __wbg_groundfield_free: (a: number, b: number) => void;
     readonly __wbg_maprenderer_free: (a: number, b: number) => void;
+    readonly __wbg_tileindex_free: (a: number, b: number) => void;
+    readonly compose_camera: (a: number, b: number, c: number, d: number) => [number, number, number, number];
+    readonly coverage_mask: (a: number, b: number, c: number, d: number) => [number, number];
     readonly cpumesh_byte_length: (a: number) => number;
     readonly cpumesh_cpu_bytes: (a: number) => number;
     readonly cpumesh_length: (a: number) => number;
     readonly cpumesh_new: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number, number];
     readonly cpumesh_pick: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number];
     readonly cpumesh_pick_stats: (a: number) => [number, number];
+    readonly groundfield_cpu_bytes: (a: number) => number;
+    readonly groundfield_local: (a: number, b: number, c: number) => [number, number];
+    readonly groundfield_new: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number, number];
+    readonly groundfield_sample: (a: number, b: number, c: number) => [number, number];
+    readonly local_coordinates: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly maprenderer_create: (a: any) => any;
     readonly maprenderer_dispose: (a: number) => void;
     readonly maprenderer_is_device_lost: (a: number) => number;
     readonly maprenderer_max_texture_dimension: (a: number) => number;
+    readonly maprenderer_pick_cpu: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number];
     readonly maprenderer_remove_layer: (a: number, b: number) => [number, number];
     readonly maprenderer_render: (a: number, b: number, c: number) => [number, number, number];
+    readonly maprenderer_render_map: (a: number, b: number, c: number, d: number, e: number) => [number, number, number];
     readonly maprenderer_resize: (a: number, b: number, c: number) => void;
     readonly maprenderer_set_layer_group: (a: number, b: number, c: number) => [number, number];
     readonly maprenderer_set_layer_occluder: (a: number, b: number, c: number) => [number, number];
@@ -73,11 +109,14 @@ export interface InitOutput {
     readonly maprenderer_update_layer: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number];
     readonly maprenderer_upload_cpu_layer: (a: number, b: number, c: number, d: number, e: number) => [number, number];
     readonly maprenderer_upload_layer: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number];
+    readonly tileindex_cpu_bytes: (a: number) => number;
+    readonly tileindex_new: (a: number, b: number, c: number, d: number) => [number, number, number];
+    readonly tileindex_visible: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
     readonly wasm_memory_bytes: () => number;
     readonly wasm_bindgen__convert__closures_____invoke__h0c2763978005ce60: (a: number, b: number, c: any, d: any) => void;
     readonly wasm_bindgen__convert__closures_____invoke__h42ce7dfe5b11e720: (a: number, b: number, c: any) => [number, number];
-    readonly wasm_bindgen__convert__closures_____invoke__h42ce7dfe5b11e720_30: (a: number, b: number, c: any) => [number, number];
-    readonly wasm_bindgen__convert__closures_____invoke__h42ce7dfe5b11e720_31: (a: number, b: number, c: any) => [number, number];
+    readonly wasm_bindgen__convert__closures_____invoke__h42ce7dfe5b11e720_42: (a: number, b: number, c: any) => [number, number];
+    readonly wasm_bindgen__convert__closures_____invoke__h42ce7dfe5b11e720_43: (a: number, b: number, c: any) => [number, number];
     readonly wasm_bindgen__convert__closures_____invoke__hd23dfb0583d52efd: (a: number, b: number, c: any) => [number, number];
     readonly wasm_bindgen__convert__closures_____invoke__h00ade1c8e5931b54: (a: number, b: number, c: any) => void;
     readonly __wbindgen_malloc: (a: number, b: number) => number;

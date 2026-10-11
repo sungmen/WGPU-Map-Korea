@@ -81,6 +81,64 @@ export class CpuMesh {
 }
 if (Symbol.dispose) CpuMesh.prototype[Symbol.dispose] = CpuMesh.prototype.free;
 
+export class GroundField {
+    __destroy_into_raw() {
+        const ptr = this.__wbg_ptr;
+        this.__wbg_ptr = 0;
+        GroundFieldFinalization.unregister(this);
+        return ptr;
+    }
+    free() {
+        const ptr = this.__destroy_into_raw();
+        wasm.__wbg_groundfield_free(ptr, 0);
+    }
+    /**
+     * @returns {number}
+     */
+    cpu_bytes() {
+        const ret = wasm.groundfield_cpu_bytes(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
+     * @param {number} x
+     * @param {number} z
+     * @returns {number | undefined}
+     */
+    local(x, z) {
+        const ret = wasm.groundfield_local(this.__wbg_ptr, x, z);
+        return ret[0] === 0 ? undefined : ret[1];
+    }
+    /**
+     * @param {Float32Array} values
+     * @param {number} rows
+     * @param {number} step
+     * @param {number} extent
+     * @param {number} lon
+     * @param {number} lat
+     */
+    constructor(values, rows, step, extent, lon, lat) {
+        const ptr0 = passArrayF32ToWasm0(values, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.groundfield_new(ptr0, len0, rows, step, extent, lon, lat);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        this.__wbg_ptr = ret[0];
+        GroundFieldFinalization.register(this, this.__wbg_ptr, this);
+        return this;
+    }
+    /**
+     * @param {number} lon
+     * @param {number} lat
+     * @returns {number | undefined}
+     */
+    sample(lon, lat) {
+        const ret = wasm.groundfield_sample(this.__wbg_ptr, lon, lat);
+        return ret[0] === 0 ? undefined : ret[1];
+    }
+}
+if (Symbol.dispose) GroundField.prototype[Symbol.dispose] = GroundField.prototype.free;
+
 export class MapRenderer {
     static __wrap(ptr) {
         const obj = Object.create(MapRenderer.prototype);
@@ -124,6 +182,21 @@ export class MapRenderer {
         return ret >>> 0;
     }
     /**
+     * @param {CpuMesh} mesh
+     * @param {number} x
+     * @param {number} y
+     * @param {number} width
+     * @param {number} height
+     * @returns {Float64Array}
+     */
+    pick_cpu(mesh, x, y, width, height) {
+        _assertClass(mesh, CpuMesh);
+        const ret = wasm.maprenderer_pick_cpu(this.__wbg_ptr, mesh.__wbg_ptr, x, y, width, height);
+        var v1 = getArrayF64FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 8, 8);
+        return v1;
+    }
+    /**
      * @param {number} id
      */
     remove_layer(id) {
@@ -140,6 +213,21 @@ export class MapRenderer {
         const ptr0 = passArrayF32ToWasm0(values, wasm.__wbindgen_malloc);
         const len0 = WASM_VECTOR_LEN;
         const ret = wasm.maprenderer_render(this.__wbg_ptr, ptr0, len0);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        return ret[0] !== 0;
+    }
+    /**
+     * @param {Float64Array} matrix
+     * @param {number} lon
+     * @param {number} lat
+     * @returns {boolean}
+     */
+    render_map(matrix, lon, lat) {
+        const ptr0 = passArrayF64ToWasm0(matrix, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.maprenderer_render_map(this.__wbg_ptr, ptr0, len0, lon, lat);
         if (ret[2]) {
             throw takeFromExternrefTable0(ret[1]);
         }
@@ -288,6 +376,112 @@ export class MapRenderer {
 }
 if (Symbol.dispose) MapRenderer.prototype[Symbol.dispose] = MapRenderer.prototype.free;
 
+export class TileIndex {
+    __destroy_into_raw() {
+        const ptr = this.__wbg_ptr;
+        this.__wbg_ptr = 0;
+        TileIndexFinalization.unregister(this);
+        return ptr;
+    }
+    free() {
+        const ptr = this.__destroy_into_raw();
+        wasm.__wbg_tileindex_free(ptr, 0);
+    }
+    /**
+     * @returns {number}
+     */
+    cpu_bytes() {
+        const ret = wasm.tileindex_cpu_bytes(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
+     * @param {Float64Array} bounds
+     * @param {string[]} keys
+     */
+    constructor(bounds, keys) {
+        const ptr0 = passArrayF64ToWasm0(bounds, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ptr1 = passArrayJsValueToWasm0(keys, wasm.__wbindgen_malloc);
+        const len1 = WASM_VECTOR_LEN;
+        const ret = wasm.tileindex_new(ptr0, len0, ptr1, len1);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        this.__wbg_ptr = ret[0];
+        TileIndexFinalization.register(this, this.__wbg_ptr, this);
+        return this;
+    }
+    /**
+     * @param {Float64Array} view
+     * @param {number} x
+     * @param {number} z
+     * @returns {Uint32Array}
+     */
+    visible(view, x, z) {
+        const ptr0 = passArrayF64ToWasm0(view, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.tileindex_visible(this.__wbg_ptr, ptr0, len0, x, z);
+        if (ret[3]) {
+            throw takeFromExternrefTable0(ret[2]);
+        }
+        var v2 = getArrayU32FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
+        return v2;
+    }
+}
+if (Symbol.dispose) TileIndex.prototype[Symbol.dispose] = TileIndex.prototype.free;
+
+/**
+ * @param {Float64Array} matrix
+ * @param {number} lon
+ * @param {number} lat
+ * @returns {Float32Array}
+ */
+export function compose_camera(matrix, lon, lat) {
+    const ptr0 = passArrayF64ToWasm0(matrix, wasm.__wbindgen_malloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.compose_camera(ptr0, len0, lon, lat);
+    if (ret[3]) {
+        throw takeFromExternrefTable0(ret[2]);
+    }
+    var v2 = getArrayF32FromWasm0(ret[0], ret[1]).slice();
+    wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
+    return v2;
+}
+
+/**
+ * @param {Float64Array} buildings
+ * @param {Float64Array} terrain
+ * @returns {Uint8Array}
+ */
+export function coverage_mask(buildings, terrain) {
+    const ptr0 = passArrayF64ToWasm0(buildings, wasm.__wbindgen_malloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ptr1 = passArrayF64ToWasm0(terrain, wasm.__wbindgen_malloc);
+    const len1 = WASM_VECTOR_LEN;
+    const ret = wasm.coverage_mask(ptr0, len0, ptr1, len1);
+    var v3 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
+    wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+    return v3;
+}
+
+/**
+ * @param {number} lon
+ * @param {number} lat
+ * @param {number} origin_lon
+ * @param {number} origin_lat
+ * @returns {Float64Array}
+ */
+export function local_coordinates(lon, lat, origin_lon, origin_lat) {
+    const ret = wasm.local_coordinates(lon, lat, origin_lon, origin_lat);
+    if (ret[3]) {
+        throw takeFromExternrefTable0(ret[2]);
+    }
+    var v1 = getArrayF64FromWasm0(ret[0], ret[1]).slice();
+    wasm.__wbindgen_free(ret[0], ret[1] * 8, 8);
+    return v1;
+}
+
 /**
  * @returns {number}
  */
@@ -332,6 +526,14 @@ function __wbg_get_imports() {
         __wbg___wbindgen_memory_caa4a6165639c8b5: function() {
             const ret = wasm.memory;
             return ret;
+        },
+        __wbg___wbindgen_string_get_0380ccaa2f57f0d9: function(arg0, arg1) {
+            const obj = arg1;
+            const ret = typeof(obj) === 'string' ? obj : undefined;
+            var ptr1 = isLikeNone(ret) ? 0 : passStringToWasm0(ret, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            var len1 = WASM_VECTOR_LEN;
+            getDataViewMemory0().setInt32(arg0 + 4 * 1, len1, true);
+            getDataViewMemory0().setInt32(arg0 + 4 * 0, ptr1, true);
         },
         __wbg___wbindgen_throw_41e9ee4f547fc59a: function(arg0, arg1) {
             throw new Error(getStringFromWasm0(arg0, arg1));
@@ -1217,12 +1419,12 @@ function __wbg_get_imports() {
         },
         __wbindgen_generic_0000000000000004: function(arg0, arg1) {
             // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [NamedExternref("any")], shim_idx: 96, ret: Result(Unit), inner_ret: Some(Result(Unit)) }, mutable: true }) -> Externref`.
-            const ret = makeMutClosure(arg0, arg1, wasm_bindgen__convert__closures_____invoke__h42ce7dfe5b11e720_30);
+            const ret = makeMutClosure(arg0, arg1, wasm_bindgen__convert__closures_____invoke__h42ce7dfe5b11e720_42);
             return ret;
         },
         __wbindgen_generic_0000000000000005: function(arg0, arg1) {
             // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [NamedExternref("undefined")], shim_idx: 96, ret: Result(Unit), inner_ret: Some(Result(Unit)) }, mutable: true }) -> Externref`.
-            const ret = makeMutClosure(arg0, arg1, wasm_bindgen__convert__closures_____invoke__h42ce7dfe5b11e720_31);
+            const ret = makeMutClosure(arg0, arg1, wasm_bindgen__convert__closures_____invoke__h42ce7dfe5b11e720_43);
             return ret;
         },
         __wbindgen_generic_0000000000000006: function(arg0) {
@@ -1274,15 +1476,15 @@ function wasm_bindgen__convert__closures_____invoke__h42ce7dfe5b11e720(arg0, arg
     }
 }
 
-function wasm_bindgen__convert__closures_____invoke__h42ce7dfe5b11e720_30(arg0, arg1, arg2) {
-    const ret = wasm.wasm_bindgen__convert__closures_____invoke__h42ce7dfe5b11e720_30(arg0, arg1, arg2);
+function wasm_bindgen__convert__closures_____invoke__h42ce7dfe5b11e720_42(arg0, arg1, arg2) {
+    const ret = wasm.wasm_bindgen__convert__closures_____invoke__h42ce7dfe5b11e720_42(arg0, arg1, arg2);
     if (ret[1]) {
         throw takeFromExternrefTable0(ret[0]);
     }
 }
 
-function wasm_bindgen__convert__closures_____invoke__h42ce7dfe5b11e720_31(arg0, arg1, arg2) {
-    const ret = wasm.wasm_bindgen__convert__closures_____invoke__h42ce7dfe5b11e720_31(arg0, arg1, arg2);
+function wasm_bindgen__convert__closures_____invoke__h42ce7dfe5b11e720_43(arg0, arg1, arg2) {
+    const ret = wasm.wasm_bindgen__convert__closures_____invoke__h42ce7dfe5b11e720_43(arg0, arg1, arg2);
     if (ret[1]) {
         throw takeFromExternrefTable0(ret[0]);
     }
@@ -1360,9 +1562,15 @@ const __wbindgen_enum_GpuVertexStepMode = ["vertex", "instance"];
 const CpuMeshFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_cpumesh_free(ptr, 1));
+const GroundFieldFinalization = (typeof FinalizationRegistry === 'undefined')
+    ? { register: () => {}, unregister: () => {} }
+    : new FinalizationRegistry(ptr => wasm.__wbg_groundfield_free(ptr, 1));
 const MapRendererFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_maprenderer_free(ptr, 1));
+const TileIndexFinalization = (typeof FinalizationRegistry === 'undefined')
+    ? { register: () => {}, unregister: () => {} }
+    : new FinalizationRegistry(ptr => wasm.__wbg_tileindex_free(ptr, 1));
 
 function addToExternrefTable0(obj) {
     const idx = wasm.__externref_table_alloc();
@@ -1443,6 +1651,11 @@ function debugString(val) {
     }
     // TODO we could test for more things here, like `Set`s and `Map`s.
     return className;
+}
+
+function getArrayF32FromWasm0(ptr, len) {
+    ptr = ptr >>> 0;
+    return getFloat32ArrayMemory0().subarray(ptr / 4, ptr / 4 + len);
 }
 
 function getArrayF64FromWasm0(ptr, len) {
@@ -1566,6 +1779,23 @@ function passArrayF32ToWasm0(arg, malloc) {
     const ptr = malloc(arg.length * 4, 4) >>> 0;
     getFloat32ArrayMemory0().set(arg, ptr / 4);
     WASM_VECTOR_LEN = arg.length;
+    return ptr;
+}
+
+function passArrayF64ToWasm0(arg, malloc) {
+    const ptr = malloc(arg.length * 8, 8) >>> 0;
+    getFloat64ArrayMemory0().set(arg, ptr / 8);
+    WASM_VECTOR_LEN = arg.length;
+    return ptr;
+}
+
+function passArrayJsValueToWasm0(array, malloc) {
+    const ptr = malloc(array.length * 4, 4) >>> 0;
+    for (let i = 0; i < array.length; i++) {
+        const add = addToExternrefTable0(array[i]);
+        getDataViewMemory0().setUint32(ptr + 4 * i, add, true);
+    }
+    WASM_VECTOR_LEN = array.length;
     return ptr;
 }
 
