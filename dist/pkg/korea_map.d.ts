@@ -10,6 +10,7 @@ export class MapRenderer {
     resize(width: number, height: number): void;
     set_layer_opacity(id: number, opacity: number): void;
     set_layer_visible(id: number, visible: boolean): void;
+    set_selected_features(ids: Uint32Array): void;
     upload_layer(id: number, values: Float32Array, opacity: number, emissive: boolean): void;
 }
 
@@ -23,10 +24,11 @@ export interface InitOutput {
     readonly maprenderer_resize: (a: number, b: number, c: number) => void;
     readonly maprenderer_set_layer_opacity: (a: number, b: number, c: number) => [number, number];
     readonly maprenderer_set_layer_visible: (a: number, b: number, c: number) => [number, number];
+    readonly maprenderer_set_selected_features: (a: number, b: number, c: number) => [number, number];
     readonly maprenderer_upload_layer: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number];
     readonly wasm_bindgen__convert__closures_____invoke__h20d05c87b40d7488: (a: number, b: number, c: any) => [number, number];
     readonly wasm_bindgen__convert__closures_____invoke__h20d05c87b40d7488_10: (a: number, b: number, c: any) => [number, number];
-    readonly wasm_bindgen__convert__closures_____invoke__h20d05c87b40d7488_9: (a: number, b: number, c: any) => [number, number];
+    readonly wasm_bindgen__convert__closures_____invoke__h20d05c87b40d7488_11: (a: number, b: number, c: any) => [number, number];
     readonly wasm_bindgen__convert__closures_____invoke__h4014f88214cb1ee3: (a: number, b: number, c: any) => [number, number];
     readonly wasm_bindgen__convert__closures_____invoke__h69f433ac91ed2081: (a: number, b: number, c: any, d: any) => void;
     readonly __wbindgen_malloc: (a: number, b: number) => number;

@@ -1,5 +1,6 @@
 struct Camera { matrix: mat4x4f, settings: vec4f };
 @group(0) @binding(0) var<uniform> camera: Camera;
+@group(0) @binding(1) var<storage,read> selected_flags: array<u32>;
 
 struct VertexInput {
     @location(0) position: vec3f,
@@ -27,5 +28,14 @@ struct VertexOutput {
     let brightness = mix(shade, 1.0, camera.settings.y);
     let contour = input.id < -2.5;
     let opacity = select(camera.settings.x,0.85,contour);
-    return vec4f(input.color*select(brightness,1.0,contour),opacity);
+    var color=input.color*select(brightness,1.0,contour);
+    var alpha=opacity;
+    if camera.settings.z>0.5 && input.id>0.0 {
+        let feature=u32(input.id);
+        if feature<arrayLength(&selected_flags) && selected_flags[feature]!=0u {
+            color=mix(color,vec3f(0.05,0.55,1.0),0.78);
+            alpha=max(alpha,0.92);
+        }
+    }
+    return vec4f(color,alpha);
 }

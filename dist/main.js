@@ -4,6 +4,7 @@ import {skyAt} from './sky.js';
 import {createLayerStates,selectLayer} from './layers.js';
 import {createTerrainSampler} from './terrain.js';
 import {syncSurfaceLayers} from './surface-layers.js';
+import {pickBuildings} from './picking.js';
 import {urbanWeight,cityCoordinates,urbanHeight} from './city.js';
 const $=s=>document.querySelector(s);
 const CENTER={lon:126.9779692,lat:37.5662952};
@@ -13,7 +14,9 @@ const reducedMotion=window.matchMedia('(prefers-reduced-motion: reduce)').matche
 let renderer=null,overlayFailed=false,mapReady=false,basemap='normal',data=null;
 let terrainSampler=null,citySampler=null,cityMetadata=null,focusedPeak=null;
 let cityDemKeys=new Set(),activeTerrainSource=null;
-let renderRetries=0,noticeTimer;
+let renderRetries=0,noticeTimer,lastCamera=null,heightPopup=null;
+let selectionPanelOpen=false,buildingCandidates=[];
+const selectedBuildings=new Set();
 const tileErrors=new Map();
 function notice(text,persistent=false) {
   clearTimeout(noticeTimer);$('#message').textContent=text;$('#message').hidden=false;
@@ -51,14 +54,52 @@ for(const layer of layers) {
   input.addEventListener('change',()=>{
     selectLayer(layers,layer.id,input.checked);
     syncTerrain();
-    updateLayerControl(layer);updateStatus();map.triggerRepaint();
+    updateLayerControl(layer);updateBuildingSelection();updateStatus();map.triggerRepaint();
   });
 }
+function buildingName(building) {return (building.name||'이름 없는 건물')+' #'+building.id;}
+function buildingHeightInfo(building) {
+  if(!Number.isFinite(building.height))return '높이 자료 없음 · 낮은 외곽선';
+  const source=building.source==='OSM height'?'OSM 높이 태그':'층수에서 추정';
+  return '약 '+Math.round(building.height)+'m · '+source;
+}
+function buildingChoice(building) {
+  const row=document.createElement('label');row.className='building-choice';
+  const input=document.createElement('input');input.type='checkbox';input.checked=selectedBuildings.has(building.id);
+  input.setAttribute('aria-label',buildingName(building)+' 선택');
+  const text=document.createElement('span');text.textContent=buildingName(building);
+  const detail=document.createElement('small');detail.textContent=buildingHeightInfo(building);text.append(detail);
+  input.addEventListener('change',()=>{
+    if(input.checked)selectedBuildings.add(building.id);else selectedBuildings.delete(building.id);
+    updateBuildingSelection();
+  });
+  row.append(input,text);return row;
+}
+function updateBuildingSelection() {
+  renderer?.set_selected_features(new Uint32Array([...selectedBuildings]));
+  const buildingLayer=layers.find(layer=>layer.id==='buildings');
+  const open=selectionPanelOpen&&buildingLayer.selected&&buildingLayer.state==='ready'&&!overlayFailed;
+  $('#selection-card').hidden=!open;
+  $('#terrain-card').hidden=open||(!terrainSampler&&!citySampler);
+  $('#selection-summary').textContent='선택한 건물 '+selectedBuildings.size+'개';
+  $('#selection-clear').disabled=selectedBuildings.size===0;
+  $('#building-candidates').replaceChildren();$('#selected-buildings').replaceChildren();
+  if(data) {
+    const byId=new Map(data.buildings.map(building=>[building.id,building]));
+    for(const id of buildingCandidates)if(byId.has(id))$('#building-candidates').append(buildingChoice(byId.get(id)));
+    const others=[...selectedBuildings].filter(id=>!buildingCandidates.includes(id)&&byId.has(id));
+    if(others.length){const heading=document.createElement('p');heading.className='selected-heading';heading.textContent='이전에 선택한 건물';$('#selected-buildings').append(heading);}
+    for(const id of others)$('#selected-buildings').append(buildingChoice(byId.get(id)));
+  }
+  map.triggerRepaint();
+}
+$('#selection-close').addEventListener('click',()=>{selectionPanelOpen=false;updateBuildingSelection();});
+$('#selection-clear').addEventListener('click',()=>{selectedBuildings.clear();updateBuildingSelection();});
 function failOverlay(error) {
   overlayFailed=true;canvas.hidden=true;
   for(const layer of layers){layer.state='error';updateLayerControl(layer);}
   if(mapReady&&map.getTerrain())map.setTerrain(null);
-  $('#loading').hidden=true;updateStatus();
+  $('#loading').hidden=true;$('#selection-card').hidden=true;updateStatus();
   notice(!navigator.gpu
     ? '3D 레이어는 WebGPU를 지원하는 브라우저에서 사용할 수 있습니다. 배경지도는 계속 사용할 수 있습니다.'
     : '3D 레이어를 불러오지 못했습니다. 페이지를 새로고침해 주세요. 배경지도는 계속 사용할 수 있습니다.',true);
@@ -110,7 +151,7 @@ function syncTerrain() {
   const source=urban?(regional?'city-surface-dem':'city-only-dem'):(regional?'surface-dem':null);
   if(source!==activeTerrainSource){map.setTerrain(source?{source,exaggeration:1}:null);activeTerrainSource=source;}
   syncSurfaceLayers(layers,renderer,{regional,urban,cityMetadata,citySampler,terrainSampler});
-  updateTerrainInfo();map.triggerRepaint();
+  updateTerrainInfo();updateBuildingSelection();map.triggerRepaint();
 }
 function heightAt(lon,lat) {
   const raw=terrainSampler?.geographic(lon,lat)??null;
@@ -217,6 +258,7 @@ map.on('load',async()=>{
         resizeOverlay();
         const uniforms=new Float32Array(20);
         uniforms.set(overlayMatrix(args.defaultProjectionData.mainMatrix,CENTER));
+        lastCamera=uniforms.slice(0,16);
         try{
           if(renderer.render(uniforms)){renderRetries=0;}
           else if(++renderRetries<4)map.triggerRepaint();
@@ -266,6 +308,21 @@ map.on('resize',()=>{resizeOverlay();map.triggerRepaint();});
 map.on('move',()=>{updateViewControls();updateStatus();updateTerrainInfo();});
 map.on('dragstart',()=>{focusedPeak=null;});
 map.on('click',event=>{
+  heightPopup?.remove();heightPopup=null;
+  const buildingLayer=layers.find(layer=>layer.id==='buildings');
+  if(lastCamera&&buildingLayer.selected&&buildingLayer.state==='ready'&&buildingLayer.uploadedMesh) {
+    const canvas=map.getCanvas();
+    const hits=pickBuildings(buildingLayer.uploadedMesh,lastCamera,event.point,{width:canvas.clientWidth,height:canvas.clientHeight});
+    if(hits.length) {
+      const byId=new Set(data.buildings.map(building=>building.id));
+      buildingCandidates=hits.map(hit=>hit.id).filter(id=>byId.has(id));
+      if(buildingCandidates.length) {
+        const id=buildingCandidates[0];
+        if(selectedBuildings.has(id))selectedBuildings.delete(id);else selectedBuildings.add(id);
+        selectionPanelOpen=true;updateBuildingSelection();return;
+      }
+    }
+  }
   if(!terrainSampler&&!citySampler)return;
   const sample=heightAt(event.lngLat.lng,event.lngLat.lat);
   const content=document.createElement('div');content.className='elevation-popup';
@@ -274,7 +331,7 @@ map.on('click',event=>{
     ?'Copernicus GLO-30 기반 지면 추정 · EGM2008\n원본 표면 약 '+Math.round(sample.raw)+' m · 정밀 측량값 아님'
     :'Copernicus GLO-30 · EGM2008\n나무·건물 표면을 포함한 근사 고도';
   content.append(title,note);
-  new maplibre.Popup({closeButton:true,closeOnClick:true,maxWidth:'260px'}).setLngLat(event.lngLat).setDOMContent(content).addTo(map);
+  heightPopup=new maplibre.Popup({closeButton:true,closeOnClick:true,maxWidth:'260px'}).setLngLat(event.lngLat).setDOMContent(content).addTo(map);
 });
 $('#city-view').addEventListener('click',()=>{
   focusedPeak=null;
@@ -310,4 +367,4 @@ $('#settings-toggle').addEventListener('click',()=>panel('#settings','#settings-
 $('#settings-close').addEventListener('click',()=>panel('#settings','#settings-toggle',false));
 $('#info-toggle').addEventListener('click',()=>panel('#info','#info-toggle',$('#info').hidden));
 $('#info-close').addEventListener('click',()=>panel('#info','#info-toggle',false));
-document.addEventListener('keydown',event=>{if(event.key==='Escape'){panel('#settings','#settings-toggle',false);panel('#info','#info-toggle',false);}});
+document.addEventListener('keydown',event=>{if(event.key==='Escape'){panel('#settings','#settings-toggle',false);panel('#info','#info-toggle',false);selectionPanelOpen=false;updateBuildingSelection();}});

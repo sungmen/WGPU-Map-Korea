@@ -2,6 +2,8 @@ use wasm_bindgen::prelude::*;
 use web_sys::HtmlCanvasElement;
 use wgpu::util::DeviceExt;
 
+const SELECTION_CAPACITY: usize = 1024;
+
 struct RenderLayer {
     id: u32,
     vertices: wgpu::Buffer,
@@ -23,6 +25,7 @@ pub struct MapRenderer {
     layers: Vec<RenderLayer>,
     depth: wgpu::TextureView,
     color: wgpu::TextureView,
+    selection_flags: wgpu::Buffer,
 }
 
 fn error(message: impl std::fmt::Display) -> JsValue { JsValue::from_str(&message.to_string()) }
@@ -76,10 +79,13 @@ impl MapRenderer {
                 stencil:Default::default(), bias:Default::default() }),
             multisample:wgpu::MultisampleState { count:4, ..Default::default() }, multiview_mask:None, cache:None
         });
+        let selection_flags=device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label:Some("Selected building IDs"),contents:&vec![0u8;SELECTION_CAPACITY*4],
+            usage:wgpu::BufferUsages::STORAGE|wgpu::BufferUsages::COPY_DST });
         let depth=attachment(&device,&config,true);
         let color=attachment(&device,&config,false);
         if let Some(issue)=validation.pop().await { return Err(error(issue)); }
-        Ok(Self { surface,device,queue,config,pipeline,layers:Vec::new(),depth,color })
+        Ok(Self { surface,device,queue,config,pipeline,layers:Vec::new(),depth,color,selection_flags })
     }
 
     pub fn upload_layer(&mut self, id:u32, values: &[f32], opacity:f32, emissive:bool) -> Result<(),JsValue> {
@@ -91,12 +97,24 @@ impl MapRenderer {
             usage:wgpu::BufferUsages::UNIFORM|wgpu::BufferUsages::COPY_DST,mapped_at_creation:false});
         let bind_group=self.device.create_bind_group(&wgpu::BindGroupDescriptor {label:Some("Layer settings"),
             layout:&self.pipeline.get_bind_group_layout(0),entries:&[
-                wgpu::BindGroupEntry {binding:0,resource:uniforms.as_entire_binding()}]});
+                wgpu::BindGroupEntry {binding:0,resource:uniforms.as_entire_binding()},
+                wgpu::BindGroupEntry {binding:1,resource:self.selection_flags.as_entire_binding()}]});
         let layer=RenderLayer {id,vertices,vertex_count:(values.len()/10) as u32,uniforms,bind_group,
             visible:true,opacity:opacity.clamp(0.0,1.0),emissive};
         self.layers.retain(|existing|existing.id!=id);
         self.layers.push(layer);
         self.layers.sort_by_key(|layer|layer.id);
+        Ok(())
+    }
+
+    pub fn set_selected_features(&mut self,ids:&[u32]) -> Result<(),JsValue> {
+        if ids.iter().any(|id|*id as usize>=SELECTION_CAPACITY) {
+            return Err(error("Selected building ID exceeds capacity"));
+        }
+        let mut flags=vec![0u32;SELECTION_CAPACITY];
+        for id in ids {flags[*id as usize]=1;}
+        let bytes:Vec<u8>=flags.iter().flat_map(|value|value.to_le_bytes()).collect();
+        self.queue.write_buffer(&self.selection_flags,0,&bytes);
         Ok(())
     }
 
@@ -130,6 +148,7 @@ impl MapRenderer {
         for layer in self.layers.iter().filter(|layer|layer.visible) {
             let mut settings=values.to_vec();
             settings[16]=layer.opacity;settings[17]=if layer.emissive {1.0} else {0.0};
+            settings[18]=if layer.id==10 {1.0} else {0.0};
             self.queue.write_buffer(&layer.uniforms,0,&float_bytes(&settings));
         }
         let view=frame.texture.create_view(&Default::default());

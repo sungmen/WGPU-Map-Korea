@@ -27,6 +27,14 @@
     <div id="mountain-shortcuts" class="mountain-shortcuts" role="group" aria-label="산으로 이동"></div>
     <small id="terrain-mode"></small>
   </section>
+  <section id="selection-card" class="selection-card" hidden aria-label="건물 선택 정보">
+    <div class="card-heading"><h2>건물 선택</h2><button id="selection-close" aria-label="건물 선택 닫기">×</button></div>
+    <p id="selection-summary" aria-live="polite"></p>
+    <p class="selection-guide">클릭한 건물을 파란색으로 표시합니다.<br>겹친 건물도 여러 개 선택할 수 있습니다.</p>
+    <div id="building-candidates" role="group" aria-label="클릭한 위치의 건물"></div>
+    <div id="selected-buildings" role="group" aria-label="선택한 건물"></div>
+    <button id="selection-clear" class="city-view">선택 모두 해제</button>
+  </section>
   <div class="top-controls">
     <div class="segmented basemap-switch" role="group" aria-label="배경지도 선택">
       <button id="normal-map" class="active" aria-pressed="true">일반 지도</button>
@@ -67,6 +75,7 @@
   <section id="info" class="info-card" hidden aria-label="지도 안내">
     <div class="card-heading"><h2>지도 안내</h2><button id="info-close" aria-label="안내 닫기">×</button></div>
     <p>드래그로 이동하고 휠로 확대·축소하세요. 오른쪽 버튼으로 2D·3D 시점을 전환할 수 있습니다.</p>
+    <p>건물을 클릭하면 파란색으로 강조합니다. 겹친 건물은 선택 목록에서 각각 켜고 끌 수 있습니다. 빈 지점을 클릭하면 기존 고도 정보가 표시됩니다.</p>
     <p>3D에서는 오른쪽 버튼으로 드래그해 방향과 기울기를 조절할 수 있습니다.</p>
     <p>기울기는 최대 80°까지 조절할 수 있습니다. 하늘 색은 한국 시간에 따라 낮·저녁·밤 색상으로 자동 변경됩니다.</p>
     <p>입체 건물은 기준역 주변 약 2.2 × 2.2km 구간에 제공됩니다. 높이 자료가 없는 건물은 낮은 외곽선으로 표시됩니다.</p>
