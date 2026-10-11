@@ -2,6 +2,7 @@ use wasm_bindgen::prelude::*;
 use web_sys::HtmlCanvasElement;
 use wgpu::util::DeviceExt;
 use std::sync::{Arc,atomic::{AtomicBool,Ordering}};
+use crate::frame_uniforms::{CAMERA_BYTES,LAYER_SETTINGS_BYTES,UniformCache};
 
 const SELECTION_CAPACITY: usize = 1024;
 
@@ -11,7 +12,7 @@ struct RenderLayer {
     occluder: bool,
     in_view: bool,
     bounds: crate::render_plan::Bounds,
-    last_uniforms: Option<[f32;20]>,
+    last_settings: UniformCache<4>,
     vertices: wgpu::Buffer,
     vertex_count: u32,
     draw_vertex_count: u32,
@@ -30,6 +31,8 @@ pub struct MapRenderer {
     surface: wgpu::Surface<'static>,
     device: wgpu::Device,
     queue: wgpu::Queue,
+    camera_uniforms: wgpu::Buffer,
+    camera_cache: UniformCache<16>,
     config: wgpu::SurfaceConfiguration,
     pipeline: wgpu::RenderPipeline,
     layers: Vec<RenderLayer>,
@@ -61,11 +64,12 @@ fn attachment(device: &wgpu::Device, config: &wgpu::SurfaceConfiguration, depth:
 use crate::gpu_pipeline::pipeline;
 
 fn layer_bind_group(device: &wgpu::Device, pipeline: &wgpu::RenderPipeline,
-    uniforms: &wgpu::Buffer, selection_flags: &wgpu::Buffer) -> wgpu::BindGroup {
+    camera: &wgpu::Buffer, uniforms: &wgpu::Buffer, selection_flags: &wgpu::Buffer) -> wgpu::BindGroup {
     device.create_bind_group(&wgpu::BindGroupDescriptor {label:Some("Layer settings"),
         layout:&pipeline.get_bind_group_layout(0),entries:&[
-            wgpu::BindGroupEntry {binding:0,resource:uniforms.as_entire_binding()},
-            wgpu::BindGroupEntry {binding:1,resource:selection_flags.as_entire_binding()}]})
+            wgpu::BindGroupEntry {binding:0,resource:camera.as_entire_binding()},
+            wgpu::BindGroupEntry {binding:1,resource:selection_flags.as_entire_binding()},
+            wgpu::BindGroupEntry {binding:2,resource:uniforms.as_entire_binding()}]})
 }
 
 impl MapRenderer {
@@ -91,16 +95,16 @@ impl MapRenderer {
         if !opacity.is_finite() || values.len() as u64*crate::vertex::STRIDE as u64>self.device.limits().max_buffer_size || values.len()>u32::MAX as usize {return Err(error("Layer exceeds device limits"));}
         let vertices=self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label:Some("Layer geometry"), contents:bytemuck::cast_slice(values),usage:wgpu::BufferUsages::VERTEX|wgpu::BufferUsages::COPY_DST });
-        let uniforms=self.device.create_buffer(&wgpu::BufferDescriptor {label:Some("Layer camera"),size:80,
+        let uniforms=self.device.create_buffer(&wgpu::BufferDescriptor {label:Some("Layer settings"),size:LAYER_SETTINGS_BYTES,
             usage:wgpu::BufferUsages::UNIFORM|wgpu::BufferUsages::COPY_DST,mapped_at_creation:false});
         let mut flags=vec![0u32;SELECTION_CAPACITY];
         if id==10 {for feature in &self.selected_features {flags[*feature as usize]=1;}}
         let selection_flags=self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label:Some("Layer selected feature IDs"),contents:bytemuck::cast_slice(&flags),
             usage:wgpu::BufferUsages::STORAGE|wgpu::BufferUsages::COPY_DST });
-        let bind_group=layer_bind_group(&self.device,&self.pipeline,&uniforms,&selection_flags);
+        let bind_group=layer_bind_group(&self.device,&self.pipeline,&self.camera_uniforms,&uniforms,&selection_flags);
         let count=values.len() as u32;
-        let layer=RenderLayer {id,depth_group:id,occluder:false,in_view:true,bounds,last_uniforms:None,vertices,vertex_count:count,draw_vertex_count:count,uniforms,bind_group,
+        let layer=RenderLayer {id,depth_group:id,occluder:false,in_view:true,bounds,last_settings:UniformCache::default(),vertices,vertex_count:count,draw_vertex_count:count,uniforms,bind_group,
             selection_flags,selectable:id==10,
             visible:true,opacity:opacity.clamp(0.0,1.0),emissive,slope:false};
         self.remove_layer(id)?;
@@ -139,6 +143,8 @@ impl MapRenderer {
         config.alpha_mode = wgpu::CompositeAlphaMode::PreMultiplied;
         surface.configure(&device,&config);
         let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let camera_uniforms=device.create_buffer(&wgpu::BufferDescriptor {label:Some("Shared map camera"),size:CAMERA_BYTES,
+            usage:wgpu::BufferUsages::UNIFORM|wgpu::BufferUsages::COPY_DST,mapped_at_creation:false});
         let sample_count=4;
         let pipeline=pipeline(&device,config.format,sample_count);
         let depth=attachment(&device,&config,true,sample_count);
@@ -147,7 +153,7 @@ impl MapRenderer {
         if device_lost.load(Ordering::Acquire) {
             device.destroy();return Err(error("3D 장치를 연결할 수 없습니다. 다시 연결해 주세요."));
         }
-        Ok(Self { surface,device,queue,config,pipeline,layers:Vec::new(),depth,color,selected_features:Vec::new(),sample_count,device_lost,
+        Ok(Self { surface,device,queue,camera_uniforms,camera_cache:UniformCache::default(),config,pipeline,layers:Vec::new(),depth,color,selected_features:Vec::new(),sample_count,device_lost,
             vertex_allocations:0,reused_writes:0,last_passes:0,last_culled:0,last_uniform_bytes:0,last_camera:None })
     }
 
@@ -274,7 +280,7 @@ impl MapRenderer {
         // Automatic layouts belong to their pipeline. Keep the mesh/uniform
         // buffers but bind them to the replacement pipeline's layout.
         for layer in &mut self.layers {
-            layer.bind_group=layer_bind_group(&self.device,&pipeline,&layer.uniforms,&layer.selection_flags);
+            layer.bind_group=layer_bind_group(&self.device,&pipeline,&self.camera_uniforms,&layer.uniforms,&layer.selection_flags);
         }
         self.pipeline=pipeline;
         self.depth=attachment(&self.device,&self.config,true,sample_count);
@@ -304,7 +310,7 @@ impl MapRenderer {
         let clamp=|value:u64|value.min(u32::MAX as u64) as u32;
         vec![clamp(bytes),clamp(total),clamp(drawn),clamp(self.layers.len() as u64),
             clamp(visible.count() as u64),self.sample_count,clamp(self.vertex_allocations),clamp(self.reused_writes),
-            clamp(self.layers.len() as u64*(80+4096)),
+            clamp(CAMERA_BYTES+self.layers.len() as u64*(LAYER_SETTINGS_BYTES+4096)),
             clamp(self.config.width as u64*self.config.height as u64*4*(self.sample_count as u64)*(1+u64::from(self.color.is_some()))),
             self.last_passes,self.last_culled,self.last_uniform_bytes]
     }
@@ -330,7 +336,6 @@ impl MapRenderer {
     pub fn render(&mut self,values:&[f32]) -> Result<bool,JsValue> {
         self.ensure_device()?;
         if values.len()!=20 || values.iter().any(|v|!v.is_finite()) { return Err(error("Invalid camera settings")); }
-        self.last_camera=Some(values.try_into().unwrap());
         let frame=match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(f)|wgpu::CurrentSurfaceTexture::Suboptimal(f)=>f,
             wgpu::CurrentSurfaceTexture::Outdated=>{self.surface.configure(&self.device,&self.config);return Ok(false)},
@@ -338,16 +343,20 @@ impl MapRenderer {
             _=>return Err(error("3D 지도 연결이 끊겼습니다. 3D 화면을 다시 연결해 주세요."))
         };
         self.last_uniform_bytes=0;self.last_culled=0;self.last_passes=0;
+        let matrix=values[..16].try_into().unwrap();
+        if let Some(camera)=self.camera_cache.changed(matrix) {
+            self.queue.write_buffer(&self.camera_uniforms,0,bytemuck::cast_slice(&camera));
+            self.last_uniform_bytes+=CAMERA_BYTES as u32;
+        }
         for layer in &mut self.layers {
             layer.in_view=layer.bounds.in_frustum(values);
             if !(layer.visible||layer.occluder) {continue;}
             if !layer.in_view {self.last_culled+=1;continue;}
-            let mut settings=[0.0;20];settings.copy_from_slice(values);
-            settings[16]=if layer.visible {layer.opacity} else {0.0};
-            settings[17]=f32::from(layer.emissive);settings[18]=f32::from(layer.selectable);settings[19]=f32::from(layer.slope);
-            if layer.last_uniforms!=Some(settings) {
+            let settings=[if layer.visible {layer.opacity} else {0.0},
+                f32::from(layer.emissive),f32::from(layer.selectable),f32::from(layer.slope)];
+            if let Some(settings)=layer.last_settings.changed(settings) {
                 self.queue.write_buffer(&layer.uniforms,0,bytemuck::cast_slice(&settings));
-                layer.last_uniforms=Some(settings);self.last_uniform_bytes+=80;
+                self.last_uniform_bytes+=LAYER_SETTINGS_BYTES as u32;
             }
         }
         let view=frame.texture.create_view(&Default::default());
@@ -384,6 +393,9 @@ impl MapRenderer {
                 ..Default::default()
             });self.last_passes+=1;
         }
-        self.queue.submit([encoder.finish()]);self.queue.present(frame);Ok(true)
+        self.queue.submit([encoder.finish()]);self.queue.present(frame);
+        // Picking follows the overlay actually presented, including when a
+        // newer camera frame times out or its surface needs reconfiguration.
+        self.last_camera=Some(values.try_into().unwrap());Ok(true)
     }
 }

@@ -1,4 +1,5 @@
 pub mod geo_core;
+pub mod frame_uniforms;
 pub use geo_core::{GroundField,TileIndex,local_coordinates,compose_camera,coverage_mask};
 pub mod cpu_mesh;
 pub mod vertex;

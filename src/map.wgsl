@@ -1,6 +1,8 @@
-struct Camera { matrix: mat4x4f, settings: vec4f };
+struct Camera { matrix: mat4x4f };
+struct LayerSettings { values: vec4f };
 @group(0) @binding(0) var<uniform> camera: Camera;
 @group(0) @binding(1) var<storage,read> selected_flags: array<u32>;
+@group(0) @binding(2) var<uniform> settings: LayerSettings;
 
 struct VertexInput {
     @location(0) position: vec3f,
@@ -35,18 +37,18 @@ fn slope_color(normal: vec3f) -> vec3f {
 @fragment fn fs_main(input: VertexOutput) -> @location(0) vec4f {
     let light = normalize(vec3f(-0.5,0.9,-0.35));
     let shade = 0.53 + 0.47 * max(dot(normalize(input.normal), light),0.0);
-    let brightness = mix(shade, 1.0, camera.settings.y);
+    let brightness = mix(shade, 1.0, settings.values.y);
     let contour = input.id < -2.5;
-    let opacity = select(camera.settings.x,min(0.85,camera.settings.x*3.55),contour);
+    let opacity = select(settings.values.x,min(0.85,settings.values.x*3.55),contour);
     var base=input.color;
-    if camera.settings.w>0.5 && !contour {base=slope_color(input.normal);}
+    if settings.values.w>0.5 && !contour {base=slope_color(input.normal);}
     var color=base*select(brightness,1.0,contour);
     var alpha=opacity;
-    if camera.settings.z>0.5 && input.id>0.0 {
+    if settings.values.z>0.5 && input.id>0.0 {
         let feature=u32(input.id);
         if feature<arrayLength(&selected_flags) && selected_flags[feature]!=0u {
             color=mix(color,vec3f(0.05,0.55,1.0),0.78);
-            alpha=max(alpha,min(0.92,camera.settings.x*1.15));
+            alpha=max(alpha,min(0.92,settings.values.x*1.15));
         }
     }
     return vec4f(color,alpha);

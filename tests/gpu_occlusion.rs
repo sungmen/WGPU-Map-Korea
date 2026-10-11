@@ -15,12 +15,14 @@ fn mountains_occlude_buildings_and_camera_reverse_reveals_front_objects() {
  let msaa=texture(wgpu::TextureFormat::Rgba8Unorm,samples,wgpu::TextureUsages::RENDER_ATTACHMENT);let msaa_view=msaa.create_view(&Default::default());
  let depth=texture(wgpu::TextureFormat::Depth24Plus,samples,wgpu::TextureUsages::RENDER_ATTACHMENT);let depth_view=depth.create_view(&Default::default());
  let flags=device.create_buffer_init(&wgpu::util::BufferInitDescriptor{label:None,contents:bytemuck::cast_slice(&[0u32;1024]),usage:wgpu::BufferUsages::STORAGE});
+ let matrix:[f32;16]=[1.,0.,0.,0.,0.,1.,0.,0.,0.,0.,if reverse{-1.}else{1.},0.,0.,0.,if reverse{1.}else{0.},1.];
+ let camera=device.create_buffer_init(&wgpu::util::BufferInitDescriptor{label:Some("Shared regression camera"),contents:bytemuck::cast_slice(&matrix),usage:wgpu::BufferUsages::UNIFORM});
  let mut buffers=Vec::new();let mut groups=Vec::new();
  for (z,color,opacity) in [(0.2,[0.,1.,0.],alpha),(0.8,[1.,0.,0.],1.)] {
  let mesh=korea_3d_wgpu_map::vertex::pack(&geometry(z,color)).unwrap();buffers.push(device.create_buffer_init(&wgpu::util::BufferInitDescriptor{label:None,contents:bytemuck::cast_slice(&mesh),usage:wgpu::BufferUsages::VERTEX}));
- let values:[f32;20]=[1.,0.,0.,0.,0.,1.,0.,0.,0.,0.,if reverse{-1.}else{1.},0.,0.,0.,if reverse{1.}else{0.},1.,opacity,1.,0.,0.];
+ let values:[f32;4]=[opacity,1.,0.,0.];
  let uniforms=device.create_buffer_init(&wgpu::util::BufferInitDescriptor{label:None,contents:bytemuck::cast_slice(&values),usage:wgpu::BufferUsages::UNIFORM});
- groups.push(device.create_bind_group(&wgpu::BindGroupDescriptor{label:None,layout:&pipeline.get_bind_group_layout(0),entries:&[wgpu::BindGroupEntry{binding:0,resource:uniforms.as_entire_binding()},wgpu::BindGroupEntry{binding:1,resource:flags.as_entire_binding()}]}));
+ groups.push(device.create_bind_group(&wgpu::BindGroupDescriptor{label:None,layout:&pipeline.get_bind_group_layout(0),entries:&[wgpu::BindGroupEntry{binding:0,resource:camera.as_entire_binding()},wgpu::BindGroupEntry{binding:1,resource:flags.as_entire_binding()},wgpu::BindGroupEntry{binding:2,resource:uniforms.as_entire_binding()}]}));
  }
  let mut encoder=device.create_command_encoder(&Default::default());
  {let mut pass=encoder.begin_render_pass(&wgpu::RenderPassDescriptor{label:None,color_attachments:&[Some(wgpu::RenderPassColorAttachment{view:if samples==4{&msaa_view}else{&view},depth_slice:None,resolve_target:if samples==4{Some(&view)}else{None},ops:wgpu::Operations{load:wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),store:wgpu::StoreOp::Store}})],depth_stencil_attachment:Some(wgpu::RenderPassDepthStencilAttachment{view:&depth_view,depth_ops:Some(wgpu::Operations{load:wgpu::LoadOp::Clear(1.),store:wgpu::StoreOp::Store}),stencil_ops:None}),..Default::default()});pass.set_pipeline(&pipeline);for i in 0..2{pass.set_bind_group(0,&groups[i],&[]);pass.set_vertex_buffer(0,buffers[i].slice(..));pass.draw(0..6,0..1);}}
