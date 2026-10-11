@@ -98,3 +98,49 @@ test('retry waiting failures become a final failed state rather than a stuck ope
   await assert.rejects(lifecycle.recover(),failure=>failure===error);
   assert.equal(creates,1);assert.equal(lifecycle.error,error);assert.equal(lifecycle.state,'failed');
 });
+
+test('successful recreation without a rendered frame spends the shared three-attempt budget',async()=>{
+  const resources=[],disposed=[];
+  const lifecycle=createRendererLifecycle({create:()=>{const value={id:resources.length};resources.push(value);return value;},
+    dispose:resource=>disposed.push(resource),delay:()=>assert.fail('successful allocations do not need retry delays')});
+  await lifecycle.start();
+  for(let index=0;index<3;index++)await lifecycle.recover('first frame failed');
+  assert.equal(resources.length,4);assert.equal(lifecycle.state,'ready');
+  await assert.rejects(lifecycle.recover('first frame still fails'),/budget exhausted/);
+  assert.equal(resources.length,4);assert.deepEqual(disposed,resources);
+  assert.equal(lifecycle.renderer,null);assert.equal(lifecycle.state,'failed');
+  lifecycle.confirmFrame();
+  await assert.rejects(lifecycle.recover(),/budget exhausted/);
+  assert.equal(resources.length,4,'confirmation in a failed state cannot reopen automatic recovery');
+});
+
+test('confirming a real frame restores the full recovery budget after successful recreation',async()=>{
+  let creates=0;
+  const lifecycle=createRendererLifecycle({create:()=>({id:++creates}),delay:async()=>{}});
+  await lifecycle.start();for(let index=0;index<3;index++)await lifecycle.recover();
+  lifecycle.confirmFrame();
+  for(let index=0;index<3;index++)await lifecycle.recover();
+  assert.equal(creates,7);
+  await assert.rejects(lifecycle.recover(),/budget exhausted/);assert.equal(creates,7);
+});
+
+test('failed creation and successful recreation share the budget until a frame is confirmed',async()=>{
+  let creates=0,failOnce=false;
+  const lifecycle=createRendererLifecycle({create:()=>{creates++;if(failOnce){failOnce=false;throw new Error('adapter busy');}return {id:creates};},delay:async()=>{}});
+  await lifecycle.start();failOnce=true;
+  await lifecycle.recover();assert.equal(creates,3,'failure then success consume two automatic attempts');
+  await lifecycle.recover();assert.equal(creates,4);
+  await assert.rejects(lifecycle.recover(),/budget exhausted/);assert.equal(creates,4);
+});
+
+test('manual restart restores exhausted attempts while preserving installed renderer cleanup',async()=>{
+  const resources=[],disposed=[];
+  const lifecycle=createRendererLifecycle({create:()=>{const value={id:resources.length};resources.push(value);return value;},dispose:resource=>disposed.push(resource)});
+  await lifecycle.start();for(let index=0;index<3;index++)await lifecycle.recover();
+  await assert.rejects(lifecycle.recover(),/budget exhausted/);
+  const manual=await lifecycle.restart();assert.equal(manual,resources[4]);
+  for(let index=0;index<3;index++)await lifecycle.recover();
+  assert.equal(resources.length,8);
+  await assert.rejects(lifecycle.recover(),/budget exhausted/);
+  assert.deepEqual(disposed,resources);assert.equal(lifecycle.renderer,null);
+});

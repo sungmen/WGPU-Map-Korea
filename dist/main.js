@@ -9,6 +9,8 @@ import {readLayerData} from './mesh-data.js';
 import {surfaceVertexCount,SLOPE_STOPS} from './surface-style.js';
 import {QUALITY_PRESETS,qualityDimensions} from './quality.js';
 import {createRendererLifecycle} from './renderer-lifecycle.js';
+import {measurementMesh,pathDistance,formatDistance} from './measurement.js';
+import {createMeshSurfaceSampler} from './mesh-surface.js';
 import {urbanWeight,cityCoordinates,urbanHeight} from './city.js';
 const $=s=>document.querySelector(s);
 const CENTER={lon:126.9779692,lat:37.5662952};
@@ -23,6 +25,9 @@ let selectionPanelOpen=false,buildingCandidates=[];
 let contoursVisible=true,slopeVisible=false;
 let renderQuality='balanced',frameStamps=[],submitTimes=[],lastStatsUpdate=0;
 let rendererModule,wasmReady,rendererLifecycle,rendererInitialized=false;
+const RIBBON_ID=30,MAX_RIBBON_POINTS=128;
+let drawing=false,ribbonVisible=true,ribbonPoints=[],ribbonMesh=null,ribbonRenderer=null,ribbonDirty=true;
+const surfaceSamplers=new WeakMap();
 const selectedBuildings=new Set();
 const tileErrors=new Map();
 function notice(text,persistent=false) {
@@ -193,6 +198,7 @@ function syncTerrain() {
   if(source!==activeTerrainSource){map.setTerrain(source?{source,exaggeration:1}:null);activeTerrainSource=source;}
   syncSurfaceLayers(layers,renderer,{regional,urban,cityMetadata,citySampler,terrainSampler});
   applySurfaceStyles();
+  ribbonDirty=true;syncRibbon();
   updateTerrainInfo();updateBuildingSelection();map.triggerRepaint();
 }
 function heightAt(lon,lat) {
@@ -204,6 +210,67 @@ function heightAt(lon,lat) {
   }
   return {value:raw,raw,urban:false};
 }
+function displayedGround(lon,lat) {
+  const surfaces=layers.filter(layer=>layer.state==='ready'&&layer.selected&&['city','terrain'].includes(layer.id)).reverse();
+  for(const layer of surfaces) {
+    const mesh=layer.uploadedMesh;
+    if(!mesh)continue;
+    if(!surfaceSamplers.has(mesh))surfaceSamplers.set(mesh,createMeshSurfaceSampler({mesh,metadata:layer.metadata}));
+    const value=surfaceSamplers.get(mesh).geographic(lon,lat);
+    if(value!==null)return value;
+  }
+  return surfaces.length?null:0;
+}
+function syncRibbon() {
+  updateRibbonControls();
+  if(!gpuReady())return;
+  if(ribbonPoints.length<2) {
+    renderer.remove_layer(RIBBON_ID);ribbonMesh=null;ribbonRenderer=null;updateRenderStats(true);map.triggerRepaint();return;
+  }
+  if(ribbonDirty) {
+    let outside=false;
+    ribbonMesh=measurementMesh(ribbonPoints,CENTER,(lon,lat)=>{
+      const value=displayedGround(lon,lat);if(value===null)outside=true;return value;
+    },{width:5,lift:1.5,step:10});
+    if(outside) {
+      ribbonMesh=null;renderer.remove_layer(RIBBON_ID);ribbonRenderer=null;
+      $('#ribbon-status').textContent='선 일부가 표시 지형 범위 밖입니다. 지점을 되돌리거나 지형 레이어를 켜 주세요.';
+      updateRenderStats(true);map.triggerRepaint();return;
+    }
+    ribbonDirty=false;ribbonRenderer=null;
+  }
+  if(!ribbonMesh?.length) {
+    renderer.remove_layer(RIBBON_ID);ribbonRenderer=null;updateRenderStats(true);map.triggerRepaint();return;
+  }
+  if(ribbonRenderer!==renderer) {
+    renderer.update_layer(RIBBON_ID,ribbonMesh,1,true);ribbonRenderer=renderer;
+  }
+  renderer.set_layer_visible(RIBBON_ID,ribbonVisible);updateRenderStats(true);map.triggerRepaint();
+}
+function updateRibbonControls() {
+  $('#ribbon-card').hidden=!drawing&&ribbonPoints.length===0;
+  $('#ribbon-start').textContent=drawing?'선 그리기 중':'지형 위 3D 선 그리기';
+  $('#ribbon-start').setAttribute('aria-pressed',String(drawing));
+  $('#basemap').classList.toggle('drawing',drawing);
+  $('#ribbon-distance').textContent=formatDistance(pathDistance(ribbonPoints));
+  $('#ribbon-points').textContent=ribbonPoints.length+'개 지점 · 수평 직선 거리';
+  $('#ribbon-status').textContent=drawing
+    ?(ribbonPoints.length?'지도를 클릭하면 다음 지점을 연결합니다.':'지도에서 첫 지점을 클릭하세요.')
+    :'그리기를 마쳤습니다. 선은 지형 레이어 변경에 맞춰 다시 연결됩니다.';
+  $('#ribbon-undo').disabled=!ribbonPoints.length;
+  $('#ribbon-clear').disabled=!ribbonPoints.length;
+  $('#ribbon-finish').disabled=!drawing;
+  $('#ribbon-visible').checked=ribbonVisible;
+}
+$('#ribbon-start').addEventListener('click',()=>{
+  if(!gpuReady()){notice('3D 표시가 준비된 뒤 선을 그릴 수 있습니다.');return;}
+  drawing=true;heightPopup?.remove();heightPopup=null;selectionPanelOpen=false;updateBuildingSelection();
+  panel('#settings','#settings-toggle',false);updateRibbonControls();
+});
+$('#ribbon-finish').addEventListener('click',()=>{drawing=false;updateRibbonControls();});
+$('#ribbon-undo').addEventListener('click',()=>{ribbonPoints.pop();ribbonDirty=true;syncRibbon();});
+$('#ribbon-clear').addEventListener('click',()=>{ribbonPoints=[];ribbonDirty=true;syncRibbon();});
+$('#ribbon-visible').addEventListener('change',event=>{ribbonVisible=event.target.checked;syncRibbon();});
 function updateTerrainInfo() {
   if(!terrainSampler&&!citySampler)return;
   const center=map.getCenter(),sample=heightAt(center.lng,center.lat);
@@ -266,13 +333,14 @@ function updateRenderStats(force=false) {
   if(!force&&(now-lastStatsUpdate<300||$('#settings').hidden))return;
   lastStatsUpdate=now;
   if(!renderer||overlayFailed){$('#render-stats').textContent='3D 레이어 준비 중';return;}
-  const [bytes,totalVertices,visibleVertices,totalLayers,visibleLayers,samples]=renderer.stats();
+  const [bytes,totalVertices,visibleVertices,totalLayers,visibleLayers,samples,allocations,reusedWrites]=renderer.stats();
   const span=frameStamps.at(-1)-frameStamps[0];
   const fps=frameStamps.length>1&&span>0?Math.round((frameStamps.length-1)*1000/span):0;
   const submit=submitTimes.length?submitTimes.reduce((a,b)=>a+b,0)/submitTimes.length:0;
   $('#render-stats').textContent=samples+'× MSAA · '+canvas.width+' × '+canvas.height+'\n'+
     '활성 정점 '+visibleVertices.toLocaleString()+' / '+totalVertices.toLocaleString()+'\n'+
     '정점 버퍼 '+(bytes/1048576).toFixed(1)+' MiB · 레이어 '+visibleLayers+'/'+totalLayers+'\n'+
+    '버퍼 생성 '+allocations+'회 · 재사용 갱신 '+reusedWrites+'회\n'+
     (map.isMoving()&&fps?'화면 갱신 약 '+fps+' fps':'화면 요청 시 갱신')+' · 제출 CPU '+submit.toFixed(2)+' ms';
 }
 function recordFrame(start) {
@@ -411,7 +479,7 @@ map.on('load',async()=>{
         try{
           resizeOverlay();
           const start=performance.now();
-          if(renderer.render(uniforms)){renderRetries=0;recordFrame(start);}
+          if(renderer.render(uniforms)){renderRetries=0;rendererLifecycle.confirmFrame();recordFrame(start);}
           else if(++renderRetries<4)map.triggerRepaint();
         }catch(error){recoverRenderer(error);}
       }
@@ -431,6 +499,12 @@ map.on('move',()=>{updateViewControls();updateStatus();updateTerrainInfo();});
 map.on('dragstart',()=>{focusedPeak=null;});
 map.on('click',event=>{
   heightPopup?.remove();heightPopup=null;
+  if(drawing) {
+    if(!gpuReady()){notice('3D 표시를 복원한 뒤 계속 그릴 수 있습니다.');return;}
+    if(ribbonPoints.length>=MAX_RIBBON_POINTS){notice('한 선은 최대 '+MAX_RIBBON_POINTS+'개 지점까지 연결합니다.');return;}
+    if(displayedGround(event.lngLat.lng,event.lngLat.lat)===null){notice('선은 현재 표시 지형의 제공 범위 안에서 그릴 수 있습니다.');return;}
+    ribbonPoints.push([event.lngLat.lng,event.lngLat.lat]);ribbonDirty=true;syncRibbon();return;
+  }
   const buildingLayer=layers.find(layer=>layer.id==='buildings');
   if(lastCamera&&buildingLayer.selected&&buildingLayer.state==='ready'&&buildingLayer.uploadedMesh) {
     const canvas=map.getCanvas();
@@ -487,4 +561,4 @@ $('#settings-toggle').addEventListener('click',()=>{panel('#settings','#settings
 $('#settings-close').addEventListener('click',()=>panel('#settings','#settings-toggle',false));
 $('#info-toggle').addEventListener('click',()=>panel('#info','#info-toggle',$('#info').hidden));
 $('#info-close').addEventListener('click',()=>panel('#info','#info-toggle',false));
-document.addEventListener('keydown',event=>{if(event.key==='Escape'){panel('#settings','#settings-toggle',false);panel('#info','#info-toggle',false);selectionPanelOpen=false;updateBuildingSelection();}});
+document.addEventListener('keydown',event=>{if(event.key==='Escape'){drawing=false;updateRibbonControls();panel('#settings','#settings-toggle',false);panel('#info','#info-toggle',false);selectionPanelOpen=false;updateBuildingSelection();}});

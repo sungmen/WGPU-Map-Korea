@@ -7,7 +7,8 @@ export function createRendererLifecycle({create,install=()=>{},dispose=()=>{},on
     throw new RangeError('Automatic renderer retries must be between zero and two');
   if(!Number.isFinite(retryDelay)||retryDelay<0)throw new RangeError('Retry delay must be nonnegative');
   let renderer=null,state='idle',lastError=null,inFlight=null;
-  let remainingRetries=automaticRetries,automaticFailed=false;
+  const maximumAttempts=automaticRetries+1;
+  let remainingAttempts=maximumAttempts,automaticFailed=false;
   function update(next,error=null) {
     state=next;lastError=error;
     // An observer cannot prevent cleanup or leave the controller in progress.
@@ -21,13 +22,20 @@ export function createRendererLifecycle({create,install=()=>{},dispose=()=>{},on
   }
   function run(automatic,reason) {
     if(inFlight)return inFlight;
-    if(!automatic){remainingRetries=automaticRetries;automaticFailed=false;}
+    if(!automatic){remainingAttempts=maximumAttempts;automaticFailed=false;}
     // Defer hooks until inFlight is assigned, including reentrant observers.
     inFlight=Promise.resolve().then(async()=>{
       const previous=renderer;renderer=null;update('recovering');
       await release(previous);
       try {
         for(let attempt=1;;attempt++) {
+          // A successful allocation is not proof that its first frame can be
+          // rendered. Consecutive recover calls share this budget until a
+          // real frame succeeds, including calls after successful installation.
+          if(automatic) {
+            if(remainingAttempts===0)throw new Error('Automatic renderer recovery budget exhausted');
+            remainingAttempts--;
+          }
           const context={reason,attempt,automatic};let next=null;
           try {
             next=await create(context);
@@ -36,8 +44,7 @@ export function createRendererLifecycle({create,install=()=>{},dispose=()=>{},on
             renderer=next;update('ready');return next;
           }catch(error) {
             await release(next);
-            if(!automatic||remainingRetries===0)throw error;
-            remainingRetries--;
+            if(!automatic||remainingAttempts===0)throw error;
             await delay(retryDelay,context);
           }
         }
@@ -58,6 +65,10 @@ export function createRendererLifecycle({create,install=()=>{},dispose=()=>{},on
       return run(false,'initial');
     },
     restart(reason='manual') {return run(false,reason);},
+    confirmFrame() {
+      if(state!=='ready'||renderer==null)return;
+      remainingAttempts=maximumAttempts;automaticFailed=false;
+    },
     recover(reason='device-loss') {
       if(inFlight)return inFlight;
       if(automaticFailed)return Promise.reject(lastError);

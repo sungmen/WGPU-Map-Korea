@@ -31,6 +31,8 @@ pub struct MapRenderer {
     selection_flags: wgpu::Buffer,
     sample_count: u32,
     device_lost: Arc<AtomicBool>,
+    vertex_allocations: u64,
+    reused_writes: u64,
 }
 
 fn error(message: impl std::fmt::Display) -> JsValue { JsValue::from_str(&message.to_string()) }
@@ -80,6 +82,21 @@ impl MapRenderer {
             Err(error("3D 지도 연결이 끊겼습니다. 3D 화면을 다시 연결해 주세요."))
         } else {Ok(())}
     }
+
+    fn validate_mesh(&self,values:&[f32],opacity:f32) -> Result<u64,JsValue> {
+        if values.is_empty() || values.len()%30!=0 {
+            return Err(error("Map mesh must contain complete triangles"));
+        }
+        if !opacity.is_finite() {return Err(error("Invalid layer opacity"));}
+        if values.iter().any(|value|!value.is_finite()) {
+            return Err(error("Map mesh contains a non-finite value"));
+        }
+        let bytes=(values.len() as u64).checked_mul(4).ok_or_else(||error("Map mesh is too large"))?;
+        if bytes>self.device.limits().max_buffer_size || values.len()/10>u32::MAX as usize {
+            return Err(error("Map mesh exceeds the device buffer limit"));
+        }
+        Ok(bytes)
+    }
 }
 
 #[wasm_bindgen]
@@ -119,24 +136,65 @@ impl MapRenderer {
         if device_lost.load(Ordering::Acquire) {
             device.destroy();return Err(error("3D 장치를 연결할 수 없습니다. 다시 연결해 주세요."));
         }
-        Ok(Self { surface,device,queue,config,pipeline,layers:Vec::new(),depth,color,selection_flags,sample_count,device_lost })
+        Ok(Self { surface,device,queue,config,pipeline,layers:Vec::new(),depth,color,selection_flags,sample_count,device_lost,
+            vertex_allocations:0,reused_writes:0 })
     }
 
     pub fn upload_layer(&mut self, id:u32, values: &[f32], opacity:f32, emissive:bool) -> Result<(),JsValue> {
         self.ensure_device()?;
-        if values.len()%10!=0 || values.is_empty() { return Err(error("Invalid map mesh")); }
-        if !opacity.is_finite() { return Err(error("Invalid layer opacity")); }
+        if values.is_empty() {return self.remove_layer(id);}
+        self.validate_mesh(values,opacity)?;
         let vertices=self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label:Some("Layer geometry"), contents:&float_bytes(values),usage:wgpu::BufferUsages::VERTEX });
+            label:Some("Layer geometry"), contents:&float_bytes(values),usage:wgpu::BufferUsages::VERTEX|wgpu::BufferUsages::COPY_DST });
         let uniforms=self.device.create_buffer(&wgpu::BufferDescriptor {label:Some("Layer camera"),size:80,
             usage:wgpu::BufferUsages::UNIFORM|wgpu::BufferUsages::COPY_DST,mapped_at_creation:false});
         let bind_group=layer_bind_group(&self.device,&self.pipeline,&uniforms,&self.selection_flags);
         let count=(values.len()/10) as u32;
         let layer=RenderLayer {id,vertices,vertex_count:count,draw_vertex_count:count,uniforms,bind_group,
             visible:true,opacity:opacity.clamp(0.0,1.0),emissive,slope:false};
-        self.layers.retain(|existing|existing.id!=id);
+        self.remove_layer(id)?;
         self.layers.push(layer);
         self.layers.sort_by_key(|layer|layer.id);
+        self.vertex_allocations=self.vertex_allocations.saturating_add(1);
+        Ok(())
+    }
+
+    pub fn update_layer(&mut self,id:u32,values:&[f32],opacity:f32,emissive:bool) -> Result<(),JsValue> {
+        self.ensure_device()?;
+        if values.is_empty() {return self.remove_layer(id);}
+        let needed=self.validate_mesh(values,opacity)?;
+        let Some(layer)=self.layers.iter_mut().find(|layer|layer.id==id) else {
+            return self.upload_layer(id,values,opacity,emissive);
+        };
+        let bytes=float_bytes(values);
+        if needed<=layer.vertices.size() {
+            self.queue.write_buffer(&layer.vertices,0,&bytes);
+            self.reused_writes=self.reused_writes.saturating_add(1);
+        } else {
+            // Grow geometrically to avoid allocation on every appended segment,
+            // while respecting the device limit and queue's four-byte alignment.
+            let limit=self.device.limits().max_buffer_size/4*4;
+            let capacity=needed.max(layer.vertices.size().saturating_mul(2)).min(limit);
+            let vertices=self.device.create_buffer(&wgpu::BufferDescriptor {
+                label:Some("Dynamic layer geometry"),size:capacity,
+                usage:wgpu::BufferUsages::VERTEX|wgpu::BufferUsages::COPY_DST,mapped_at_creation:false});
+            self.queue.write_buffer(&vertices,0,&bytes);
+            layer.vertices.destroy();
+            layer.vertices=vertices;
+            self.vertex_allocations=self.vertex_allocations.saturating_add(1);
+        }
+        let count=(values.len()/10) as u32;
+        layer.vertex_count=count;layer.draw_vertex_count=count;
+        layer.opacity=opacity.clamp(0.0,1.0);layer.emissive=emissive;
+        Ok(())
+    }
+
+    pub fn remove_layer(&mut self,id:u32) -> Result<(),JsValue> {
+        self.ensure_device()?;
+        if let Some(index)=self.layers.iter().position(|layer|layer.id==id) {
+            let layer=self.layers.remove(index);
+            layer.vertices.destroy();layer.uniforms.destroy();
+        }
         Ok(())
     }
 
@@ -209,7 +267,7 @@ impl MapRenderer {
         let drawn=visible.clone().fold(0u64,|sum,layer|sum.saturating_add(layer.draw_vertex_count as u64));
         let clamp=|value:u64|value.min(u32::MAX as u64) as u32;
         vec![clamp(bytes),clamp(total),clamp(drawn),clamp(self.layers.len() as u64),
-            clamp(visible.count() as u64),self.sample_count]
+            clamp(visible.count() as u64),self.sample_count,clamp(self.vertex_allocations),clamp(self.reused_writes)]
     }
 
     pub fn resize(&mut self,width:u32,height:u32) {
