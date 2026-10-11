@@ -3,6 +3,8 @@
 export const memory: WebAssembly.Memory;
 export const __wbg_maprenderer_free: (a: number, b: number) => void;
 export const maprenderer_create: (a: any) => any;
+export const maprenderer_dispose: (a: number) => void;
+export const maprenderer_is_device_lost: (a: number) => number;
 export const maprenderer_max_texture_dimension: (a: number) => number;
 export const maprenderer_render: (a: number, b: number, c: number) => [number, number, number];
 export const maprenderer_resize: (a: number, b: number, c: number) => void;
@@ -14,10 +16,11 @@ export const maprenderer_set_selected_features: (a: number, b: number, c: number
 export const maprenderer_stats: (a: number) => [number, number];
 export const maprenderer_upload_layer: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number];
 export const wasm_bindgen__convert__closures_____invoke__h20d05c87b40d7488: (a: number, b: number, c: any) => [number, number];
-export const wasm_bindgen__convert__closures_____invoke__h20d05c87b40d7488_14: (a: number, b: number, c: any) => [number, number];
-export const wasm_bindgen__convert__closures_____invoke__h20d05c87b40d7488_15: (a: number, b: number, c: any) => [number, number];
+export const wasm_bindgen__convert__closures_____invoke__h20d05c87b40d7488_17: (a: number, b: number, c: any) => [number, number];
+export const wasm_bindgen__convert__closures_____invoke__h20d05c87b40d7488_18: (a: number, b: number, c: any) => [number, number];
 export const wasm_bindgen__convert__closures_____invoke__h4014f88214cb1ee3: (a: number, b: number, c: any) => [number, number];
 export const wasm_bindgen__convert__closures_____invoke__h69f433ac91ed2081: (a: number, b: number, c: any, d: any) => void;
+export const wasm_bindgen__convert__closures_____invoke__hd889abf03d373fe4: (a: number, b: number, c: any) => void;
 export const __wbindgen_malloc: (a: number, b: number) => number;
 export const __wbindgen_realloc: (a: number, b: number, c: number, d: number) => number;
 export const __wbindgen_exn_store: (a: number) => void;

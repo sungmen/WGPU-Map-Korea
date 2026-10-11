@@ -8,6 +8,7 @@ import {pickBuildings} from './picking.js';
 import {readLayerData} from './mesh-data.js';
 import {surfaceVertexCount,SLOPE_STOPS} from './surface-style.js';
 import {QUALITY_PRESETS,qualityDimensions} from './quality.js';
+import {createRendererLifecycle} from './renderer-lifecycle.js';
 import {urbanWeight,cityCoordinates,urbanHeight} from './city.js';
 const $=s=>document.querySelector(s);
 const CENTER={lon:126.9779692,lat:37.5662952};
@@ -21,6 +22,7 @@ let renderRetries=0,noticeTimer,lastCamera=null,heightPopup=null;
 let selectionPanelOpen=false,buildingCandidates=[];
 let contoursVisible=true,slopeVisible=false;
 let renderQuality='balanced',frameStamps=[],submitTimes=[],lastStatsUpdate=0;
+let rendererModule,wasmReady,rendererLifecycle,rendererInitialized=false;
 const selectedBuildings=new Set();
 const tileErrors=new Map();
 function notice(text,persistent=false) {
@@ -43,8 +45,8 @@ function updateStatus() {
 }
 function updateLayerControl(layer) {
   const input=$('#layer-'+layer.id),row=input.closest('label');
-  input.checked=layer.selected;input.disabled=layer.state!=='ready';
-  row.classList.toggle('active',layer.selected&&layer.state==='ready');
+  input.checked=layer.selected;input.disabled=layer.state!=='ready'||overlayFailed;
+  row.classList.toggle('active',layer.selected&&layer.state==='ready'&&!overlayFailed);
   row.querySelector('small').textContent=overlayFailed?'3D 표시 불가':layer.state==='loading'?'불러오는 중':layer.state==='error'?'불러오기 실패':layer.detail;
   $('#retry-'+layer.id).hidden=layer.state!=='error'||overlayFailed;
   $('#opacity-'+layer.id).disabled=layer.state!=='ready'||overlayFailed;
@@ -77,12 +79,12 @@ for(const layer of layers) {
 }
 function setLayerTransparency(layer,value) {
   layer.opacity=1-value/100;$('#opacity-'+layer.id).value=value;$('#opacity-value-'+layer.id).value=value+'%';
-  if(layer.state==='ready'&&!overlayFailed)renderer.set_layer_opacity(layer.gpuId,layer.opacity);
+  if(layer.state==='ready'&&gpuReady())renderer.set_layer_opacity(layer.gpuId,layer.opacity);
   if(layer.id==='buildings'){$('#transparency').value=value;$('#transparency-value').value=value+'%';}
   map.triggerRepaint();
 }
 function applySurfaceStyles() {
-  if(!renderer||overlayFailed)return;
+  if(!gpuReady())return;
   for(const layer of layers.filter(layer=>layer.state==='ready'&&layer.meshUploaded)) {
     const terrain=layer.id==='terrain'||layer.id==='city';
     renderer.set_layer_surface_style(layer.gpuId,surfaceVertexCount(layer,contoursVisible),terrain&&slopeVisible);
@@ -113,7 +115,7 @@ function buildingChoice(building) {
   row.append(input,text);return row;
 }
 function updateBuildingSelection() {
-  if(renderer&&!overlayFailed)renderer.set_selected_features(new Uint32Array([...selectedBuildings]));
+  if(gpuReady())renderer.set_selected_features(new Uint32Array([...selectedBuildings]));
   const buildingLayer=layers.find(layer=>layer.id==='buildings');
   const open=selectionPanelOpen&&buildingLayer.selected&&buildingLayer.state==='ready'&&!overlayFailed;
   $('#selection-card').hidden=!open;
@@ -133,13 +135,14 @@ function updateBuildingSelection() {
 $('#selection-close').addEventListener('click',()=>{selectionPanelOpen=false;updateBuildingSelection();});
 $('#selection-clear').addEventListener('click',()=>{selectedBuildings.clear();updateBuildingSelection();});
 function failOverlay(error) {
-  overlayFailed=true;canvas.hidden=true;
-  for(const layer of layers){layer.state='error';updateLayerControl(layer);}
+  overlayFailed=true;renderer=null;canvas.hidden=true;lastCamera=null;
+  for(const layer of layers)updateLayerControl(layer);
   if(mapReady&&map.getTerrain())map.setTerrain(null);
+  activeTerrainSource=null;
   $('#loading').hidden=true;$('#selection-card').hidden=true;updateStatus();
   notice(!navigator.gpu
     ? '3D 레이어는 WebGPU를 지원하는 브라우저에서 사용할 수 있습니다. 배경지도는 계속 사용할 수 있습니다.'
-    : '3D 레이어를 불러오지 못했습니다. 페이지를 새로고침해 주세요. 배경지도는 계속 사용할 수 있습니다.',true);
+    : '3D 표시를 복원하지 못했습니다. 지도 표시 설정에서 3D를 다시 초기화할 수 있습니다. 배경지도는 계속 사용할 수 있습니다.',true);
   console.error('3D overlays:',error);
 }
 let map;
@@ -184,6 +187,7 @@ function cityEnabled() {
   return Boolean(citySampler&&layer.selected&&layer.state==='ready'&&!overlayFailed);
 }
 function syncTerrain() {
+  if(!gpuReady())return;
   const regional=terrainEnabled()&&Boolean(terrainSampler),urban=cityEnabled();
   const source=urban?(regional?'city-surface-dem':'city-only-dem'):(regional?'surface-dem':null);
   if(source!==activeTerrainSource){map.setTerrain(source?{source,exaggeration:1}:null);activeTerrainSource=source;}
@@ -281,7 +285,8 @@ function recordFrame(start) {
 $('#render-quality').addEventListener('change',event=>{
   const next=event.target.value;if(!QUALITY_PRESETS[next])return;
   renderQuality=next;
-  if(renderer&&!overlayFailed){renderer.set_sample_count(QUALITY_PRESETS[next].samples);resizeOverlay();}
+  try{if(renderer&&!overlayFailed){renderer.set_sample_count(QUALITY_PRESETS[next].samples);resizeOverlay();}}
+  catch(error){recoverRenderer(error);}
   map.triggerRepaint();updateRenderStats(true);
 });
 function setBasemap(next) {
@@ -323,7 +328,6 @@ function loadLayer(layer) {
   layer.loadPromise=(async()=>{
     try {
       const {metadata,mesh,grid}=await readLayerData(layer);
-      if(overlayFailed)return;
       layer.flatMesh=mesh;layer.metadata=metadata;layer.variants=new Map();
       if(layer.id==='buildings') {
         data=metadata;coverage();
@@ -335,7 +339,7 @@ function loadLayer(layer) {
       if(layer.id==='city'){setupCity(metadata,grid);invalidateGroundMeshes();}
       layer.state='ready';syncTerrain();
     }catch(error){
-      layer.state='error';if(layer.meshUploaded)renderer.set_layer_visible(layer.gpuId,false);
+      layer.state='error';if(layer.meshUploaded&&renderer&&!overlayFailed)renderer.set_layer_visible(layer.gpuId,false);
       if(layer.id==='terrain'){terrainSampler=null;$('#mountain-shortcuts').replaceChildren();invalidateGroundMeshes();}
       if(layer.id==='city'){citySampler=null;$('#city-view').hidden=true;invalidateGroundMeshes();}
       syncTerrain();
@@ -347,33 +351,74 @@ function loadLayer(layer) {
   })();
   return layer.loadPromise;
 }
+rendererLifecycle=createRendererLifecycle({
+  async create() {
+    if(!navigator.gpu)throw new Error('WebGPU unavailable');
+    rendererModule??=await import('./pkg/korea_map.js');
+    wasmReady??=rendererModule.default().catch(error=>{wasmReady=undefined;throw error;});await wasmReady;
+    resizeOverlay();return rendererModule.MapRenderer.create(canvas);
+  },
+  install(next) {
+    renderer=next;overlayFailed=false;
+    renderer.set_sample_count(QUALITY_PRESETS[renderQuality].samples);resizeOverlay();
+    syncTerrain();
+  },
+  dispose(previous) {
+    try{previous.dispose();}finally{if(renderer===previous)renderer=null;previous.free();}
+  },
+  onState(state,error) {
+    $('#renderer-restart').disabled=state==='starting'||state==='recovering';
+    if(state==='starting'||state==='recovering') {
+      renderer=null;overlayFailed=true;canvas.hidden=true;lastCamera=null;
+      for(const layer of layers)updateLayerControl(layer);
+      if(rendererInitialized)notice('3D 표시를 다시 초기화하는 중입니다.',true);
+    }else if(state==='ready') {
+      overlayFailed=false;canvas.hidden=false;renderRetries=0;frameStamps=[];submitTimes=[];
+      for(const layer of layers)updateLayerControl(layer);
+      if(rendererInitialized)notice('3D 표시를 복원했습니다.');
+      rendererInitialized=true;
+      updateRenderStats(true);updateStatus();map.triggerRepaint();
+    }else if(state==='failed')failOverlay(error);
+  }
+});
+function recoverRenderer(error) {
+  void rendererLifecycle.recover(error).catch(()=>{});
+}
+function gpuReady() {
+  if(!renderer||overlayFailed)return false;
+  if(renderer.is_device_lost()){recoverRenderer(new Error('WebGPU device lost'));return false;}
+  return true;
+}
+$('#renderer-restart').addEventListener('click',async()=>{
+  try{await rendererLifecycle.restart();await Promise.all(layers.filter(layer=>layer.state!=='ready').map(loadLayer));}
+  catch{/* The lifecycle reports the final failure in the map UI. */}
+});
+setInterval(()=>{
+  if(renderer&&!overlayFailed&&renderer.is_device_lost())recoverRenderer(new Error('WebGPU device lost'));
+},2000);
 map.on('load',async()=>{
   mapReady=true;$('#loading').hidden=true;updateStatus();updateSky();
   try {
-    if(!navigator.gpu)throw new Error('WebGPU unavailable');
-    const module=await import('./pkg/korea_map.js');
-    await module.default();resizeOverlay();renderer=await module.MapRenderer.create(canvas);
-    renderer.set_sample_count(QUALITY_PRESETS[renderQuality].samples);resizeOverlay();
     // The hook supplies the same Mercator camera that draws the raster tiles.
     // Every mesh is drawn by Rust/wgpu, with an independent depth pass per layer.
     map.addLayer({
       id:'wgpu-overlays',type:'custom',renderingMode:'3d',
       render(_gl,args) {
-        if(overlayFailed)return;
-        resizeOverlay();
+        if(overlayFailed||!renderer)return;
         const uniforms=new Float32Array(20);
         uniforms.set(overlayMatrix(args.defaultProjectionData.mainMatrix,CENTER));
         lastCamera=uniforms.slice(0,16);
         try{
+          resizeOverlay();
           const start=performance.now();
           if(renderer.render(uniforms)){renderRetries=0;recordFrame(start);}
           else if(++renderRetries<4)map.triggerRepaint();
-          else throw new Error('WebGPU surface unavailable');
-        }catch(error){failOverlay(error);}
+        }catch(error){recoverRenderer(error);}
       }
     });
+    await rendererLifecycle.start();
     await Promise.all(layers.map(loadLayer));
-  }catch(error){failOverlay(error);}
+  }catch(error){if(!overlayFailed)failOverlay(error);}
 });
 map.on('error',event=>{
   if(event.sourceId==='normal'||event.sourceId==='satellite') {

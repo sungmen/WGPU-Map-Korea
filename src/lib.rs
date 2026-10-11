@@ -1,6 +1,7 @@
 use wasm_bindgen::prelude::*;
 use web_sys::HtmlCanvasElement;
 use wgpu::util::DeviceExt;
+use std::sync::{Arc,atomic::{AtomicBool,Ordering}};
 
 const SELECTION_CAPACITY: usize = 1024;
 
@@ -29,6 +30,7 @@ pub struct MapRenderer {
     color: Option<wgpu::TextureView>,
     selection_flags: wgpu::Buffer,
     sample_count: u32,
+    device_lost: Arc<AtomicBool>,
 }
 
 fn error(message: impl std::fmt::Display) -> JsValue { JsValue::from_str(&message.to_string()) }
@@ -72,6 +74,14 @@ fn layer_bind_group(device: &wgpu::Device, pipeline: &wgpu::RenderPipeline,
             wgpu::BindGroupEntry {binding:1,resource:selection_flags.as_entire_binding()}]})
 }
 
+impl MapRenderer {
+    fn ensure_device(&self) -> Result<(),JsValue> {
+        if self.is_device_lost() {
+            Err(error("3D 지도 연결이 끊겼습니다. 3D 화면을 다시 연결해 주세요."))
+        } else {Ok(())}
+    }
+}
+
 #[wasm_bindgen]
 impl MapRenderer {
     pub async fn create(canvas: HtmlCanvasElement) -> Result<MapRenderer, JsValue> {
@@ -88,8 +98,13 @@ impl MapRenderer {
         let (device, queue) = adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("Korea map 3D layers"), ..Default::default()
         }).await.map_err(error)?;
+        let device_lost=Arc::new(AtomicBool::new(false));
+        let lost_callback=device_lost.clone();
+        device.set_device_lost_callback(move |_reason,_message| {
+            lost_callback.store(true,Ordering::Release);
+        });
         let mut config = surface.get_default_config(&adapter, canvas.width().max(1), canvas.height().max(1))
-            .ok_or_else(|| error("지도 화면을 초기화할 수 없습니다."))?;
+            .ok_or_else(|| {device.destroy();error("지도 화면을 초기화할 수 없습니다.")})?;
         config.alpha_mode = wgpu::CompositeAlphaMode::PreMultiplied;
         surface.configure(&device,&config);
         let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
@@ -100,11 +115,15 @@ impl MapRenderer {
             usage:wgpu::BufferUsages::STORAGE|wgpu::BufferUsages::COPY_DST });
         let depth=attachment(&device,&config,true,sample_count);
         let color=Some(attachment(&device,&config,false,sample_count));
-        if let Some(issue)=validation.pop().await { return Err(error(issue)); }
-        Ok(Self { surface,device,queue,config,pipeline,layers:Vec::new(),depth,color,selection_flags,sample_count })
+        if let Some(issue)=validation.pop().await {device.destroy();return Err(error(issue));}
+        if device_lost.load(Ordering::Acquire) {
+            device.destroy();return Err(error("3D 장치를 연결할 수 없습니다. 다시 연결해 주세요."));
+        }
+        Ok(Self { surface,device,queue,config,pipeline,layers:Vec::new(),depth,color,selection_flags,sample_count,device_lost })
     }
 
     pub fn upload_layer(&mut self, id:u32, values: &[f32], opacity:f32, emissive:bool) -> Result<(),JsValue> {
+        self.ensure_device()?;
         if values.len()%10!=0 || values.is_empty() { return Err(error("Invalid map mesh")); }
         if !opacity.is_finite() { return Err(error("Invalid layer opacity")); }
         let vertices=self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -122,6 +141,7 @@ impl MapRenderer {
     }
 
     pub fn set_selected_features(&mut self,ids:&[u32]) -> Result<(),JsValue> {
+        self.ensure_device()?;
         if ids.iter().any(|id|*id as usize>=SELECTION_CAPACITY) {
             return Err(error("Selected building ID exceeds capacity"));
         }
@@ -133,23 +153,27 @@ impl MapRenderer {
     }
 
     pub fn set_layer_visible(&mut self,id:u32,visible:bool) -> Result<(),JsValue> {
+        self.ensure_device()?;
         let layer=self.layers.iter_mut().find(|layer|layer.id==id).ok_or_else(||error("Unknown layer"))?;
         layer.visible=visible;Ok(())
     }
 
     pub fn set_layer_opacity(&mut self,id:u32,opacity:f32) -> Result<(),JsValue> {
+        self.ensure_device()?;
         if !opacity.is_finite() {return Err(error("Invalid layer opacity"));}
         let layer=self.layers.iter_mut().find(|layer|layer.id==id).ok_or_else(||error("Unknown layer"))?;
         layer.opacity=opacity.clamp(0.0,1.0);Ok(())
     }
 
     pub fn set_layer_surface_style(&mut self,id:u32,vertex_limit:u32,slope:bool) -> Result<(),JsValue> {
+        self.ensure_device()?;
         let layer=self.layers.iter_mut().find(|layer|layer.id==id).ok_or_else(||error("Unknown layer"))?;
         layer.draw_vertex_count=vertex_limit.min(layer.vertex_count)/3*3;
         layer.slope=slope;Ok(())
     }
 
     pub fn set_sample_count(&mut self,sample_count:u32) -> Result<(),JsValue> {
+        self.ensure_device()?;
         if sample_count!=1 && sample_count!=4 {return Err(error("Map samples must be 1 or 4"));}
         if sample_count==self.sample_count {return Ok(());}
         let pipeline=pipeline(&self.device,self.config.format,sample_count);
@@ -168,6 +192,16 @@ impl MapRenderer {
         self.device.limits().max_texture_dimension_2d
     }
 
+    pub fn is_device_lost(&self) -> bool {
+        self.device_lost.load(Ordering::Acquire)
+    }
+
+    pub fn dispose(&self) {
+        // Invalidate immediately; the browser's device.lost promise resolves later.
+        self.device_lost.store(true,Ordering::Release);
+        self.device.destroy();
+    }
+
     pub fn stats(&self) -> Vec<u32> {
         let bytes=self.layers.iter().fold(0u64,|sum,layer|sum.saturating_add(layer.vertices.size()));
         let total=self.layers.iter().fold(0u64,|sum,layer|sum.saturating_add(layer.vertex_count as u64));
@@ -179,6 +213,7 @@ impl MapRenderer {
     }
 
     pub fn resize(&mut self,width:u32,height:u32) {
+        if self.is_device_lost() {return;}
         let limit=self.device.limits().max_texture_dimension_2d;
         self.config.width=width.clamp(1,limit);self.config.height=height.clamp(1,limit);
         self.surface.configure(&self.device,&self.config);
@@ -187,12 +222,13 @@ impl MapRenderer {
     }
 
     pub fn render(&self,values:&[f32]) -> Result<bool,JsValue> {
+        self.ensure_device()?;
         if values.len()!=20 { return Err(error("Invalid camera settings")); }
         let frame=match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(f)|wgpu::CurrentSurfaceTexture::Suboptimal(f)=>f,
             wgpu::CurrentSurfaceTexture::Outdated=>{self.surface.configure(&self.device,&self.config);return Ok(false)},
             wgpu::CurrentSurfaceTexture::Timeout|wgpu::CurrentSurfaceTexture::Occluded=>return Ok(false),
-            _=>return Err(error("지도 연결이 끊겼습니다. 페이지를 새로고침해 주세요."))
+            _=>return Err(error("3D 지도 연결이 끊겼습니다. 3D 화면을 다시 연결해 주세요."))
         };
         for layer in self.layers.iter().filter(|layer|layer.visible) {
             let mut settings=values.to_vec();

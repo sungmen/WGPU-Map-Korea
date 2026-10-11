@@ -69,6 +69,7 @@
     <label for="render-quality">렌더링 품질</label>
     <select id="render-quality"><option value="economy">절약 · 1× MSAA</option><option value="balanced" selected>균형 · 4× MSAA</option><option value="sharp">선명 · 4× MSAA</option></select>
     <details class="render-details"><summary>렌더링 정보</summary><p id="render-stats" aria-live="off"></p><small>정점 버퍼 용량 · GPU 전체 메모리와 실행 시간은 아님</small></details>
+    <button id="renderer-restart" class="city-view" disabled>3D 다시 초기화</button>
     <label for="pitch">기울기 <output id="pitch-value">45°</output></label>
     <input id="pitch" type="range" min="0" max="80" step="1" value="45" aria-describedby="pitch-guide">
     <p id="pitch-guide" class="range-guide"><span>0° 위에서 보기</span><span>80° 낮은 시점</span></p>
@@ -90,6 +91,7 @@
     <p>산·지형, 도시 지형, 건물, 지하철을 각각 켜거나 끌 수 있습니다. 여러 레이어를 함께 선택할 수 있으며 지하철은 다른 레이어에 가려지지 않도록 표시합니다.</p>
     <p>특정 레이어를 불러오지 못하면 목록에 다시 불러오기 버튼이 표시됩니다. 다른 지도와 레이어는 계속 사용할 수 있습니다.</p>
     <p>각 레이어의 투명도를 따로 조절할 수 있습니다. 도시 등고선을 켜거나 끄고, 경사 색상을 선택하면 완만한 곳은 녹색, 급한 곳은 빨간색으로 표시됩니다. 경사는 표시 메시의 법선 기준이며 정밀 지면 측량값이 아닙니다.</p>
+    <p>지도 표시 설정에서 렌더링 품질을 바꾸고 자원 정보를 볼 수 있습니다. 3D 연결이 끊기면 표시를 자동 복구하며, 복구하지 못하면 3D 다시 초기화 버튼으로 재시도할 수 있습니다.</p>
     <p>산·지형은 기준역 중심 약 24 × 24km 범위입니다. Copernicus GLO-30 표면 고도로 실제 굴곡을 그리며 높이를 과장하지 않습니다. 원자료는 약 30m 간격이고 wgpu 지형 메시는 표시 성능을 위해 120m 간격입니다. 지도 중심의 고도가 표시되고 지도에서 한 지점을 클릭해 그 지점의 고도를 볼 수 있습니다.</p>
     <p>도시 지형은 기준역 주변 약 4.8 × 4.8km 구간을 30m 메시와 5m 간격 등고선으로 표시합니다. 원본 표면에서 지붕·수목의 영향을 줄인 지면 추정값이며 정밀 지면 측량 자료가 아닙니다. 건물 바닥은 이 지면에 맞춰 연결하고 지붕은 건물 높이를 유지합니다. 등고선 간격은 측량 정확도를 뜻하지 않습니다.</p>
     <p>고도 자료는 약 30m 간격이며 나무·건물 표면을 포함합니다. 정밀한 맨땅 고도나 공식 산 정상 표고와 다를 수 있습니다. 건물 바닥은 주변 낮은 표면값으로 추정하여 연결하며, 지하철과 고도 자료의 수직 기준 차이는 정밀 보정하지 않았습니다.</p>

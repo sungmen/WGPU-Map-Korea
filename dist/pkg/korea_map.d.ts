@@ -6,6 +6,8 @@ export class MapRenderer {
     free(): void;
     [Symbol.dispose](): void;
     static create(canvas: HTMLCanvasElement): Promise<MapRenderer>;
+    dispose(): void;
+    is_device_lost(): boolean;
     max_texture_dimension(): number;
     render(values: Float32Array): boolean;
     resize(width: number, height: number): void;
@@ -24,6 +26,8 @@ export interface InitOutput {
     readonly memory: WebAssembly.Memory;
     readonly __wbg_maprenderer_free: (a: number, b: number) => void;
     readonly maprenderer_create: (a: any) => any;
+    readonly maprenderer_dispose: (a: number) => void;
+    readonly maprenderer_is_device_lost: (a: number) => number;
     readonly maprenderer_max_texture_dimension: (a: number) => number;
     readonly maprenderer_render: (a: number, b: number, c: number) => [number, number, number];
     readonly maprenderer_resize: (a: number, b: number, c: number) => void;
@@ -35,10 +39,11 @@ export interface InitOutput {
     readonly maprenderer_stats: (a: number) => [number, number];
     readonly maprenderer_upload_layer: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number];
     readonly wasm_bindgen__convert__closures_____invoke__h20d05c87b40d7488: (a: number, b: number, c: any) => [number, number];
-    readonly wasm_bindgen__convert__closures_____invoke__h20d05c87b40d7488_14: (a: number, b: number, c: any) => [number, number];
-    readonly wasm_bindgen__convert__closures_____invoke__h20d05c87b40d7488_15: (a: number, b: number, c: any) => [number, number];
+    readonly wasm_bindgen__convert__closures_____invoke__h20d05c87b40d7488_17: (a: number, b: number, c: any) => [number, number];
+    readonly wasm_bindgen__convert__closures_____invoke__h20d05c87b40d7488_18: (a: number, b: number, c: any) => [number, number];
     readonly wasm_bindgen__convert__closures_____invoke__h4014f88214cb1ee3: (a: number, b: number, c: any) => [number, number];
     readonly wasm_bindgen__convert__closures_____invoke__h69f433ac91ed2081: (a: number, b: number, c: any, d: any) => void;
+    readonly wasm_bindgen__convert__closures_____invoke__hd889abf03d373fe4: (a: number, b: number, c: any) => void;
     readonly __wbindgen_malloc: (a: number, b: number) => number;
     readonly __wbindgen_realloc: (a: number, b: number, c: number, d: number) => number;
     readonly __wbindgen_exn_store: (a: number) => void;
