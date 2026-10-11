@@ -5,6 +5,7 @@ import {createLayerStates,selectLayer} from './layers.js';
 import {createTerrainSampler} from './terrain.js';
 import {syncSurfaceLayers} from './surface-layers.js';
 import {pickBuildings} from './picking.js';
+import {readLayerData} from './mesh-data.js';
 import {urbanWeight,cityCoordinates,urbanHeight} from './city.js';
 const $=s=>document.querySelector(s);
 const CENTER={lon:126.9779692,lat:37.5662952};
@@ -40,9 +41,11 @@ function updateLayerControl(layer) {
   const input=$('#layer-'+layer.id),row=input.closest('label');
   input.checked=layer.selected;input.disabled=layer.state!=='ready';
   row.classList.toggle('active',layer.selected&&layer.state==='ready');
-  row.querySelector('small').textContent=layer.state==='loading'?'불러오는 중':layer.state==='error'?'불러오기 실패':layer.detail;
+  row.querySelector('small').textContent=overlayFailed?'3D 표시 불가':layer.state==='loading'?'불러오는 중':layer.state==='error'?'불러오기 실패':layer.detail;
+  $('#retry-'+layer.id).hidden=layer.state!=='error'||overlayFailed;
 }
 for(const layer of layers) {
+  const container=document.createElement('div');container.className='layer-row';
   const row=document.createElement('label');row.className='layer-choice';
   const input=document.createElement('input');input.type='checkbox';input.id='layer-'+layer.id;
   input.setAttribute('aria-label',layer.label);
@@ -50,7 +53,11 @@ for(const layer of layers) {
   const icon=document.createElement('span');icon.className='layer-icon';icon.textContent=layer.icon;icon.style.backgroundColor=layer.color;
   icon.setAttribute('aria-hidden','true');
   const text=document.createElement('span');text.className='layer-name';text.append(document.createTextNode(layer.label),document.createElement('small'));
-  row.append(input,icon,text);$('#layer-list').append(row);updateLayerControl(layer);
+  const retry=document.createElement('button');retry.type='button';retry.id='retry-'+layer.id;
+  retry.className='layer-retry';retry.textContent='다시 불러오기';retry.hidden=true;
+  retry.setAttribute('aria-label',layer.label+' 다시 불러오기');
+  retry.addEventListener('click',()=>loadLayer(layer));
+  row.append(input,icon,text);container.append(row,retry);$('#layer-list').append(container);updateLayerControl(layer);
   input.addEventListener('change',()=>{
     selectLayer(layers,layer.id,input.checked);
     syncTerrain();
@@ -76,7 +83,7 @@ function buildingChoice(building) {
   row.append(input,text);return row;
 }
 function updateBuildingSelection() {
-  renderer?.set_selected_features(new Uint32Array([...selectedBuildings]));
+  if(renderer&&!overlayFailed)renderer.set_selected_features(new Uint32Array([...selectedBuildings]));
   const buildingLayer=layers.find(layer=>layer.id==='buildings');
   const open=selectionPanelOpen&&buildingLayer.selected&&buildingLayer.state==='ready'&&!overlayFailed;
   $('#selection-card').hidden=!open;
@@ -175,6 +182,7 @@ function updateTerrainInfo() {
   $('#terrain-mode').textContent=cityEnabled()?(buildingsVisible?'도시 지형 위 건물 · 등고선 5m 간격':'도시 지형 · 등고선 5m 간격'):terrainEnabled()?'산·지형 입체 표시 중':'입체 지형 꺼짐';
 }
 function demSource(id,path,bounds) {
+  if(map.getSource(id))return;
   map.addSource(id,{type:'raster-dem',tiles:[new URL('./data/'+path+'/{z}/{x}/{y}.png',location.href).href.replaceAll('%7B','{').replaceAll('%7D','}')],
     tileSize:256,minzoom:10,maxzoom:13,encoding:'mapbox',bounds});
 }
@@ -187,10 +195,10 @@ function setupCity(metadata,heights) {
 }
 function setupTerrain(metadata,heights) {
   terrainSampler=createTerrainSampler(metadata,heights);
-  map.addSource('surface-dem',{type:'raster-dem',tiles:[new URL('./data/dem/{z}/{x}/{y}.png',location.href).href.replaceAll('%7B','{').replaceAll('%7D','}')],
-    tileSize:256,minzoom:10,maxzoom:13,encoding:'mapbox',bounds:metadata.bounds});
+  demSource('surface-dem','dem',metadata.bounds);
   $('#terrain-card').hidden=false;
   $('#terrain-attribution').textContent=metadata.attribution;
+  $('#mountain-shortcuts').replaceChildren();
   for(const name of ['산1','산2','산3']) {
     const peak=metadata.peaks.find(peak=>peak.name===name);if(!peak)continue;
     const button=document.createElement('button');button.textContent=name;button.type='button';
@@ -239,9 +247,46 @@ function updateViewControls() {
 function coverage() {
   const n=data.extent_m;
   const ring=[[-n,-n],[n,-n],[n,n],[-n,n],[-n,-n]].map(([x,z])=>localToLngLat(x,z,CENTER));
-  map.addSource('coverage',{type:'geojson',data:{type:'Feature',properties:{},geometry:{type:'Polygon',coordinates:[ring]}}});
+  const feature={type:'Feature',properties:{},geometry:{type:'Polygon',coordinates:[ring]}};
+  if(map.getSource('coverage')){map.getSource('coverage').setData(feature);return;}
+  map.addSource('coverage',{type:'geojson',data:feature});
   map.addLayer({id:'coverage-outline',type:'line',source:'coverage',layout:{visibility:'none'},
     paint:{'line-color':'#1675ee','line-width':2,'line-dasharray':[3,2],'line-opacity':.75}});
+}
+function invalidateGroundMeshes() {
+  // A retried ground layer may provide a new sampler for every elevated mesh.
+  for(const layer of layers)layer.variants=new Map();
+}
+function loadLayer(layer) {
+  if(layer.loadPromise)return layer.loadPromise;
+  if(overlayFailed||!renderer)return Promise.resolve();
+  layer.state='loading';updateLayerControl(layer);updateStatus();
+  layer.loadPromise=(async()=>{
+    try {
+      const {metadata,mesh,grid}=await readLayerData(layer);
+      if(overlayFailed)return;
+      layer.flatMesh=mesh;layer.metadata=metadata;layer.variants=new Map();
+      if(layer.id==='buildings') {
+        data=metadata;coverage();
+        const known=new Set(data.buildings.map(building=>building.id));
+        for(const id of selectedBuildings)if(!known.has(id))selectedBuildings.delete(id);
+        buildingCandidates=buildingCandidates.filter(id=>known.has(id));
+      }
+      if(layer.id==='terrain'){setupTerrain(metadata,grid);invalidateGroundMeshes();}
+      if(layer.id==='city'){setupCity(metadata,grid);invalidateGroundMeshes();}
+      layer.state='ready';syncTerrain();
+    }catch(error){
+      layer.state='error';if(layer.meshUploaded)renderer.set_layer_visible(layer.gpuId,false);
+      if(layer.id==='terrain'){terrainSampler=null;$('#mountain-shortcuts').replaceChildren();invalidateGroundMeshes();}
+      if(layer.id==='city'){citySampler=null;$('#city-view').hidden=true;invalidateGroundMeshes();}
+      syncTerrain();
+      notice(layer.label+' 레이어를 불러오지 못했습니다. 레이어 목록에서 다시 불러올 수 있습니다.');
+      console.error('3D layer '+layer.id+':',error);
+    }finally{
+      layer.loadPromise=null;updateLayerControl(layer);updateStatus();map.triggerRepaint();
+    }
+  })();
+  return layer.loadPromise;
 }
 map.on('load',async()=>{
   mapReady=true;$('#loading').hidden=true;updateStatus();updateSky();
@@ -266,36 +311,7 @@ map.on('load',async()=>{
         }catch(error){failOverlay(error);}
       }
     });
-    await Promise.all(layers.map(async layer=>{
-      try {
-        const [jsonResponse,meshResponse]=await Promise.all([fetch(layer.metadataUrl),fetch(layer.meshUrl)]);
-        if(!jsonResponse.ok||!meshResponse.ok)throw new Error('Layer data unavailable');
-        const [metadata,bytes]=await Promise.all([jsonResponse.json(),meshResponse.arrayBuffer()]);
-        layer.flatMesh=new Float32Array(bytes);
-        layer.metadata=metadata;
-        if(layer.id==='buildings'){data=metadata;coverage();}
-        if(layer.id==='terrain') {
-          const response=await fetch('./data/terrain-grid.bin');
-          if(!response.ok)throw new Error('Terrain elevation grid unavailable');
-          setupTerrain(metadata,new Float32Array(await response.arrayBuffer()));
-        }
-        if(layer.id==='city') {
-          const response=await fetch('./data/city-grid.bin');
-          if(!response.ok)throw new Error('City elevation grid unavailable');
-          setupCity(metadata,new Float32Array(await response.arrayBuffer()));
-        }
-        layer.state='ready';
-        syncTerrain();
-      }catch(error){
-        layer.state='error';if(layer.meshUploaded)renderer.set_layer_visible(layer.gpuId,false);
-        if(layer.id==='terrain')terrainSampler=null;
-        if(layer.id==='city'){citySampler=null;$('#city-view').hidden=true;}
-        syncTerrain();$('#terrain-card').hidden=!terrainSampler&&!citySampler;
-        notice(layer.label+' 레이어를 불러오지 못했습니다. 다른 레이어는 계속 사용할 수 있습니다.');
-        console.error('3D layer '+layer.id+':',error);
-      }
-      updateLayerControl(layer);updateStatus();map.triggerRepaint();
-    }));
+    await Promise.all(layers.map(loadLayer));
   }catch(error){failOverlay(error);}
 });
 map.on('error',event=>{
@@ -328,7 +344,7 @@ map.on('click',event=>{
   const content=document.createElement('div');content.className='elevation-popup';
   const title=document.createElement('strong');title.textContent=sample.value===null?'고도 제공 범위 밖':(sample.urban?'지면 추정 약 ':'표면 고도 약 ')+Math.round(sample.value)+' m';
   const note=document.createElement('p');note.textContent=sample.urban
-    ?'Copernicus GLO-30 기반 지면 추정 · EGM2008\n원본 표면 약 '+Math.round(sample.raw)+' m · 정밀 측량값 아님'
+    ?'Copernicus GLO-30 기반 지면 추정 · EGM2008\n'+(sample.raw===null?'원본 표면 자료 없음':'원본 표면 약 '+Math.round(sample.raw)+' m')+' · 정밀 측량값 아님'
     :'Copernicus GLO-30 · EGM2008\n나무·건물 표면을 포함한 근사 고도';
   content.append(title,note);
   heightPopup=new maplibre.Popup({closeButton:true,closeOnClick:true,maxWidth:'260px'}).setLngLat(event.lngLat).setDOMContent(content).addTo(map);
