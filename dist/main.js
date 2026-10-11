@@ -3,13 +3,15 @@ import {overlayMatrix,localToLngLat} from './projection.js';
 import {skyAt} from './sky.js';
 import {createLayerStates,selectLayer} from './layers.js';
 import {createTerrainSampler,elevateMesh} from './terrain.js';
+import {urbanWeight,cityCoordinates,urbanHeight,urbanSurfaceMesh} from './city.js';
 const $=s=>document.querySelector(s);
 const CENTER={lon:126.9779692,lat:37.5662952};
 const canvas=$('#overlays');
 const layers=createLayerStates();
 const reducedMotion=window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 let renderer=null,overlayFailed=false,mapReady=false,basemap='normal',data=null;
-let terrainSampler=null,focusedPeak=null;
+let terrainSampler=null,citySampler=null,cityMetadata=null,focusedPeak=null;
+let cityDemKeys=new Set(),activeTerrainSource=null;
 let renderRetries=0,noticeTimer;
 const tileErrors=new Map();
 function notice(text,persistent=false) {
@@ -47,7 +49,7 @@ for(const layer of layers) {
   row.append(input,icon,text);$('#layer-list').append(row);updateLayerControl(layer);
   input.addEventListener('change',()=>{
     selectLayer(layers,layer.id,input.checked);renderer?.set_layer_visible(layer.gpuId,layer.selected);
-    if(layer.id==='terrain')syncTerrain();
+    if(layer.id==='terrain'||layer.id==='city')syncTerrain();
     updateLayerControl(layer);updateStatus();map.triggerRepaint();
   });
 }
@@ -66,6 +68,10 @@ try {map=new maplibre.Map({
   container:'basemap',center:[CENTER.lon,CENTER.lat],zoom:16.1,pitch:45,bearing:0,
   minZoom:7,maxZoom:19,maxPitch:80,pixelRatio:Math.min(window.devicePixelRatio||1,2),
   renderWorldCopies:false,attributionControl:false,fadeDuration:0,
+  transformRequest(url) {
+    const match=url.match(/\/city-dem\/(\d+\/\d+\/\d+)\.png/);
+    return {url:match&&!cityDemKeys.has(match[1])?url.replace('/city-dem/','/dem/'):url};
+  },
   style:{
     version:8,projection:{type:'mercator'},sky:skyAt(),
     sources:{
@@ -94,23 +100,63 @@ function terrainEnabled() {
   const layer=layers.find(layer=>layer.id==='terrain');
   return layer.selected&&layer.state==='ready'&&!overlayFailed;
 }
+function cityEnabled() {
+  const layer=layers.find(layer=>layer.id==='city');
+  return Boolean(citySampler&&layer.selected&&layer.state==='ready'&&!overlayFailed);
+}
 function syncTerrain() {
-  if(!terrainSampler)return;
-  map.setTerrain(terrainEnabled()?{source:'surface-dem',exaggeration:1}:null);
-  for(const layer of layers.filter(layer=>layer.id!=='terrain'&&layer.state==='ready')) {
-    if(!layer.elevatedMesh)layer.elevatedMesh=elevateMesh(layer,terrainSampler);
-    renderer.upload_layer(layer.gpuId,terrainEnabled()?layer.elevatedMesh:layer.flatMesh,layer.opacity,layer.emissive);
+  const regional=terrainEnabled()&&Boolean(terrainSampler),urban=cityEnabled();
+  const source=urban?(regional?'city-surface-dem':'city-only-dem'):(regional?'surface-dem':null);
+  if(source!==activeTerrainSource){map.setTerrain(source?{source,exaggeration:1}:null);activeTerrainSource=source;}
+  const ground=(x,z)=>urban&&urbanWeight(x,z,cityMetadata)>0
+    ?urbanHeight(x,z,cityMetadata,citySampler,terrainSampler,regional)
+    :regional?terrainSampler.estimatedGround(x,z):0;
+  for(const layer of layers.filter(layer=>layer.state==='ready')) {
+    const key=Number(regional)+'-'+Number(urban);
+    layer.variants??=new Map();
+    if(!layer.variants.has(key)) {
+      let mesh=layer.flatMesh;
+      if(urban&&(layer.id==='city'||layer.id==='terrain'))
+        mesh=urbanSurfaceMesh(layer,cityMetadata,citySampler,terrainSampler,regional);
+      if((regional||urban)&&(layer.id==='buildings'||layer.id==='subway'))
+        mesh=elevateMesh(layer,{estimatedGround:ground,local:ground});
+      layer.variants.set(key,mesh);
+    }
+    renderer.upload_layer(layer.gpuId,layer.variants.get(key),layer.opacity,layer.emissive);
     renderer.set_layer_visible(layer.gpuId,layer.selected);
   }
   updateTerrainInfo();map.triggerRepaint();
 }
+function heightAt(lon,lat) {
+  const raw=terrainSampler?.geographic(lon,lat)??null;
+  if(cityEnabled()) {
+    const [x,z]=cityCoordinates(lon,lat,cityMetadata);
+    if(urbanWeight(x,z,cityMetadata)>0)return {
+      value:urbanHeight(x,z,cityMetadata,citySampler,terrainSampler,terrainEnabled()),raw,urban:true};
+  }
+  return {value:raw,raw,urban:false};
+}
 function updateTerrainInfo() {
-  if(!terrainSampler)return;
-  const center=map.getCenter(),value=terrainSampler.geographic(center.lng,center.lat);
-  $('#surface-height').textContent=value===null?'제공 범위 밖':'약 '+Math.round(value)+' m';
+  if(!terrainSampler&&!citySampler)return;
+  const center=map.getCenter(),sample=heightAt(center.lng,center.lat);
+  $('#surface-height').textContent=sample.value===null?'제공 범위 밖':'약 '+Math.round(sample.value)+' m';
+  $('#height-label').textContent=sample.urban?'지면 추정':'표면 고도';
+  $('#raw-surface').hidden=!sample.urban||sample.raw===null;
+  $('#raw-surface').textContent='원본 표면 약 '+Math.round(sample.raw)+' m';
   $('#terrain-location').textContent=focusedPeak?focusedPeak.name+' 주변 · 지도 중심':'지도 중심 지점';
   $('#terrain-coordinate').textContent=center.lat.toFixed(5)+'° N, '+center.lng.toFixed(5)+'° E';
-  $('#terrain-mode').textContent=terrainEnabled()?'산·지형 입체 표시 중':'입체 표시 꺼짐 · 고도 정보 사용 가능';
+  $('#terrain-mode').textContent=cityEnabled()?'도시 지형 위 건물 · 등고선 5m 간격':terrainEnabled()?'산·지형 입체 표시 중':'입체 지형 꺼짐';
+}
+function demSource(id,path,bounds) {
+  map.addSource(id,{type:'raster-dem',tiles:[new URL('./data/'+path+'/{z}/{x}/{y}.png',location.href).href.replaceAll('%7B','{').replaceAll('%7D','}')],
+    tileSize:256,minzoom:10,maxzoom:13,encoding:'mapbox',bounds});
+}
+function setupCity(metadata,heights) {
+  cityMetadata=metadata;citySampler=createTerrainSampler(metadata,heights);cityDemKeys=new Set(metadata.dem_tile_keys);
+  demSource('city-surface-dem','city-dem',metadata.combined_bounds);
+  demSource('city-only-dem','city-only-dem',metadata.bounds);
+  $('#terrain-card').hidden=false;$('#city-view').hidden=false;
+  $('#terrain-attribution').textContent=metadata.attribution;
 }
 function setupTerrain(metadata,heights) {
   terrainSampler=createTerrainSampler(metadata,heights);
@@ -208,10 +254,17 @@ map.on('load',async()=>{
           if(!response.ok)throw new Error('Terrain elevation grid unavailable');
           setupTerrain(metadata,new Float32Array(await response.arrayBuffer()));
         }
-        if(terrainSampler)syncTerrain();
+        if(layer.id==='city') {
+          const response=await fetch('./data/city-grid.bin');
+          if(!response.ok)throw new Error('City elevation grid unavailable');
+          setupCity(metadata,new Float32Array(await response.arrayBuffer()));
+        }
+        syncTerrain();
       }catch(error){
         layer.state='error';if(layer.meshUploaded)renderer.set_layer_visible(layer.gpuId,false);
-        if(layer.id==='terrain'){terrainSampler=null;$('#terrain-card').hidden=true;if(map.getTerrain())map.setTerrain(null);}
+        if(layer.id==='terrain')terrainSampler=null;
+        if(layer.id==='city'){citySampler=null;$('#city-view').hidden=true;}
+        syncTerrain();$('#terrain-card').hidden=!terrainSampler&&!citySampler;
         notice(layer.label+' 레이어를 불러오지 못했습니다. 다른 레이어는 계속 사용할 수 있습니다.');
         console.error('3D layer '+layer.id+':',error);
       }
@@ -229,13 +282,24 @@ map.on('resize',()=>{resizeOverlay();map.triggerRepaint();});
 map.on('move',()=>{updateViewControls();updateStatus();updateTerrainInfo();});
 map.on('dragstart',()=>{focusedPeak=null;});
 map.on('click',event=>{
-  if(!terrainSampler)return;
-  const height=terrainSampler.geographic(event.lngLat.lng,event.lngLat.lat);
+  if(!terrainSampler&&!citySampler)return;
+  const sample=heightAt(event.lngLat.lng,event.lngLat.lat);
   const content=document.createElement('div');content.className='elevation-popup';
-  const title=document.createElement('strong');title.textContent=height===null?'고도 제공 범위 밖':'표면 고도 약 '+Math.round(height)+' m';
-  const note=document.createElement('p');note.textContent='Copernicus GLO-30 · EGM2008\n나무·건물 표면을 포함한 근사 고도';
+  const title=document.createElement('strong');title.textContent=sample.value===null?'고도 제공 범위 밖':(sample.urban?'지면 추정 약 ':'표면 고도 약 ')+Math.round(sample.value)+' m';
+  const note=document.createElement('p');note.textContent=sample.urban
+    ?'Copernicus GLO-30 기반 지면 추정 · EGM2008\n원본 표면 약 '+Math.round(sample.raw)+' m · 정밀 측량값 아님'
+    :'Copernicus GLO-30 · EGM2008\n나무·건물 표면을 포함한 근사 고도';
   content.append(title,note);
   new maplibre.Popup({closeButton:true,closeOnClick:true,maxWidth:'260px'}).setLngLat(event.lngLat).setDOMContent(content).addTo(map);
+});
+$('#city-view').addEventListener('click',()=>{
+  focusedPeak=null;
+  for(const id of ['city','buildings']) {
+    const layer=layers.find(layer=>layer.id===id);
+    if(layer.state==='ready'){selectLayer(layers,id,true);updateLayerControl(layer);}
+  }
+  syncTerrain();
+  map.easeTo({center:[CENTER.lon,CENTER.lat],zoom:15.3,pitch:65,bearing:-25,duration:reducedMotion?0:700});
 });
 map.on('idle',()=>{tileErrors.delete(basemap);updateStatus();});
 $('#normal-map').addEventListener('click',()=>setBasemap('normal'));

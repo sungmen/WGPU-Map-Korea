@@ -40,7 +40,11 @@ export function elevateMesh(layer,sampler) {
   }
   for(let offset=0;offset<mesh.length;offset+=10) {
     // Subway relative heights already refer to reference-station ground (21.42 m).
-    mesh[offset+1]+=layer.id==='subway'?21.42:(bases.get(mesh[offset+9])??0);
+    const base=bases.get(mesh[offset+9])??0;
+    // Ground-contact vertices follow the surface; each roof keeps its original height and shape.
+    const footing=layer.id==='buildings'&&Math.abs(mesh[offset+1])<.001&&sampler.local
+      ?(sampler.local(mesh[offset],mesh[offset+2])??base):base;
+    mesh[offset+1]+=layer.id==='subway'?21.42:footing;
   }
   return mesh;
 }

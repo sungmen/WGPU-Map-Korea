@@ -11,17 +11,21 @@ struct VertexOutput {
     @builtin(position) position: vec4f,
     @location(0) color: vec3f,
     @location(1) normal: vec3f,
+    @location(2) @interpolate(flat) id: f32,
 };
 @vertex fn vs_main(input: VertexInput) -> VertexOutput {
     var output: VertexOutput;
     output.position = camera.matrix * vec4f(input.position, 1.0);
     output.color = input.color;
     output.normal = input.normal;
+    output.id = input.id;
     return output;
 }
 @fragment fn fs_main(input: VertexOutput) -> @location(0) vec4f {
     let light = normalize(vec3f(-0.5,0.9,-0.35));
     let shade = 0.53 + 0.47 * max(dot(normalize(input.normal), light),0.0);
     let brightness = mix(shade, 1.0, camera.settings.y);
-    return vec4f(input.color*brightness,camera.settings.x);
+    let contour = input.id < -2.5;
+    let opacity = select(camera.settings.x,0.85,contour);
+    return vec4f(input.color*select(brightness,1.0,contour),opacity);
 }

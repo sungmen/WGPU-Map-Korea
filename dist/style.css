@@ -32,3 +32,9 @@ h1{font-size:17px;line-height:1.3;margin:0 0 5px;font-weight:700;letter-spacing:
 .elevation-popup strong{color:#276b47;font-size:14px}.elevation-popup p{white-space:pre-line;font-size:11px;color:#718177;line-height:1.5;margin-bottom:0}.info-card{z-index:4}.source-notice{font-size:9px!important;overflow-wrap:anywhere}
 @media(max-width:680px){.right-controls{top:312px}.settings-card{top:325px}.terrain-card{left:14px;bottom:106px;width:220px;padding:10px}.terrain-height strong{font-size:21px}.terrain-card .terrain-coordinate{display:none}.terrain-card .terrain-note{font-size:9px;margin-top:5px}.mountain-shortcuts{margin-top:7px}.terrain-card small{margin-top:6px}.info-card{max-height:calc(100% - 310px)}}
 @media(max-height:620px){.terrain-card{bottom:95px;padding:9px}.terrain-card .terrain-note,.terrain-card small{display:none}.terrain-height{margin:3px 0}}
+
+.right-controls{top:304px}.settings-card{top:365px}
+.city-view{width:100%;margin-top:9px;padding:8px;border:1px solid #bbd9d5;background:#eaf5f2;color:#276b59;border-radius:6px;font-size:11px;font-weight:600}
+.terrain-card #raw-surface{font-size:10px;color:#8a958b}
+@media(max-width:680px){.right-controls{top:366px}.settings-card{top:377px}.city-view{padding:7px}}
+@media(max-height:620px){.terrain-card .city-view{margin-top:4px}.mountain-shortcuts{display:none}}
