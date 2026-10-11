@@ -18,8 +18,13 @@ export function syncSurfaceLayers(layers,renderer,{regional,urban,cityMetadata,c
         mesh=elevateMesh(layer,{estimatedGround:ground,local:ground});
       layer.variants.set(key,mesh);
     }
-    renderer.upload_layer(layer.gpuId,layer.variants.get(key),layer.opacity,layer.emissive);
-    layer.meshUploaded=true;
+    const mesh=layer.variants.get(key);
+    if(layer.uploadedRenderer!==renderer||layer.uploadedMesh!==mesh) {
+      renderer.upload_layer(layer.gpuId,mesh,layer.opacity,layer.emissive);
+      layer.uploadedRenderer=renderer;
+      layer.uploadedMesh=mesh;
+      layer.meshUploaded=true;
+    }
     renderer.set_layer_visible(layer.gpuId,layer.selected);
   }
 }
