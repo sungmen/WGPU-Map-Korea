@@ -234,3 +234,30 @@ test('observer failures cannot interrupt streaming or leave idle waiters pending
   const {stream}=harness({onChange:()=>{throw new Error('observer');},onError:()=>{throw new Error('observer');}});
   stream.update(view([tile('a')]));await stream.idle();assert.equal(stream.stats.active,1);
 });
+
+test('resource budget counts auxiliary storage and destroys evicted resources exactly once',async()=>{
+  const freed=[];
+  const {stream}=harness({maxBytes:320,resourceBytes:r=>r.mesh.byteLength+80,disposeResource:r=>freed.push(r)});
+  stream.update(view([tile('a'),tile('b',10)]));await stream.idle();
+  assert.equal(stream.stats.bytes,200);assert.equal(stream.stats.cached,1);assert.equal(freed.length,1);
+  stream.resetGpu();assert.equal(freed.length,1,'GPU recovery must retain the CPU owner');
+  stream.dispose();stream.dispose();assert.equal(freed.length,2);assert.notEqual(freed[0],freed[1]);
+});
+test('late Rust-style resources and invalid resources are destroyed without GPU upload',async()=>{
+  const pending=deferred(),freed=[];
+  const {stream,uploads}=harness({load:()=>pending.promise,disposeResource:r=>freed.push(r)});
+  stream.update(view([tile('a')]));await flush();stream.dispose();const resource=mesh();pending.resolve(resource);
+  await stream.idle();assert.deepEqual(freed,[resource]);assert.equal(uploads.length,0);
+  const bad=mesh(),rejected=[];
+  const second=harness({load:()=>bad,resourceBytes:()=>NaN,disposeResource:r=>rejected.push(r)});
+  second.stream.update(view([tile('a')]));await second.stream.idle();
+  assert.deepEqual(rejected,[bad]);assert.equal(second.stream.stats.bytes,0);assert.equal(second.stream.stats.failed,1);
+});
+test('validated native handles can be cached and freed using an explicit resource contract',async()=>{
+  let destroyed=0;
+  const native={mesh:{length:30,byteLength:120},owner:'Rust'};
+  const {stream}=harness({load:()=>native,validateResource:r=>{assert.equal(r.owner,'Rust');},resourceBytes:()=>160,
+    disposeResource:()=>{destroyed++;}});
+  stream.update(view([tile('a')]));await stream.idle();assert.equal(stream.stats.bytes,160);assert.equal(stream.stats.active,1);
+  stream.dispose();assert.equal(destroyed,1);
+});

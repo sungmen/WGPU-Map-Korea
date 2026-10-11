@@ -62,3 +62,17 @@ test('decoded stream limits reject oversized gzip and short files before GPU upl
     await assert.rejects(()=>fetchMesh('invalid.bin',{byteLength:-1}),/명세/);
   }finally {globalThis.fetch=previous;}
 });
+
+test('JSON decompression and known-size raw grid downloads are bounded before parsing',async()=>{
+  const {fetchBytes,decodedJsonBytes}=await import('../dist/beta_2/data-loader.js');
+  const previous=globalThis.fetch;
+  try {
+    globalThis.fetch=async()=>new Response(gzipSync(JSON.stringify({name:'서울',data:'x'.repeat(1000)})));
+    await assert.rejects(()=>fetchJson('metadata.json.gz',null,{maxBytes:100}),/용량/);
+    const value=await fetchJson('metadata.json.gz');assert.ok(decodedJsonBytes(value)>1000);
+    globalThis.fetch=async()=>new Response(new Uint8Array(121));
+    await assert.rejects(()=>fetchBytes('grid.bin',{byteLength:120,maxBytes:120}),/용량/);
+    globalThis.fetch=async()=>new Response(new Uint8Array(119));
+    await assert.rejects(()=>fetchBytes('grid.bin',{byteLength:120,maxBytes:120}),/용량/);
+  }finally{globalThis.fetch=previous;}
+});
