@@ -155,6 +155,39 @@ test('failed tiles wait for explicit retry and then become resident',async()=>{
   stream.retry();await stream.idle();assert.equal(attempts,2);assert.equal(stream.stats.failed,0);assert.equal(stream.stats.active,1);
 });
 
+test('reordering or extending a viewport preserves failures for tiles that remain visible',async()=>{
+  const a=tile('a'),b=tile('b',10),c=tile('c',20);let attempts=0;
+  const {stream}=harness({load:async t=>{if(t.id==='a'){attempts++;throw new Error('HTTP 503');}return mesh();}});
+  stream.update(view([a,b],{center:[5,5]}));await stream.idle();
+  stream.update(view([a,b],{center:[15,5]}));await stream.idle();
+  stream.update(view([a,b,c],{center:[25,5]}));await stream.idle();
+  stream.update(view([a,b],{center:[5,5]}));await stream.idle();
+  assert.equal(attempts,1,'distance order and neighboring tile changes must not retry a visible failed tile');
+  assert.equal(stream.stats.failed,1);assert.deepEqual(stream.getActive().map(entry=>entry.tile.id),['b']);
+  stream.retry();await stream.idle();assert.equal(attempts,2,'explicit retry still starts a fresh request');
+});
+
+test('leaving a failed tile clears its failure and visiting it again requests fresh data',async()=>{
+  const a=tile('a'),b=tile('b',20);let attempts=0;
+  const {stream}=harness({load:async t=>{if(t.id==='a'&&++attempts===1)throw new Error('HTTP 503');return mesh();}});
+  stream.update(view([a,b],{bounds:[0,0,10,10],center:[5,5]}));await stream.idle();
+  assert.equal(stream.stats.failed,1);
+  stream.update(view([a,b],{bounds:[20,0,30,10],center:[25,5]}));await stream.idle();
+  assert.equal(stream.stats.failed,0);assert.equal(attempts,1);
+  stream.update(view([a,b],{bounds:[0,0,10,10],center:[5,5]}));await stream.idle();
+  assert.equal(attempts,2);assert.equal(stream.stats.failed,0);
+  assert.deepEqual(stream.getActive().map(entry=>entry.tile.id),['a']);
+});
+
+test('GPU recovery retries a failed visible data request',async()=>{
+  let attempts=0;
+  const {stream}=harness({load:async()=>{if(++attempts===1)throw new Error('HTTP 503');return mesh();}});
+  stream.update(view([tile('a')]));await stream.idle();
+  assert.equal(stream.stats.failed,1);assert.equal(stream.stats.active,0);
+  stream.resetGpu();await stream.idle();
+  assert.equal(attempts,2);assert.equal(stream.stats.failed,0);assert.equal(stream.stats.active,1);
+});
+
 test('LOD switches remove old geometry and reuse the matching cached variant when returning',async()=>{
   const {stream,loads,uploads,removals}=harness();
   const tiles=[tile('a')];
