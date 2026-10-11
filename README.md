@@ -112,16 +112,14 @@ Rust `wasm32-unknown-unknown` 대상, wasm-bindgen-cli 0.2.129, Node.js가 필�
 ```sh
 npm ci
 bash scripts/build.sh
-python3 -m http.server 8091 --bind 127.0.0.1 --directory dist
+cargo run --release --manifest-path tools/data-prep/Cargo.toml -- serve --dir dist --port 8091
 ```
 
 WebGPU 지원 브라우저로 http://127.0.0.1:8091/ 를 연다. HTTPS 또는 localhost가 필요하다. 배경지도는 WebGL2를 사용한다. WebGPU가 없거나 건물 로딩이 실패하면 안내를 표시하고 배경지도 조작은 유지한다.
 
 `scripts/build.sh`는 잠금 파일로 Rust/WASM을 빌드하고 설치된 MapLibre 배포 파일·라이선스를 `dist/vendor/`에 복사한다. `dist/`가 배포 산출물이다.
 
-Python `shapely`가 설치된 환경에서 `python3 scripts/prepare_local.py`로 건물을 다시 전처리한다. 지하철은 `osmium`, `shapely`와 저장된 전국 PBF·공식 CSV가 있는 환경에서 `python3 scripts/prepare_subway.py`로 재생성한다.
-
-지형은 `numpy`, `rasterio`, `osmium`과 저장된 전국 고도·OSM 원본이 있는 환경에서 `python3 scripts/prepare_terrain.py`로 재생성한다. 지도 영상 일괄 다운로드를 하지 않으며 PNG는 고도 인코딩 결과다.
+공개 원본 다운로드·전국 검증·기준 지역 및 서울 지형/건물/지하철 전처리는 `tools/data-prep`의 네이티브 Rust CLI로 수행한다. Python/GDAL 실행 환경이 필요하지 않다. 명령 순서와 원자료·메모리 제약은 [Rust 데이터 도구](tools/data-prep/README.md)에 기록했다. 지도 영상 일괄 다운로드를 하지 않으며 PNG는 고도 인코딩 결과다.
 
 ## 검증
 
@@ -129,7 +127,7 @@ Python `shapely`가 설치된 환경에서 `python3 scripts/prepare_local.py`로
 npm test
 ```
 
-자동 검사 **86개**가 통과했다. 좌표·깊이 변환, 시간별 하늘, 네 레이어 선택의 16개 조합, 공식 역 자료, 지형 범위·보간·법선, 도시 지면과 건물 바닥 연결·평면 복귀를 확인한다. GPU 업로드 재사용, 겹친 건물의 화면 클릭·동차 클리핑·깊이 정렬, 자료 형식·건물 ID·경계 검증과 실패 후 재시도도 검사한다. 추가로 경사 색상·draw 범위, 품질 해상도 제한, 복구 동시 실행·재시도 상한·프레임 확인, 수평 거리·리본 입력/분할 상한, 실제 삼각형 높이·도시 경계 연결을 검사한다. 로딩·복구 검사는 모의 응답/장치를 사용한다. Rust/wgpu 자체의 GPU 실행을 Node 단위 테스트가 검증하는 것은 아니며 MSAA 전환·복구·선 수정/삭제·버퍼 재사용은 실제 브라우저에서도 확인했다.
+2026-10-12 전체 Node 검사 **138개**, Rust 카메라 단위 검사 **4개**, 실제 GPU 깊이 회귀 검사 **1개(8가지 조합)**, Rust 데이터 단위 검사 **17개**를 통과했다. Rust로 재생성한 서울 자료도 실제 자료 검사 **8개**를 통과했다. 좌표·깊이 변환, 시간별 하늘, 네 레이어 선택의 16개 조합, 공식 역 자료, 지형 범위·보간·법선, 도시 지면과 건물 바닥 연결·평면 복귀를 확인한다. GPU 업로드 재사용, 겹친 건물의 화면 클릭·동차 클리핑·깊이 정렬, 자료 형식·건물 ID·경계 검증과 실패 후 재시도도 검사한다. 추가로 경사 색상·draw 범위, 품질 해상도 제한, 복구 동시 실행·재시도 상한·프레임 확인, 수평 거리·리본 입력/분할 상한, 실제 삼각형 높이·도시 경계 연결을 검사한다. 로딩·복구 검사는 모의 응답/장치를 사용한다. 실제 Metal GPU의 카메라 가림 검사는 `tests/gpu_occlusion.rs`가 별도로 수행하며 MSAA 전환·복구·선 수정/삭제·버퍼 재사용은 실제 브라우저에서도 확인했다.
 
 ## 후속 범위
 

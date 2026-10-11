@@ -5,10 +5,13 @@ import {gunzipSync,inflateSync} from 'node:zlib';
 import {createHash} from 'node:crypto';
 import {groundSampler,lngLatToLocal,validateMesh} from '../dist/beta_2/data-loader.js';
 import {localToLngLat} from '../dist/projection.js';
+import {pathToFileURL} from 'node:url';
+import {join} from 'node:path';
 
 const root=new URL('../dist/beta_2/',import.meta.url);
+const dataFile=path=>process.env.WGPU_SEOUL_DATA?pathToFileURL(join(process.env.WGPU_SEOUL_DATA,path.replace(/^data\//,''))):new URL(path,root);
 function readJson(path) {
-  const bytes=readFileSync(new URL(path,root));
+  const bytes=readFileSync(dataFile(path));
   return JSON.parse((path.endsWith('.gz')?gunzipSync(bytes):bytes).toString('utf8'));
 }
 const terrain=readJson('data/terrain-catalog.json');
@@ -16,7 +19,7 @@ const buildings=readJson('data/buildings-catalog.json');
 const boundary=readJson('data/boundary.geojson');
 const subway=readJson('data/subway.json');
 const ground=readJson('data/ground-grid.json');
-const gridBytes=readFileSync(new URL('data/ground-grid.bin',root));
+const gridBytes=readFileSync(dataFile('data/ground-grid.bin'));
 const grid=new Float32Array(gridBytes.buffer,gridBytes.byteOffset,gridBytes.byteLength/4);
 const sample=groundSampler(ground,grid);
 const sha256=bytes=>createHash('sha256').update(bytes).digest('hex');
@@ -27,7 +30,7 @@ function readMesh(descriptor) {
   if(meshCache.has(descriptor.url))return meshCache.get(descriptor.url);
   assert.match(descriptor.url,/^data\/[a-zA-Z0-9_./-]+\.bin\.gz$/);
   assert.ok(!descriptor.url.includes('..'));
-  const bytes=readFileSync(new URL(descriptor.url,root));
+  const bytes=readFileSync(dataFile(descriptor.url));
   assert.equal(bytes[0],0x1f);assert.equal(bytes[1],0x8b);
   if(descriptor.compressedByteLength!==undefined)assert.equal(bytes.length,descriptor.compressedByteLength);
   const inflated=gunzipSync(bytes);
@@ -97,7 +100,7 @@ test('all Seoul tile IDs, bounds and catalog totals remain valid without loading
     for(const descriptor of descriptors) {
       assert.ok(Number.isInteger(descriptor.vertexCount)&&descriptor.vertexCount>0&&descriptor.vertexCount%3===0);
       assert.equal(descriptor.byteLength,descriptor.vertexCount*40);
-      assert.equal(statSync(new URL(descriptor.url,root)).size,descriptor.compressedByteLength);
+      assert.equal(statSync(dataFile(descriptor.url)).size,descriptor.compressedByteLength);
     }
     if(tile.lods) {
       assert.equal(x1-x0,3840);assert.equal(z1-z0,3840);
@@ -133,7 +136,7 @@ test('retained Seoul ground keeps actual city and mountain variation at height s
 test('all compressed Seoul building metadata remains lossless with matching byte counts and hashes',()=>{
   for(const tile of buildings.tiles) {
     assert.match(tile.metadataUrl,/\.json\.gz$/);
-    const bytes=readFileSync(new URL(tile.metadataUrl,root));
+    const bytes=readFileSync(dataFile(tile.metadataUrl));
     assert.equal(bytes[0],0x1f);assert.equal(bytes[1],0x8b);
     assert.equal(bytes.length,tile.metadataCompressedByteLength);
     assert.equal(sha256(bytes),tile.metadataCompressedSha256);
@@ -156,9 +159,9 @@ test('Seoul DEM coverage has local files and its fallback encodes zero elevation
   assert.equal(new Set(metadata.keys).size,metadata.keys.length);
   for(const key of metadata.keys) {
     assert.match(key,/^1[0-3]\/[0-9]+\/[0-9]+$/);
-    assert.ok(statSync(new URL(`data/terrain/dem/${key}.png`,root)).size>0);
+    assert.ok(statSync(dataFile(`data/terrain/dem/${key}.png`)).size>0);
   }
-  const bytes=readFileSync(new URL(metadata.fallback_url,root));
+  const bytes=readFileSync(dataFile(metadata.fallback_url));
   assert.deepEqual(bytes.subarray(0,8),Buffer.from([137,80,78,71,13,10,26,10]));
   const chunks=[];
   for(let offset=8;offset<bytes.length;) {
