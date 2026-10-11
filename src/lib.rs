@@ -2,6 +2,17 @@ use wasm_bindgen::prelude::*;
 use web_sys::HtmlCanvasElement;
 use wgpu::util::DeviceExt;
 
+struct RenderLayer {
+    id: u32,
+    vertices: wgpu::Buffer,
+    vertex_count: u32,
+    uniforms: wgpu::Buffer,
+    bind_group: wgpu::BindGroup,
+    visible: bool,
+    opacity: f32,
+    emissive: bool,
+}
+
 #[wasm_bindgen]
 pub struct MapRenderer {
     surface: wgpu::Surface<'static>,
@@ -9,10 +20,7 @@ pub struct MapRenderer {
     queue: wgpu::Queue,
     config: wgpu::SurfaceConfiguration,
     pipeline: wgpu::RenderPipeline,
-    uniforms: wgpu::Buffer,
-    bind_group: wgpu::BindGroup,
-    vertices: Option<wgpu::Buffer>,
-    vertex_count: u32,
+    layers: Vec<RenderLayer>,
     depth: wgpu::TextureView,
     color: wgpu::TextureView,
 }
@@ -43,7 +51,7 @@ impl MapRenderer {
             ..Default::default()
         }).await.map_err(error)?;
         let (device, queue) = adapter.request_device(&wgpu::DeviceDescriptor {
-            label: Some("Korea building overlay"), ..Default::default()
+            label: Some("Korea map 3D layers"), ..Default::default()
         }).await.map_err(error)?;
         let mut config = surface.get_default_config(&adapter, canvas.width().max(1), canvas.height().max(1))
             .ok_or_else(|| error("지도 화면을 초기화할 수 없습니다."))?;
@@ -51,7 +59,7 @@ impl MapRenderer {
         surface.configure(&device,&config);
         let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("Buildings"), source: wgpu::ShaderSource::Wgsl(include_str!("map.wgsl").into())
+            label: Some("Independent layers"), source: wgpu::ShaderSource::Wgsl(include_str!("map.wgsl").into())
         });
         let attributes = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x3, 3 => Float32];
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -68,23 +76,39 @@ impl MapRenderer {
                 stencil:Default::default(), bias:Default::default() }),
             multisample:wgpu::MultisampleState { count:4, ..Default::default() }, multiview_mask:None, cache:None
         });
-        let uniforms=device.create_buffer(&wgpu::BufferDescriptor { label:Some("Camera"), size:80,
-            usage:wgpu::BufferUsages::UNIFORM|wgpu::BufferUsages::COPY_DST,mapped_at_creation:false });
-        let bind_group=device.create_bind_group(&wgpu::BindGroupDescriptor { label:Some("Map settings"),
-            layout:&pipeline.get_bind_group_layout(0), entries:&[
-                wgpu::BindGroupEntry { binding:0,resource:uniforms.as_entire_binding() }] });
         let depth=attachment(&device,&config,true);
         let color=attachment(&device,&config,false);
         if let Some(issue)=validation.pop().await { return Err(error(issue)); }
-        Ok(Self { surface,device,queue,config,pipeline,uniforms,bind_group,vertices:None,vertex_count:0,depth,color })
+        Ok(Self { surface,device,queue,config,pipeline,layers:Vec::new(),depth,color })
     }
 
-    pub fn upload_mesh(&mut self, values: &[f32]) -> Result<(),JsValue> {
+    pub fn upload_layer(&mut self, id:u32, values: &[f32], opacity:f32, emissive:bool) -> Result<(),JsValue> {
         if values.len()%10!=0 || values.is_empty() { return Err(error("Invalid map mesh")); }
-        self.vertices=Some(self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label:Some("Building roofs and walls"), contents:&float_bytes(values),usage:wgpu::BufferUsages::VERTEX }));
-        self.vertex_count=(values.len()/10) as u32;
+        if !opacity.is_finite() { return Err(error("Invalid layer opacity")); }
+        let vertices=self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label:Some("Layer geometry"), contents:&float_bytes(values),usage:wgpu::BufferUsages::VERTEX });
+        let uniforms=self.device.create_buffer(&wgpu::BufferDescriptor {label:Some("Layer camera"),size:80,
+            usage:wgpu::BufferUsages::UNIFORM|wgpu::BufferUsages::COPY_DST,mapped_at_creation:false});
+        let bind_group=self.device.create_bind_group(&wgpu::BindGroupDescriptor {label:Some("Layer settings"),
+            layout:&self.pipeline.get_bind_group_layout(0),entries:&[
+                wgpu::BindGroupEntry {binding:0,resource:uniforms.as_entire_binding()}]});
+        let layer=RenderLayer {id,vertices,vertex_count:(values.len()/10) as u32,uniforms,bind_group,
+            visible:true,opacity:opacity.clamp(0.0,1.0),emissive};
+        self.layers.retain(|existing|existing.id!=id);
+        self.layers.push(layer);
+        self.layers.sort_by_key(|layer|layer.id);
         Ok(())
+    }
+
+    pub fn set_layer_visible(&mut self,id:u32,visible:bool) -> Result<(),JsValue> {
+        let layer=self.layers.iter_mut().find(|layer|layer.id==id).ok_or_else(||error("Unknown layer"))?;
+        layer.visible=visible;Ok(())
+    }
+
+    pub fn set_layer_opacity(&mut self,id:u32,opacity:f32) -> Result<(),JsValue> {
+        if !opacity.is_finite() {return Err(error("Invalid layer opacity"));}
+        let layer=self.layers.iter_mut().find(|layer|layer.id==id).ok_or_else(||error("Unknown layer"))?;
+        layer.opacity=opacity.clamp(0.0,1.0);Ok(())
     }
 
     pub fn resize(&mut self,width:u32,height:u32) {
@@ -103,22 +127,34 @@ impl MapRenderer {
             wgpu::CurrentSurfaceTexture::Timeout|wgpu::CurrentSurfaceTexture::Occluded=>return Ok(false),
             _=>return Err(error("지도 연결이 끊겼습니다. 페이지를 새로고침해 주세요."))
         };
-        self.queue.write_buffer(&self.uniforms,0,&float_bytes(values));
+        for layer in self.layers.iter().filter(|layer|layer.visible) {
+            let mut settings=values.to_vec();
+            settings[16]=layer.opacity;settings[17]=if layer.emissive {1.0} else {0.0};
+            self.queue.write_buffer(&layer.uniforms,0,&float_bytes(&settings));
+        }
         let view=frame.texture.create_view(&Default::default());
         let mut encoder=self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {label:Some("Map frame")});
         {
-            let mut pass=encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label:Some("Map render"),color_attachments:&[Some(wgpu::RenderPassColorAttachment {
+            let _clear=encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label:Some("Clear overlay"),color_attachments:&[Some(wgpu::RenderPassColorAttachment {
                     view:&self.color,depth_slice:None,resolve_target:Some(&view),ops:wgpu::Operations {
                         load:wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),store:wgpu::StoreOp::Store }} )],
+                ..Default::default()
+            });
+        }
+        // Depth belongs to each layer. Only geometry within the same layer can
+        // occlude itself; a later layer remains visible through earlier layers.
+        for layer in self.layers.iter().filter(|layer|layer.visible) {
+            let mut pass=encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label:Some("Independent layer"),color_attachments:&[Some(wgpu::RenderPassColorAttachment {
+                    view:&self.color,depth_slice:None,resolve_target:Some(&view),ops:wgpu::Operations {
+                        load:wgpu::LoadOp::Load,store:wgpu::StoreOp::Store }} )],
                 depth_stencil_attachment:Some(wgpu::RenderPassDepthStencilAttachment { view:&self.depth,
                     depth_ops:Some(wgpu::Operations {load:wgpu::LoadOp::Clear(1.0),store:wgpu::StoreOp::Store}),stencil_ops:None }),
                 ..Default::default()
             });
-            if let Some(buffer)=&self.vertices {
-                pass.set_pipeline(&self.pipeline);pass.set_bind_group(0,&self.bind_group,&[]);
-                pass.set_vertex_buffer(0,buffer.slice(..));pass.draw(0..self.vertex_count,0..1);
-            }
+            pass.set_pipeline(&self.pipeline);pass.set_bind_group(0,&layer.bind_group,&[]);
+            pass.set_vertex_buffer(0,layer.vertices.slice(..));pass.draw(0..layer.vertex_count,0..1);
         }
         self.queue.submit([encoder.finish()]);self.queue.present(frame);Ok(true)
     }

@@ -1,12 +1,14 @@
 import * as maplibre from './vendor/maplibre-gl.mjs';
 import {overlayMatrix,localToLngLat} from './projection.js';
 import {skyAt} from './sky.js';
+import {createLayerStates,selectLayer} from './layers.js';
 const $=s=>document.querySelector(s);
 const CENTER={lon:126.9779692,lat:37.5662952};
-const canvas=$('#buildings');
+const canvas=$('#overlays');
+const layers=createLayerStates();
 const reducedMotion=window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-let renderer=null,buildingsVisible=true,overlayFailed=false,mapReady=false,basemap='normal',data=null;
-let opacity=.8,renderRetries=0,noticeTimer;
+let renderer=null,overlayFailed=false,mapReady=false,basemap='normal',data=null;
+let renderRetries=0,noticeTimer;
 const tileErrors=new Map();
 function notice(text,persistent=false) {
   clearTimeout(noticeTimer);$('#message').textContent=text;$('#message').hidden=false;
@@ -17,21 +19,43 @@ function status(text,ready=false) {
 }
 function updateStatus() {
   if(!mapReady)return;
-  if(overlayFailed){status('일반·위성 지도 사용 가능 · 입체 건물 표시 불가');return;}
-  if(!renderer){status('지도 준비 완료 · 입체 건물을 불러오는 중');return;}
-  if(!buildingsVisible){status('입체 건물 꺼짐',true);return;}
+  if(overlayFailed){status('일반·위성 지도 사용 가능 · 3D 표시 불가');return;}
+  if(!renderer){status('지도 준비 완료 · 3D 레이어를 불러오는 중');return;}
+  const visible=layers.filter(layer=>layer.selected&&layer.state==='ready');
+  if(!visible.length){status(layers.some(layer=>layer.state==='loading')?'3D 레이어를 불러오는 중':'배경지도만 표시 중',true);return;}
   const [lon,lat]=[map.getCenter().lng,map.getCenter().lat];
-  const outside=Math.abs(lon-CENTER.lon)>.014||Math.abs(lat-CENTER.lat)>.011;
-  status(outside?'입체 건물은 기준역 주변에 제공됩니다':'기준역 주변 · 입체 건물 표시 중',true);
+  const extent=Math.max(...visible.map(layer=>layer.metadata.extent_m));
+  const outside=Math.abs(lon-CENTER.lon)*111320*Math.cos(CENTER.lat*Math.PI/180)>extent||Math.abs(lat-CENTER.lat)*111320>extent;
+  status(outside?'3D 레이어는 기준역 주변에 제공됩니다':visible.map(layer=>layer.label).join(' + ')+' 표시 중',true);
+}
+function updateLayerControl(layer) {
+  const input=$('#layer-'+layer.id),row=input.closest('label');
+  input.checked=layer.selected;input.disabled=layer.state!=='ready';
+  row.classList.toggle('active',layer.selected&&layer.state==='ready');
+  row.querySelector('small').textContent=layer.state==='loading'?'불러오는 중':layer.state==='error'?'불러오기 실패':layer.id==='subway'?'역간 높이 보간':'입체 건물';
+}
+for(const layer of layers) {
+  const row=document.createElement('label');row.className='layer-choice';
+  const input=document.createElement('input');input.type='checkbox';input.id='layer-'+layer.id;
+  input.setAttribute('aria-label',layer.label);
+  input.checked=layer.selected;input.disabled=true;
+  const icon=document.createElement('span');icon.className='layer-icon';icon.textContent=layer.icon;icon.style.backgroundColor=layer.color;
+  icon.setAttribute('aria-hidden','true');
+  const text=document.createElement('span');text.className='layer-name';text.append(document.createTextNode(layer.label),document.createElement('small'));
+  row.append(input,icon,text);$('#layer-list').append(row);updateLayerControl(layer);
+  input.addEventListener('change',()=>{
+    selectLayer(layers,layer.id,input.checked);renderer?.set_layer_visible(layer.gpuId,layer.selected);
+    updateLayerControl(layer);updateStatus();map.triggerRepaint();
+  });
 }
 function failOverlay(error) {
-  overlayFailed=true;canvas.hidden=true;$('#layer-toggle').disabled=true;
-  $('#layer-toggle').classList.remove('active');$('#layer-toggle').setAttribute('aria-pressed','false');
+  overlayFailed=true;canvas.hidden=true;
+  for(const layer of layers){layer.state='error';updateLayerControl(layer);}
   $('#loading').hidden=true;updateStatus();
   notice(!navigator.gpu
-    ? '입체 건물은 WebGPU를 지원하는 브라우저에서 사용할 수 있습니다. 배경지도는 계속 사용할 수 있습니다.'
-    : '입체 건물을 불러오지 못했습니다. 페이지를 새로고침해 주세요. 배경지도는 계속 사용할 수 있습니다.',true);
-  console.error('Building overlay:',error);
+    ? '3D 레이어는 WebGPU를 지원하는 브라우저에서 사용할 수 있습니다. 배경지도는 계속 사용할 수 있습니다.'
+    : '3D 레이어를 불러오지 못했습니다. 페이지를 새로고침해 주세요. 배경지도는 계속 사용할 수 있습니다.',true);
+  console.error('3D overlays:',error);
 }
 let map;
 try {map=new maplibre.Map({
@@ -58,7 +82,7 @@ try {map=new maplibre.Map({
 }
 map.addControl(new maplibre.ScaleControl({maxWidth:120,unit:'metric'}),'bottom-left');
 map.addControl(new maplibre.AttributionControl({compact:false,
-  customAttribution:'건물 © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OSM</a> / Geofabrik'}),'bottom-right');
+  customAttribution:'건물·선로 © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OSM</a> / Geofabrik · 역 좌표·심도: 서울교통공사'}),'bottom-right');
 const station=document.createElement('div');station.className='station-marker';
 station.innerHTML='<span class="station-line">5</span><span class="station-name">기준역</span>';
 new maplibre.Marker({element:station,anchor:'left',offset:[6,0]}).setLngLat([CENTER.lon,CENTER.lat]).addTo(map);
@@ -103,23 +127,17 @@ map.on('load',async()=>{
   mapReady=true;$('#loading').hidden=true;updateStatus();updateSky();
   try {
     if(!navigator.gpu)throw new Error('WebGPU unavailable');
-    const [module,jsonResponse,meshResponse]=await Promise.all([
-      import('./pkg/korea_map.js'),fetch('./data/local.json'),fetch('./data/scene.bin')
-    ]);
-    if(!jsonResponse.ok||!meshResponse.ok)throw new Error('Building data unavailable');
-    data=await jsonResponse.json();
-    const mesh=new Float32Array(await meshResponse.arrayBuffer());
+    const module=await import('./pkg/korea_map.js');
     await module.default();resizeOverlay();renderer=await module.MapRenderer.create(canvas);
-    renderer.upload_mesh(mesh);coverage();
     // The hook supplies the same Mercator camera that draws the raster tiles.
-    // All building draw calls go to the separate transparent wgpu canvas.
+    // Every mesh is drawn by Rust/wgpu, with an independent depth pass per layer.
     map.addLayer({
-      id:'wgpu-buildings',type:'custom',renderingMode:'3d',
+      id:'wgpu-overlays',type:'custom',renderingMode:'3d',
       render(_gl,args) {
-        if(overlayFailed||!buildingsVisible)return;
+        if(overlayFailed)return;
         resizeOverlay();
         const uniforms=new Float32Array(20);
-        uniforms.set(overlayMatrix(args.defaultProjectionData.mainMatrix,CENTER));uniforms[16]=opacity;
+        uniforms.set(overlayMatrix(args.defaultProjectionData.mainMatrix,CENTER));
         try{
           if(renderer.render(uniforms)){renderRetries=0;}
           else if(++renderRetries<4)map.triggerRepaint();
@@ -127,7 +145,21 @@ map.on('load',async()=>{
         }catch(error){failOverlay(error);}
       }
     });
-    $('#layer-toggle').disabled=false;updateStatus();map.triggerRepaint();
+    await Promise.all(layers.map(async layer=>{
+      try {
+        const [jsonResponse,meshResponse]=await Promise.all([fetch(layer.metadataUrl),fetch(layer.meshUrl)]);
+        if(!jsonResponse.ok||!meshResponse.ok)throw new Error('Layer data unavailable');
+        const [metadata,bytes]=await Promise.all([jsonResponse.json(),meshResponse.arrayBuffer()]);
+        renderer.upload_layer(layer.gpuId,new Float32Array(bytes),layer.opacity,layer.emissive);
+        renderer.set_layer_visible(layer.gpuId,layer.selected);
+        layer.metadata=metadata;layer.state='ready';
+        if(layer.id==='buildings'){data=metadata;coverage();}
+      }catch(error){
+        layer.state='error';notice(layer.label+' 레이어를 불러오지 못했습니다. 다른 레이어는 계속 사용할 수 있습니다.');
+        console.error('3D layer '+layer.id+':',error);
+      }
+      updateLayerControl(layer);updateStatus();map.triggerRepaint();
+    }));
   }catch(error){failOverlay(error);}
 });
 map.on('error',event=>{
@@ -141,11 +173,6 @@ map.on('move',()=>{updateViewControls();updateStatus();});
 map.on('idle',()=>{tileErrors.delete(basemap);updateStatus();});
 $('#normal-map').addEventListener('click',()=>setBasemap('normal'));
 $('#satellite-map').addEventListener('click',()=>setBasemap('satellite'));
-$('#layer-toggle').addEventListener('click',()=>{
-  buildingsVisible=!buildingsVisible;canvas.hidden=!buildingsVisible;
-  $('#layer-toggle').classList.toggle('active',buildingsVisible);$('#layer-toggle').setAttribute('aria-pressed',String(buildingsVisible));
-  updateStatus();map.triggerRepaint();
-});
 const duration=reducedMotion?0:500;
 $('#view-2d').addEventListener('click',()=>map.easeTo({pitch:0,bearing:0,duration}));
 $('#view-3d').addEventListener('click',()=>map.easeTo({pitch:45,duration}));
@@ -155,7 +182,9 @@ $('#north').addEventListener('click',()=>map.easeTo({bearing:0,duration}));
 $('#home').addEventListener('click',()=>map.easeTo({center:[CENTER.lon,CENTER.lat],zoom:16.1,pitch:45,bearing:0,duration}));
 $('#pitch').addEventListener('input',event=>map.setPitch(Number(event.target.value)));
 $('#transparency').addEventListener('input',event=>{
-  const value=Number(event.target.value);opacity=1-value/100;
+  const value=Number(event.target.value),layer=layers.find(layer=>layer.id==='buildings');
+  layer.opacity=1-value/100;
+  if(layer.state==='ready')renderer.set_layer_opacity(layer.gpuId,layer.opacity);
   $('#transparency-value').value=value+'%';map.triggerRepaint();
 });
 $('#show-coverage').addEventListener('change',event=>{

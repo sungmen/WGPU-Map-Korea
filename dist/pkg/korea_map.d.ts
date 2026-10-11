@@ -8,7 +8,9 @@ export class MapRenderer {
     static create(canvas: HTMLCanvasElement): Promise<MapRenderer>;
     render(values: Float32Array): boolean;
     resize(width: number, height: number): void;
-    upload_mesh(values: Float32Array): void;
+    set_layer_opacity(id: number, opacity: number): void;
+    set_layer_visible(id: number, visible: boolean): void;
+    upload_layer(id: number, values: Float32Array, opacity: number, emissive: boolean): void;
 }
 
 export type InitInput = RequestInfo | URL | Response | BufferSource | WebAssembly.Module;
@@ -19,10 +21,12 @@ export interface InitOutput {
     readonly maprenderer_create: (a: any) => any;
     readonly maprenderer_render: (a: number, b: number, c: number) => [number, number, number];
     readonly maprenderer_resize: (a: number, b: number, c: number) => void;
-    readonly maprenderer_upload_mesh: (a: number, b: number, c: number) => [number, number];
+    readonly maprenderer_set_layer_opacity: (a: number, b: number, c: number) => [number, number];
+    readonly maprenderer_set_layer_visible: (a: number, b: number, c: number) => [number, number];
+    readonly maprenderer_upload_layer: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number];
     readonly wasm_bindgen__convert__closures_____invoke__h20d05c87b40d7488: (a: number, b: number, c: any) => [number, number];
-    readonly wasm_bindgen__convert__closures_____invoke__h20d05c87b40d7488_7: (a: number, b: number, c: any) => [number, number];
-    readonly wasm_bindgen__convert__closures_____invoke__h20d05c87b40d7488_8: (a: number, b: number, c: any) => [number, number];
+    readonly wasm_bindgen__convert__closures_____invoke__h20d05c87b40d7488_10: (a: number, b: number, c: any) => [number, number];
+    readonly wasm_bindgen__convert__closures_____invoke__h20d05c87b40d7488_9: (a: number, b: number, c: any) => [number, number];
     readonly wasm_bindgen__convert__closures_____invoke__h4014f88214cb1ee3: (a: number, b: number, c: any) => [number, number];
     readonly wasm_bindgen__convert__closures_____invoke__h69f433ac91ed2081: (a: number, b: number, c: any, d: any) => void;
     readonly __wbindgen_malloc: (a: number, b: number) => number;

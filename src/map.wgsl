@@ -22,5 +22,6 @@ struct VertexOutput {
 @fragment fn fs_main(input: VertexOutput) -> @location(0) vec4f {
     let light = normalize(vec3f(-0.5,0.9,-0.35));
     let shade = 0.53 + 0.47 * max(dot(normalize(input.normal), light),0.0);
-    return vec4f(input.color*shade,camera.settings.x);
+    let brightness = mix(shade, 1.0, camera.settings.y);
+    return vec4f(input.color*brightness,camera.settings.x);
 }

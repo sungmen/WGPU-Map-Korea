@@ -1,0 +1,16 @@
+// Add future 3D data as another entry. Meshes share a camera, not selection or depth.
+export const LAYER_DEFINITIONS=[
+  {id:'buildings',gpuId:0,label:'건물',icon:'▥',color:'#6c7f91',
+    meshUrl:'./data/scene.bin',metadataUrl:'./data/local.json',opacity:.8,emissive:false},
+  {id:'subway',gpuId:1,label:'지하철 · 5호선',icon:'5',color:'#a661f5',
+    meshUrl:'./data/subway.bin',metadataUrl:'./data/subway.json',opacity:1,emissive:true}
+];
+export function createLayerStates(definitions=LAYER_DEFINITIONS) {
+  return definitions.map(definition=>({...definition,selected:true,state:'loading',metadata:null}));
+}
+export function selectLayer(layers,id,selected) {
+  const layer=layers.find(layer=>layer.id===id);
+  if(!layer)throw new Error('Unknown 3D layer: '+id);
+  layer.selected=Boolean(selected);
+  return layer;
+}
