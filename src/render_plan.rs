@@ -38,7 +38,7 @@ mod tests {
     }
     #[test] fn camera_translation_changes_visibility_without_changing_mesh() {
         let b=Bounds{min:[4.,0.,0.2],max:[5.,0.5,0.8]};
-        assert!(!b.in_frustum(&IDENTITY));let mut m=IDENTITY;m[12]=-4.5;
+        assert!(!b.in_frustum(&IDENTITY));let mut m=IDENTITY;m[12] = -4.5;
         assert!(b.in_frustum(&m));
     }
     #[test] fn shared_edge_contact_is_visible() {

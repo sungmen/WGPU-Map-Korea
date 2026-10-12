@@ -47,6 +47,23 @@ struct InstanceInput {
     output.id=-1.0;
     return output;
 }
+struct InstanceV2Input {
+    @location(4) bounds: vec4f,
+    @location(5) floor: vec4f,
+    @location(6) roof: vec4f,
+    @location(7) color: vec4f,
+    @location(8) source_slot: u32,
+};
+@vertex fn vs_instance_v2(cube: VertexInput, instance: InstanceV2Input) -> VertexOutput {
+    let x=mix(instance.bounds.x,instance.bounds.z,cube.position.x);
+    let z=mix(instance.bounds.y,instance.bounds.w,cube.position.z);
+    let low=mix(mix(instance.floor.x,instance.floor.z,cube.position.x),mix(instance.floor.y,instance.floor.w,cube.position.x),cube.position.z);
+    let high=mix(mix(instance.roof.x,instance.roof.z,cube.position.x),mix(instance.roof.y,instance.roof.w,cube.position.x),cube.position.z);
+    var output: VertexOutput;
+    output.position=camera.matrix*vec4f(x,mix(low,high,cube.position.y),z,1.0);
+    output.color=instance.color.xyz;output.normal=cube.normal.xyz;output.id=-1.0;
+    return output;
+}
 fn slope_color(normal: vec3f) -> vec3f {
     let angle=degrees(atan2(length(normal.xz),abs(normal.y)));
     let green=vec3f(0.18,0.64,0.36);
