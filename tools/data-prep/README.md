@@ -50,6 +50,7 @@ tools/data-prep/target/release/wgpu-map-data serve --dir dist --port 8091
 | 서울 공통 지면·3 LOD 지형·DEM | `seoul-terrain` / `terrain.rs`, `common.rs` |
 | 서울 행정 경계·건물·압축 타일 | `seoul-buildings` / `buildings.rs`, `osm.rs` |
 | 서울 1~8호선·공식 역 심도 | `seoul-subway` / `subway.rs` |
+| 서울 줌아웃용 입체 건물 | `seoul-overview` / `overview.rs` |
 
 다운로드는 1~8개 작업, 3회 재시도, 임시 파일→검증→이름 변경을 사용한다. 제공자 MD5와 파일 SHA256, 크기·TIFF/PBF 서명을 검사한다. 기존 파일도 저장된 체크섬과 대조한다. 실패와 출처는 manifest에 기록한다. 공식 GIS 건물이나 공식 DTM을 다운로드한 것으로 표시하지 않는다.
 
@@ -78,3 +79,11 @@ cargo test --test gpu_occlusion
 ```
 
 외부 배경 지도 타일·위성 영상은 이 도구의 다운로드 범위가 아니다. 원자료의 DSM·OSM·공식 CSV 출처와 높이 추정의 한계는 출력 메타데이터와 화면에 유지한다.
+
+## 줌아웃 건물 생성 · 2026-10-12
+
+`seoul-terrain`과 `seoul-buildings` 실행 뒤 `wgpu-map-data seoul-overview`를 실행한다. 기본 출력은 `dist/beta_2/data`이며 `--out`으로 기존 서울 자료가 있는 폴더를 지정한다. 재다운로드 없이 원본 건물 카탈로그, 압축 메타데이터 777개와 공통 지면 격자를 읽는다. 원본·지면·메타데이터 SHA와 globalId 중복을 검사하고 원본 높이·높이 미상 1.5m를 보존한다.
+
+166,110개를 4km 공간 chunk 57개로 묶고 coarse/medium/fine 지형에 맞는 48B 인스턴스 파일 171개를 만든다. 각 LOD는 7,973,280B(7.60MiB)로 8MiB 생성 상한 안에 있다. 실제 압축 파일 합계는 14,975,580B다. 각 상자의 네 모서리는 해당 LOD의 동일 격자 노드·삼각형 높이를 사용한다. 외곽 경계 상자로 간략화하므로 회전·안뜰·복합 외곽은 상세 메시와 다르다.
+
+Rust 데이터 검사 20개와 `tests/overview-data.test.js` 실제 자료 검사 4개를 통과했다. 실제 검사는 파일 171개의 압축/원문 SHA, 원본과의 높이·경계 멀티셋, 중복·누락, GPU ID 충돌과 1,993,320개 모서리의 LOD별 지면 접촉을 확인한다. 접촉 오차 최대 0.030mm다.

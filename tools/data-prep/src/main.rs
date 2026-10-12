@@ -2,6 +2,7 @@ mod buildings;
 mod common;
 mod country;
 mod osm;
+mod overview;
 mod serve;
 mod subway;
 mod terrain;
@@ -90,6 +91,10 @@ enum Command {
         #[arg(long, default_value = "dist/beta_2/data")]
         out: PathBuf,
     },
+    SeoulOverview {
+        #[arg(long, default_value = "dist/beta_2/data")]
+        out: PathBuf,
+    },
     SeoulSubway {
         #[arg(long, default_value = "../data/south-korea/raw/subway")]
         source: PathBuf,
@@ -128,6 +133,7 @@ fn main() -> Result<()> {
         Command::City { out } => terrain::city(&out)?,
         Command::Local { source, out } => buildings::local(&source, &out)?,
         Command::SeoulBuildings { source, pbf, out } => buildings::seoul(&source, &pbf, &out)?,
+        Command::SeoulOverview { out } => overview::generate(&out)?,
         Command::Subway { source, pbf, out } => subway::generate(&source, &pbf, &out, false)?,
         Command::SeoulSubway { source, pbf, out } => subway::generate(&source, &pbf, &out, true)?,
     }
