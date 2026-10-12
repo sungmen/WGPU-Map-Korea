@@ -1,6 +1,8 @@
 mod buildings;
 mod common;
 mod country;
+mod korea;
+mod korea_subway;
 mod osm;
 mod overview;
 mod serve;
@@ -22,6 +24,21 @@ enum Command {
         dir: PathBuf,
         #[arg(long, default_value_t = 8091)]
         port: u16,
+        /// Versioned national dataset directory (contains manifest.json).
+        #[arg(long)]
+        data_root: Option<PathBuf>,
+    },
+    Korea {
+        #[arg(long, default_value = "../data/south-korea")]
+        data: PathBuf,
+        #[arg(long)]
+        out: PathBuf,
+        /// Reuse a completed disk extraction index after verifying source hashes.
+        #[arg(long)]
+        resume: bool,
+        /// Optional west,south,east,north subset, for validation before a full run.
+        #[arg(long, value_delimiter = ',')]
+        bounds: Vec<f64>,
     },
     Download {
         #[arg(long, default_value = "../data/south-korea")]
@@ -110,7 +127,17 @@ enum Command {
 fn main() -> Result<()> {
     let started = std::time::Instant::now();
     match Cli::parse().command {
-        Command::Serve { dir, port } => serve::serve(&dir, port)?,
+        Command::Serve {
+            dir,
+            port,
+            data_root,
+        } => serve::serve(&dir, port, data_root.as_deref())?,
+        Command::Korea {
+            data,
+            out,
+            resume,
+            bounds,
+        } => korea::generate(&data, &out, resume, &bounds)?,
         Command::Download {
             data,
             snapshot,
@@ -139,4 +166,24 @@ fn main() -> Result<()> {
     }
     println!("Completed in {:.2} s", started.elapsed().as_secs_f64());
     Ok(())
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn national_bounds_accept_one_comma_separated_argument() {
+        let cli = Cli::try_parse_from([
+            "wgpu-map-data",
+            "korea",
+            "--out",
+            "korea-v2",
+            "--bounds",
+            "126.95,37.55,127.00,37.59",
+        ])
+        .unwrap();
+        let Command::Korea { bounds, .. } = cli.command else {
+            panic!("Expected Korea command")
+        };
+        assert_eq!(bounds, vec![126.95, 37.55, 127.00, 37.59]);
+    }
 }

@@ -87,3 +87,33 @@ cargo test --test gpu_occlusion
 166,110개를 4km 공간 chunk 57개로 묶고 coarse/medium/fine 지형에 맞는 48B 인스턴스 파일 171개를 만든다. 각 LOD는 7,973,280B(7.60MiB)로 8MiB 생성 상한 안에 있다. 실제 압축 파일 합계는 14,975,580B다. 각 상자의 네 모서리는 해당 LOD의 동일 격자 노드·삼각형 높이를 사용한다. 외곽 경계 상자로 간략화하므로 회전·안뜰·복합 외곽은 상세 메시와 다르다.
 
 Rust 데이터 검사 20개와 `tests/overview-data.test.js` 실제 자료 검사 4개를 통과했다. 실제 검사는 파일 171개의 압축/원문 SHA, 원본과의 높이·경계 멀티셋, 중복·누락, GPU ID 충돌과 1,993,320개 모서리의 LOD별 지면 접촉을 확인한다. 접촉 오차 최대 0.030mm다.
+
+## 전국 beta_3 · formatVersion 2
+
+전국 지도용 신규 명령은 `korea`다. 원본 PBF/TIFF와 이전 GeoJSON·beta_1/beta_2 파일은 유지하고 `dist` 밖의 버전별 디렉터리에 만든다. 원자료는 저장된 다운로드 영수증의 SHA256·파일 크기와 대조한다. 이전 `prepare-country`의 전국 메모리 의존 객체 수집 대신 PBF를 세 번 순차적으로 읽고 SQLite에 선택 객체·필요 way/node ID를 보관한다. SQLite 임시 정렬은 디스크를 사용하고 캐시 32MiB, DSM 디코드 셀은 최대 4개다. 개별 건물 의존 객체는 64MiB/200,000개에서 거부하고 이유를 품질 보고에 기록한다.
+
+```sh
+cargo build --release --locked --manifest-path tools/data-prep/Cargo.toml
+# 소규모 지역을 먼저 검증한다. bounds는 공백 없는 W,S,E,N 한 인수다.
+tools/data-prep/target/release/wgpu-map-data korea --data ../data/south-korea \
+  --out ../data/south-korea/derived/beta_3/korea-261009-smoke \
+  --bounds 126.95,37.55,127.00,37.59
+# 새로운 버전 디렉터리에 전국 생성. --resume은 같은 PBF 해시의 완료된
+# SQLite 추출을 재사용하되, 다른 bounds면 건물 정규화를 다시 수행한다.
+tools/data-prep/target/release/wgpu-map-data korea --data ../data/south-korea \
+  --out ../data/south-korea/derived/beta_3/korea-261009-v2 --resume
+tools/data-prep/target/release/wgpu-map-data serve --dir dist --port 8091 \
+  --data-root ../data/south-korea/derived/beta_3/korea-261009-v2
+```
+
+서버는 `/data/korea/<디렉터리명>/manifest.json`부터 같은 출처로 제공한다. 작업자 8개·대기 소켓 32개로 연결을 제한하고 경로는 웹 루트와 지정 데이터 루트 안으로 각각 제한한다. 전국 데이터는 Git·배포 소스 묶음에 넣지 않는다.
+
+`manifest.json`은 z7 루트 목록만 담고 `nodes/z/x/y.json`은 해당 노드의 지형·건물 chunk 및 4개 자식 stub을 담는다. stub은 실제 JSON 바이트 수·SHA와 메모리/작업 예약량을 포함한다. `sources.json`은 원본 32개 출처·체크섬, `quality.json`은 실제 개수와 누락 이유를 담는다. `manifest.json`은 모든 생성이 성공한 마지막 단계에서 이름을 바꾸어 공개하므로 중간 자료가 완료본으로 나타나지 않는다.
+
+좌표는 Float64 `[MercatorX,0,MercatorY]` 원점과 타일 상대 Float32다. 높이는 정점 위도별 Mercator 미터 스케일을 적용한다. z13 지형은 공유 `2^-20` 간격 129×129 격자·halo 8로 필터링하고 상위 LOD는 같은 점을 간격을 늘려 재사용한다. NoData 유효성 마스크는 없는 삼각형을 생략하며 0m 지면을 만들어 넣지 않는다. 균열용 스커트는 깊이를 기록하고 지면 보간에서 제외한다. 삼각형 대각선은 **SW–NE**다.
+
+지형 및 상세 건물 메시 정점은 little-endian `position f32[3],color f32[3],featureId u32` 28B다. 지형에는 별도 u32 인덱스가 있다. 건물 인스턴스는 `bounds f32[4],floor f32[4],roof f32[4],RGBA u8[4],sourceSlot u32` 56B이며 모서리 순서는 NW/SW/NE/SE다. 파일마다 압축·원문 SHA와 바이트 수를 기록한다. 상세 메시·메타데이터·개별 overview 파일은 각각 4MiB 이하이고 상세 shard는 최대 900개 원래 객체다. 초과 건물의 삼각형 분할에도 원래 globalId와 전체 `detailPieceKeys`·`terrainKeys` 완료 그룹을 유지한다. sourceSlot은 chunk 안의 1..1023 번호이며 전국 공통 카탈로그 번호가 아니다.
+
+상위 노드 대표 건물은 8×8 공간 구간의 안정적 높이·면적·globalId 순위로 고른다. 실제 건물의 위치·높이는 유지하고 밀집 도심이 외곽 건물 후보를 모두 대체하지 않도록 한다. 높이 미상은 이전과 같은 1.5m 표시이며 작은 형상이 Float32로 소실되거나 높이가 overflow되면 해당 객체만 거부한다. 바닥은 이미 위도 변환된 표시 지형 삼각형 Y를 보간한 후 물리적 minHeight를 더한다.
+
+기존 공개 서울 지하철 근사 데이터가 있으면 40B 메시를 순차적으로 읽어 28B·4MiB 이하 파일로 변환하고 루트 manifest의 `subway` 목록에 넣는다. 원래 추정 선로 높이와 서울 투영 스케일을 유지하며 전국 공식 터널 위치로 해석하지 않는다. 생성 속도·RSS와 실제 데이터 개수는 실제 실행 결과로 별도 기록한다.

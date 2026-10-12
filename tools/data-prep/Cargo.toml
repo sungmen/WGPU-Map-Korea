@@ -10,7 +10,9 @@ clap = { version = "4", features = ["derive"] }
 geo = "0.33"
 tiff = "0.11"
 geojson = { version = "0.24", features = ["geo-types"] }
-osmpbfreader = "0.19"
+osmpbfreader = { version = "0.19", features = ["serde"] }
+rusqlite = { version = "0.40", features = ["bundled"] }
+libc = "0.2"
 flate2 = "1"
 sha2 = "0.10"
 md-5 = "0.10"
