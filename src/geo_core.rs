@@ -59,6 +59,24 @@ pub fn compose_camera(matrix: &[f64], lon: f64, lat: f64) -> Result<Vec<f32>, St
     Ok(camera_matrix(matrix, lon, lat)?.to_vec())
 }
 
+/// Low two bits select terrain LOD (coarse/medium/fine); bit two enables
+/// detailed building tiles. Overview buildings remain independent of this bit.
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
+pub fn building_view_policy(zoom: f64, buildings_enabled: bool) -> Result<u32, String> {
+    if !zoom.is_finite() {
+        return Err("Invalid map zoom".into());
+    }
+    let detailed = buildings_enabled && zoom >= 14.3;
+    let lod = if detailed || zoom >= 15.3 {
+        2
+    } else if zoom >= 13. {
+        1
+    } else {
+        0
+    };
+    Ok(lod | if detailed { 4 } else { 0 })
+}
+
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
 pub struct GroundField {
     values: Vec<f32>,
@@ -186,7 +204,11 @@ pub fn covered(bounds: &[f64], terrain: &[f64]) -> bool {
 }
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
 pub fn coverage_mask(buildings: &[f64], terrain: &[f64]) -> Vec<u8> {
-    if !buildings.len().is_multiple_of(4) || buildings.len() > 4 * 24 || terrain.len() > 4 * 144 {
+    if !buildings.len().is_multiple_of(4)
+        || buildings.len() > 4 * 1023
+        || !terrain.len().is_multiple_of(4)
+        || terrain.len() > 4 * 144
+    {
         return Vec::new();
     }
     buildings
@@ -281,6 +303,52 @@ mod tests {
             &[0., 0., 9., 10., 10., 0., 20., 10.]
         ));
         assert!(!covered(&[5., 2., 15., 8.], &[]));
+    }
+    #[test]
+    fn overview_coverage_accepts_the_complete_catalog_with_bounded_inputs() {
+        let source = [5., 2., 15., 8.];
+        let terrain = [0., 0., 10., 10., 10., 0., 20., 10.];
+        // The previous 24-source limit hid every overview building.
+        assert_eq!(coverage_mask(&source.repeat(777), &terrain), vec![1; 777]);
+        assert_eq!(coverage_mask(&source.repeat(1023), &terrain), vec![1; 1023]);
+        assert!(coverage_mask(&source.repeat(1024), &terrain).is_empty());
+        assert!(coverage_mask(&source[..3], &terrain).is_empty());
+        assert!(coverage_mask(&source, &terrain[..7]).is_empty());
+        assert_eq!(
+            coverage_mask(&source, &[0., 0., 20., 10.].repeat(144)),
+            vec![1]
+        );
+        assert!(coverage_mask(&source, &[0., 0., 20., 10.].repeat(145)).is_empty());
+        assert_eq!(coverage_mask(&[f64::NAN, 2., 15., 8.], &terrain), vec![0]);
+        assert_eq!(
+            coverage_mask(&source, &[0., 0., f64::INFINITY, 10.]),
+            vec![0]
+        );
+        assert_eq!(coverage_mask(&source, &[]), vec![0]);
+    }
+    #[test]
+    fn building_view_policy_keeps_overview_terrain_coarse_and_bounds_detail_transitions() {
+        for (zoom, enabled, expected) in [
+            (9., true, 0),
+            (10.8, true, 0),
+            (12.999, true, 0),
+            (13., true, 1),
+            (13.6, true, 1),
+            (14.299, true, 1),
+            (14.3, true, 6),
+            (14.3, false, 1),
+            (15.299, false, 1),
+            (15.3, false, 2),
+            (15.3, true, 6),
+            (19., false, 2),
+            (19., true, 6),
+            (-1., true, 0),
+        ] {
+            assert_eq!(building_view_policy(zoom, enabled).unwrap(), expected);
+        }
+        for zoom in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert!(building_view_policy(zoom, true).is_err());
+        }
     }
     #[test]
     fn tile_priority_is_stable_and_inclusive() {

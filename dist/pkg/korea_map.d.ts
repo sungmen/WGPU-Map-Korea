@@ -1,6 +1,15 @@
 /* tslint:disable */
 /* eslint-disable */
 
+export class CpuInstances {
+    free(): void;
+    [Symbol.dispose](): void;
+    byte_length(): number;
+    count(): number;
+    cpu_bytes(): number;
+    constructor(bytes: Uint8Array, expected_bytes: number, expected_count: number, max_bytes: number);
+}
+
 export class CpuMesh {
     free(): void;
     [Symbol.dispose](): void;
@@ -37,6 +46,7 @@ export class MapRenderer {
     render(values: Float32Array): boolean;
     render_map(matrix: Float64Array, lon: number, lat: number): boolean;
     resize(width: number, height: number): void;
+    set_instance_tiles(id: number, source_ids: Uint32Array): number;
     set_layer_group(id: number, group: number): void;
     set_layer_occluder(id: number, enabled: boolean): void;
     set_layer_opacity(id: number, opacity: number): void;
@@ -47,6 +57,7 @@ export class MapRenderer {
     set_selected_features(ids: Uint32Array): void;
     stats(): Uint32Array;
     update_layer(id: number, values: Float32Array, opacity: number, emissive: boolean): void;
+    upload_cpu_instances(id: number, owner: CpuInstances, opacity: number): void;
     upload_cpu_layer(id: number, mesh: CpuMesh, opacity: number, emissive: boolean): void;
     upload_layer(id: number, values: Float32Array, opacity: number, emissive: boolean): void;
 }
@@ -58,6 +69,12 @@ export class TileIndex {
     constructor(bounds: Float64Array, keys: string[]);
     visible(view: Float64Array, x: number, z: number): Uint32Array;
 }
+
+/**
+ * Low two bits select terrain LOD (coarse/medium/fine); bit two enables
+ * detailed building tiles. Overview buildings remain independent of this bit.
+ */
+export function building_view_policy(zoom: number, buildings_enabled: boolean): number;
 
 export function compose_camera(matrix: Float64Array, lon: number, lat: number): Float32Array;
 
@@ -71,12 +88,18 @@ export type InitInput = RequestInfo | URL | Response | BufferSource | WebAssembl
 
 export interface InitOutput {
     readonly memory: WebAssembly.Memory;
+    readonly __wbg_cpuinstances_free: (a: number, b: number) => void;
     readonly __wbg_cpumesh_free: (a: number, b: number) => void;
     readonly __wbg_groundfield_free: (a: number, b: number) => void;
     readonly __wbg_maprenderer_free: (a: number, b: number) => void;
     readonly __wbg_tileindex_free: (a: number, b: number) => void;
+    readonly building_view_policy: (a: number, b: number) => [number, number, number];
     readonly compose_camera: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly coverage_mask: (a: number, b: number, c: number, d: number) => [number, number];
+    readonly cpuinstances_byte_length: (a: number) => number;
+    readonly cpuinstances_count: (a: number) => number;
+    readonly cpuinstances_cpu_bytes: (a: number) => number;
+    readonly cpuinstances_new: (a: number, b: number, c: number, d: number, e: number) => [number, number, number];
     readonly cpumesh_byte_length: (a: number) => number;
     readonly cpumesh_cpu_bytes: (a: number) => number;
     readonly cpumesh_length: (a: number) => number;
@@ -97,6 +120,7 @@ export interface InitOutput {
     readonly maprenderer_render: (a: number, b: number, c: number) => [number, number, number];
     readonly maprenderer_render_map: (a: number, b: number, c: number, d: number, e: number) => [number, number, number];
     readonly maprenderer_resize: (a: number, b: number, c: number) => void;
+    readonly maprenderer_set_instance_tiles: (a: number, b: number, c: number, d: number) => [number, number, number];
     readonly maprenderer_set_layer_group: (a: number, b: number, c: number) => [number, number];
     readonly maprenderer_set_layer_occluder: (a: number, b: number, c: number) => [number, number];
     readonly maprenderer_set_layer_opacity: (a: number, b: number, c: number) => [number, number];
@@ -107,6 +131,7 @@ export interface InitOutput {
     readonly maprenderer_set_selected_features: (a: number, b: number, c: number) => [number, number];
     readonly maprenderer_stats: (a: number) => [number, number];
     readonly maprenderer_update_layer: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number];
+    readonly maprenderer_upload_cpu_instances: (a: number, b: number, c: number, d: number) => [number, number];
     readonly maprenderer_upload_cpu_layer: (a: number, b: number, c: number, d: number, e: number) => [number, number];
     readonly maprenderer_upload_layer: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number];
     readonly tileindex_cpu_bytes: (a: number) => number;
@@ -115,8 +140,8 @@ export interface InitOutput {
     readonly wasm_memory_bytes: () => number;
     readonly wasm_bindgen__convert__closures_____invoke__h0c2763978005ce60: (a: number, b: number, c: any, d: any) => void;
     readonly wasm_bindgen__convert__closures_____invoke__h42ce7dfe5b11e720: (a: number, b: number, c: any) => [number, number];
-    readonly wasm_bindgen__convert__closures_____invoke__h42ce7dfe5b11e720_42: (a: number, b: number, c: any) => [number, number];
-    readonly wasm_bindgen__convert__closures_____invoke__h42ce7dfe5b11e720_43: (a: number, b: number, c: any) => [number, number];
+    readonly wasm_bindgen__convert__closures_____invoke__h42ce7dfe5b11e720_49: (a: number, b: number, c: any) => [number, number];
+    readonly wasm_bindgen__convert__closures_____invoke__h42ce7dfe5b11e720_50: (a: number, b: number, c: any) => [number, number];
     readonly wasm_bindgen__convert__closures_____invoke__hd23dfb0583d52efd: (a: number, b: number, c: any) => [number, number];
     readonly wasm_bindgen__convert__closures_____invoke__h00ade1c8e5931b54: (a: number, b: number, c: any) => void;
     readonly __wbindgen_malloc: (a: number, b: number) => number;

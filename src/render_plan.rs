@@ -2,6 +2,7 @@
 #[derive(Clone, Copy, Debug)]
 pub struct Bounds { min: [f32;3], max: [f32;3] }
 impl Bounds {
+    pub fn from_extents(min: [f32;3], max: [f32;3]) -> Self { Self { min, max } }
     pub fn from_mesh(mesh: &[f32]) -> Self {
         let mut bounds=Self {min:[f32::INFINITY;3],max:[f32::NEG_INFINITY;3]};
         for v in mesh.chunks_exact(10) {for (i,value) in v.iter().enumerate().take(3) {

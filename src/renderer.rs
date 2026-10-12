@@ -4,6 +4,7 @@ use wgpu::util::DeviceExt;
 use std::sync::{Arc,atomic::{AtomicBool,Ordering}};
 use crate::frame_uniforms::{CAMERA_BYTES,LAYER_SETTINGS_BYTES,UniformCache};
 use crate::pass_plan::{PassPolicy,scene_passes};
+use crate::instances::{InstanceVisibility,CUBE_VERTEX_COUNT};
 
 const SELECTION_CAPACITY: usize = 1024;
 
@@ -17,6 +18,7 @@ struct RenderLayer {
     vertices: wgpu::Buffer,
     vertex_count: u32,
     draw_vertex_count: u32,
+    instances: Option<InstanceVisibility>,
     uniforms: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
     selection_flags: wgpu::Buffer,
@@ -41,6 +43,9 @@ pub struct MapRenderer {
     camera_cache: UniformCache<16>,
     config: wgpu::SurfaceConfiguration,
     pipeline: wgpu::RenderPipeline,
+    instance_pipeline: wgpu::RenderPipeline,
+    layer_layout: wgpu::BindGroupLayout,
+    cube: Option<wgpu::Buffer>,
     layers: Vec<RenderLayer>,
     depth: wgpu::TextureView,
     color: Option<wgpu::TextureView>,
@@ -67,12 +72,12 @@ fn attachment(device: &wgpu::Device, config: &wgpu::SurfaceConfiguration, depth:
     }).create_view(&Default::default())
 }
 
-use crate::gpu_pipeline::pipeline;
+use crate::gpu_pipeline::{layer_layout,pipeline_with_layout};
 
-fn layer_bind_group(device: &wgpu::Device, pipeline: &wgpu::RenderPipeline,
+fn layer_bind_group(device: &wgpu::Device, layout: &wgpu::BindGroupLayout,
     camera: &wgpu::Buffer, uniforms: &wgpu::Buffer, selection_flags: &wgpu::Buffer) -> wgpu::BindGroup {
     device.create_bind_group(&wgpu::BindGroupDescriptor {label:Some("Layer settings"),
-        layout:&pipeline.get_bind_group_layout(0),entries:&[
+        layout,entries:&[
             wgpu::BindGroupEntry {binding:0,resource:camera.as_entire_binding()},
             wgpu::BindGroupEntry {binding:1,resource:selection_flags.as_entire_binding()},
             wgpu::BindGroupEntry {binding:2,resource:uniforms.as_entire_binding()}]})
@@ -108,9 +113,9 @@ impl MapRenderer {
         let selection_flags=self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label:Some("Layer selected feature IDs"),contents:bytemuck::cast_slice(&flags),
             usage:wgpu::BufferUsages::STORAGE|wgpu::BufferUsages::COPY_DST });
-        let bind_group=layer_bind_group(&self.device,&self.pipeline,&self.camera_uniforms,&uniforms,&selection_flags);
+        let bind_group=layer_bind_group(&self.device,&self.layer_layout,&self.camera_uniforms,&uniforms,&selection_flags);
         let count=values.len() as u32;
-        let layer=RenderLayer {id,depth_group:id,occluder:false,in_view:true,bounds,last_settings:UniformCache::default(),vertices,vertex_count:count,draw_vertex_count:count,uniforms,bind_group,
+        let layer=RenderLayer {id,depth_group:id,occluder:false,in_view:true,bounds,last_settings:UniformCache::default(),vertices,vertex_count:count,draw_vertex_count:count,instances:None,uniforms,bind_group,
             selection_flags,selectable:id==10,
             visible:true,opacity:opacity.clamp(0.0,1.0),emissive,slope:false};
         self.remove_layer(id)?;
@@ -152,14 +157,16 @@ impl MapRenderer {
         let camera_uniforms=device.create_buffer(&wgpu::BufferDescriptor {label:Some("Shared map camera"),size:CAMERA_BYTES,
             usage:wgpu::BufferUsages::UNIFORM|wgpu::BufferUsages::COPY_DST,mapped_at_creation:false});
         let sample_count=4;
-        let pipeline=pipeline(&device,config.format,sample_count);
+        let layer_layout=layer_layout(&device);
+        let pipeline=pipeline_with_layout(&device,config.format,sample_count,&layer_layout,false);
+        let instance_pipeline=pipeline_with_layout(&device,config.format,sample_count,&layer_layout,true);
         let depth=attachment(&device,&config,true,sample_count);
         let color=Some(attachment(&device,&config,false,sample_count));
         if let Some(issue)=validation.pop().await {device.destroy();return Err(error(issue));}
         if device_lost.load(Ordering::Acquire) {
             device.destroy();return Err(error("3D 장치를 연결할 수 없습니다. 다시 연결해 주세요."));
         }
-        Ok(Self { surface,device,queue,camera_uniforms,camera_cache:UniformCache::default(),config,pipeline,layers:Vec::new(),depth,color,selected_features:Vec::new(),sample_count,device_lost,
+        Ok(Self { surface,device,queue,camera_uniforms,camera_cache:UniformCache::default(),config,pipeline,instance_pipeline,layer_layout,cube:None,layers:Vec::new(),depth,color,selected_features:Vec::new(),sample_count,device_lost,
             vertex_allocations:0,reused_writes:0,last_passes:0,last_culled:0,last_uniform_bytes:0,last_camera:None })
     }
 
@@ -175,10 +182,55 @@ impl MapRenderer {
         self.upload_validated(id,mesh.vertices(),mesh.bounds(),opacity,emissive)
     }
 
+    pub fn upload_cpu_instances(&mut self,id:u32,owner:&crate::CpuInstances,opacity:f32) -> Result<(),JsValue> {
+        self.ensure_device()?;
+        if !opacity.is_finite() || owner.byte_length() as u64>self.device.limits().max_buffer_size
+            || owner.count()>u32::MAX as usize/CUBE_VERTEX_COUNT as usize {
+            return Err(error("Overview instances exceed device limits"));
+        }
+        let vertices=self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label:Some("City overview instances"),contents:bytemuck::cast_slice(owner.instances()),usage:wgpu::BufferUsages::VERTEX});
+        let uniforms=self.device.create_buffer(&wgpu::BufferDescriptor {label:Some("Overview layer settings"),size:LAYER_SETTINGS_BYTES,
+            usage:wgpu::BufferUsages::UNIFORM|wgpu::BufferUsages::COPY_DST,mapped_at_creation:false});
+        let instances=InstanceVisibility::new(owner.tile_counts());
+        let selection_flags=self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label:Some("Overview source tile mask"),contents:bytemuck::cast_slice(instances.flags()),
+            usage:wgpu::BufferUsages::STORAGE|wgpu::BufferUsages::COPY_DST});
+        let bind_group=layer_bind_group(&self.device,&self.layer_layout,&self.camera_uniforms,&uniforms,&selection_flags);
+        if self.cube.is_none() {
+            self.cube=Some(self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label:Some("Shared overview unit cube"),contents:bytemuck::cast_slice(&crate::instances::cube_vertices()),usage:wgpu::BufferUsages::VERTEX}));
+        }
+        let layer=RenderLayer {id,depth_group:id,occluder:false,in_view:true,bounds:owner.bounds(),last_settings:UniformCache::default(),
+            vertices,vertex_count:owner.count() as u32*CUBE_VERTEX_COUNT,draw_vertex_count:0,instances:Some(instances),
+            uniforms,bind_group,selection_flags,selectable:false,visible:true,opacity:opacity.clamp(0.,1.),emissive:false,slope:false};
+        self.remove_layer(id)?;
+        self.layers.push(layer);self.layers.sort_by_key(|layer|(layer.depth_group,layer.id));
+        self.vertex_allocations=self.vertex_allocations.saturating_add(1);
+        Ok(())
+    }
+
+    pub fn set_instance_tiles(&mut self,id:u32,source_ids:&[u32]) -> Result<u32,JsValue> {
+        self.ensure_device()?;
+        let layer=self.layers.iter_mut().find(|layer|layer.id==id).ok_or_else(||error("Unknown overview layer"))?;
+        let instances=layer.instances.as_mut().ok_or_else(||error("Layer is not an overview instance layer"))?;
+        if instances.update(source_ids).map_err(error)? {
+            self.queue.write_buffer(&layer.selection_flags,0,bytemuck::cast_slice(instances.flags()));
+        }
+        let count=instances.visible();
+        // Masked boxes still run the vertex shader; statistics report that
+        // submitted work separately from the enabled instance count.
+        layer.draw_vertex_count=if count==0 {0} else {instances.total()*CUBE_VERTEX_COUNT};
+        Ok(count)
+    }
+
     pub fn update_layer(&mut self,id:u32,values:&[f32],opacity:f32,emissive:bool) -> Result<(),JsValue> {
         self.ensure_device()?;
         if values.is_empty() {return self.remove_layer(id);}
         let needed=self.validate_mesh(values,opacity)?;
+        if self.layers.iter().any(|layer|layer.id==id&&layer.instances.is_some()) {
+            return self.upload_layer(id,values,opacity,emissive);
+        }
         let Some(layer)=self.layers.iter_mut().find(|layer|layer.id==id) else {
             return self.upload_layer(id,values,opacity,emissive);
         };
@@ -236,6 +288,7 @@ impl MapRenderer {
             return Err(error("Selected tile feature ID exceeds capacity"));
         }
         let layer=self.layers.iter_mut().find(|layer|layer.id==id).ok_or_else(||error("Unknown layer"))?;
+        if layer.instances.is_some() {return Err(error("Overview tile masks are not building selection flags"));}
         let mut flags=vec![0u32;SELECTION_CAPACITY];
         for feature in ids {flags[*feature as usize]=1;}
         let bytes=bytemuck::cast_slice(&flags);
@@ -274,6 +327,7 @@ impl MapRenderer {
     pub fn set_layer_surface_style(&mut self,id:u32,vertex_limit:u32,slope:bool) -> Result<(),JsValue> {
         self.ensure_device()?;
         let layer=self.layers.iter_mut().find(|layer|layer.id==id).ok_or_else(||error("Unknown layer"))?;
+        if layer.instances.is_some() {return Err(error("Overview layers do not support terrain surface styles"));}
         layer.draw_vertex_count=vertex_limit.min(layer.vertex_count)/3*3;
         layer.slope=slope;Ok(())
     }
@@ -282,13 +336,11 @@ impl MapRenderer {
         self.ensure_device()?;
         if sample_count!=1 && sample_count!=4 {return Err(error("Map samples must be 1 or 4"));}
         if sample_count==self.sample_count {return Ok(());}
-        let pipeline=pipeline(&self.device,self.config.format,sample_count);
-        // Automatic layouts belong to their pipeline. Keep the mesh/uniform
-        // buffers but bind them to the replacement pipeline's layout.
-        for layer in &mut self.layers {
-            layer.bind_group=layer_bind_group(&self.device,&pipeline,&self.camera_uniforms,&layer.uniforms,&layer.selection_flags);
-        }
+        let pipeline=pipeline_with_layout(&self.device,self.config.format,sample_count,&self.layer_layout,false);
+        let instance_pipeline=pipeline_with_layout(&self.device,self.config.format,sample_count,&self.layer_layout,true);
+        // Explicit bindings are shared by both formats and MSAA variants.
         self.pipeline=pipeline;
+        self.instance_pipeline=instance_pipeline;
         self.depth=attachment(&self.device,&self.config,true,sample_count);
         self.color=if sample_count==4 {Some(attachment(&self.device,&self.config,false,sample_count))} else {None};
         self.sample_count=sample_count;Ok(())
@@ -309,7 +361,7 @@ impl MapRenderer {
     }
 
     pub fn stats(&self) -> Vec<u32> {
-        let bytes=self.layers.iter().fold(0u64,|sum,layer|sum.saturating_add(layer.vertices.size()));
+        let bytes=self.layers.iter().fold(self.cube.as_ref().map_or(0,wgpu::Buffer::size),|sum,layer|sum.saturating_add(layer.vertices.size()));
         let total=self.layers.iter().fold(0u64,|sum,layer|sum.saturating_add(layer.vertex_count as u64));
         let visible=self.layers.iter().filter(|layer|layer.drawable());
         let drawn=visible.clone().fold(0u64,|sum,layer|sum.saturating_add(layer.draw_vertex_count as u64));
@@ -318,7 +370,9 @@ impl MapRenderer {
             clamp(visible.count() as u64),self.sample_count,clamp(self.vertex_allocations),clamp(self.reused_writes),
             clamp(CAMERA_BYTES+self.layers.len() as u64*(LAYER_SETTINGS_BYTES+4096)),
             clamp(self.config.width as u64*self.config.height as u64*4*(self.sample_count as u64)*(1+u64::from(self.color.is_some()))),
-            self.last_passes,self.last_culled,self.last_uniform_bytes]
+            self.last_passes,self.last_culled,self.last_uniform_bytes,
+            clamp(self.layers.iter().filter_map(|layer|layer.instances.as_ref()).map(|instances|instances.total() as u64).sum()),
+            clamp(self.layers.iter().filter(|layer|layer.drawable()).filter_map(|layer|layer.instances.as_ref()).map(|instances|instances.visible() as u64).sum())]
     }
 
     pub fn resize(&mut self,width:u32,height:u32) {
@@ -379,10 +433,18 @@ impl MapRenderer {
                     depth_ops:policy.depth,stencil_ops:None}),
                 ..Default::default()
             });
-            self.last_passes+=1;pass.set_pipeline(&self.pipeline);
+            self.last_passes+=1;
             for layer in scene.layers.iter().filter(|layer|layer.drawable()) {
                 pass.set_bind_group(0,&layer.bind_group,&[]);
-                pass.set_vertex_buffer(0,layer.vertices.slice(..));pass.draw(0..layer.draw_vertex_count,0..1);
+                if let Some(instances)=&layer.instances {
+                    pass.set_pipeline(&self.instance_pipeline);
+                    pass.set_vertex_buffer(0,self.cube.as_ref().unwrap().slice(..));
+                    pass.set_vertex_buffer(1,layer.vertices.slice(..));
+                    pass.draw(0..CUBE_VERTEX_COUNT,0..instances.total());
+                } else {
+                    pass.set_pipeline(&self.pipeline);
+                    pass.set_vertex_buffer(0,layer.vertices.slice(..));pass.draw(0..layer.draw_vertex_count,0..1);
+                }
             }
         }
         // The last drawable group resolves MSAA. An empty frame still clears

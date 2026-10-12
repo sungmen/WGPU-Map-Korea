@@ -1,12 +1,18 @@
 /* tslint:disable */
 /* eslint-disable */
 export const memory: WebAssembly.Memory;
+export const __wbg_cpuinstances_free: (a: number, b: number) => void;
 export const __wbg_cpumesh_free: (a: number, b: number) => void;
 export const __wbg_groundfield_free: (a: number, b: number) => void;
 export const __wbg_maprenderer_free: (a: number, b: number) => void;
 export const __wbg_tileindex_free: (a: number, b: number) => void;
+export const building_view_policy: (a: number, b: number) => [number, number, number];
 export const compose_camera: (a: number, b: number, c: number, d: number) => [number, number, number, number];
 export const coverage_mask: (a: number, b: number, c: number, d: number) => [number, number];
+export const cpuinstances_byte_length: (a: number) => number;
+export const cpuinstances_count: (a: number) => number;
+export const cpuinstances_cpu_bytes: (a: number) => number;
+export const cpuinstances_new: (a: number, b: number, c: number, d: number, e: number) => [number, number, number];
 export const cpumesh_byte_length: (a: number) => number;
 export const cpumesh_cpu_bytes: (a: number) => number;
 export const cpumesh_length: (a: number) => number;
@@ -27,6 +33,7 @@ export const maprenderer_remove_layer: (a: number, b: number) => [number, number
 export const maprenderer_render: (a: number, b: number, c: number) => [number, number, number];
 export const maprenderer_render_map: (a: number, b: number, c: number, d: number, e: number) => [number, number, number];
 export const maprenderer_resize: (a: number, b: number, c: number) => void;
+export const maprenderer_set_instance_tiles: (a: number, b: number, c: number, d: number) => [number, number, number];
 export const maprenderer_set_layer_group: (a: number, b: number, c: number) => [number, number];
 export const maprenderer_set_layer_occluder: (a: number, b: number, c: number) => [number, number];
 export const maprenderer_set_layer_opacity: (a: number, b: number, c: number) => [number, number];
@@ -37,6 +44,7 @@ export const maprenderer_set_sample_count: (a: number, b: number) => [number, nu
 export const maprenderer_set_selected_features: (a: number, b: number, c: number) => [number, number];
 export const maprenderer_stats: (a: number) => [number, number];
 export const maprenderer_update_layer: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number];
+export const maprenderer_upload_cpu_instances: (a: number, b: number, c: number, d: number) => [number, number];
 export const maprenderer_upload_cpu_layer: (a: number, b: number, c: number, d: number, e: number) => [number, number];
 export const maprenderer_upload_layer: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number];
 export const tileindex_cpu_bytes: (a: number) => number;
@@ -45,8 +53,8 @@ export const tileindex_visible: (a: number, b: number, c: number, d: number, e: 
 export const wasm_memory_bytes: () => number;
 export const wasm_bindgen__convert__closures_____invoke__h0c2763978005ce60: (a: number, b: number, c: any, d: any) => void;
 export const wasm_bindgen__convert__closures_____invoke__h42ce7dfe5b11e720: (a: number, b: number, c: any) => [number, number];
-export const wasm_bindgen__convert__closures_____invoke__h42ce7dfe5b11e720_42: (a: number, b: number, c: any) => [number, number];
-export const wasm_bindgen__convert__closures_____invoke__h42ce7dfe5b11e720_43: (a: number, b: number, c: any) => [number, number];
+export const wasm_bindgen__convert__closures_____invoke__h42ce7dfe5b11e720_49: (a: number, b: number, c: any) => [number, number];
+export const wasm_bindgen__convert__closures_____invoke__h42ce7dfe5b11e720_50: (a: number, b: number, c: any) => [number, number];
 export const wasm_bindgen__convert__closures_____invoke__hd23dfb0583d52efd: (a: number, b: number, c: any) => [number, number];
 export const wasm_bindgen__convert__closures_____invoke__h00ade1c8e5931b54: (a: number, b: number, c: any) => void;
 export const __wbindgen_malloc: (a: number, b: number) => number;
