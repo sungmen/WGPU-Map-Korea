@@ -144,3 +144,39 @@ test('native geographic context rejects trailing, short, unaligned and oversized
  assert.equal(created,0);
  const good=createNativeGeo(module,new Uint8Array(36),meta,catalog,catalog);assert.equal(good.field.local(0,0),0);good.dispose();
 });
+
+test('actual WASM overview policy keeps city terrain coarse and supports 777 covered building sources',async()=>{
+ const module=await import('../dist/pkg/korea_map.js');
+ for(const [zoom,enabled,expected] of [[9,true,0],[10.8,true,0],[13,true,1],[14.299,true,1],[14.3,true,6],[14.3,false,1],[15.3,false,2]])
+  assert.equal(module.building_view_policy(zoom,enabled),expected);
+ assert.throws(()=>module.building_view_policy(NaN,true));
+ const bounds=new Float64Array(Array.from({length:777},()=>[0,0,1,1]).flat());
+ assert.deepEqual(Array.from(module.coverage_mask(bounds,new Float64Array([0,0,1,1]))),Array(777).fill(1));
+ assert.deepEqual(Array.from(module.coverage_mask(new Float64Array(5),new Float64Array(4))),[]);
+});
+
+test('real 48B WASM overview owners remain compact, validate admission and survive reset without downloading',async()=>{
+ const module=await import('../dist/pkg/korea_map.js');
+ const {importNativeInstances,validateNativeInstances}=await import('../dist/beta_2/native-resources.js');
+ const {createTileStream}=await import('../dist/beta_2/tile-stream.js');
+ const root=new URL('../dist/beta_2/',import.meta.url),catalog=JSON.parse(readFileSync(new URL('data/overview-catalog.json',root)));
+ const tile=catalog.tiles[20],descriptor=tile.lods.coarse,bytes=gunzipSync(readFileSync(new URL(descriptor.url,root)));
+ const resource=importNativeInstances(module,bytes,descriptor);
+ assert.equal(resource.mesh.instanceCount,tile.instanceCount);assert.equal(resource.mesh.byteLength,tile.instanceCount*48);
+ assert.ok(resource.cpuBytes>=bytes.length&&resource.cpuBytes<bytes.length+5000);validateNativeInstances(resource);
+ let downloads=0,uploads=0;
+ const stream=createTileStream({load:()=>{downloads++;return resource;},upload:()=>uploads++,remove:()=>{},
+  validateResource:validateNativeInstances,resourceBytes:r=>r.cpuBytes,disposeResource:r=>r.dispose()});
+ stream.update({tiles:[tile],bounds:tile.bounds,center:[0,0],lod:'coarse'});await stream.idle();
+ stream.resetGpu();assert.equal(downloads,1);assert.equal(uploads,2);assert.equal(resource.disposed,false);
+ stream.dispose();stream.dispose();assert.equal(resource.disposed,true);assert.throws(()=>validateNativeInstances(resource));
+ assert.throws(()=>importNativeInstances(module,bytes.subarray(1),descriptor));
+ assert.throws(()=>importNativeInstances(module,bytes,{...descriptor,instanceCount:tile.instanceCount+1}));
+ for(const offset of [0,16,32]){const bad=Uint8Array.from(bytes);new DataView(bad.buffer,bad.byteOffset).setFloat32(offset,NaN,true);assert.throws(()=>importNativeInstances(module,bad,descriptor));}
+ const bad=Uint8Array.from(bytes);new DataView(bad.buffer,bad.byteOffset).setUint32(44,1024,true);assert.throws(()=>importNativeInstances(module,bad,descriptor));
+ let resolve;const late=new Promise(r=>{resolve=r;});
+ const deferred=createTileStream({load:()=>late,upload:()=>assert.fail('released instance upload'),remove:()=>{},
+  validateResource:validateNativeInstances,disposeResource:r=>r.dispose()});
+ deferred.update({tiles:[tile],bounds:tile.bounds,center:[0,0],lod:'coarse'});await new Promise(r=>setImmediate(r));deferred.dispose();
+ const abandoned=importNativeInstances(module,bytes,descriptor);resolve(abandoned);await deferred.idle();assert.equal(abandoned.disposed,true);
+});
