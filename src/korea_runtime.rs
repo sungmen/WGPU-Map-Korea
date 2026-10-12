@@ -1,0 +1,3673 @@
+//! National quadtree streaming, peak reservations and screen admission.
+//!
+//! Browser code only fetches the requested payloads and reports lifecycle events.
+//! A ready parent is replaced only after all four child pages and resources are
+//! ready; failed or over-budget refinements retain that parent without retrying.
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+#[cfg(target_arch = "wasm32")]
+use wasm_bindgen::prelude::*;
+
+const MIB: u64 = 1024 * 1024;
+const PAGE_LIMIT: usize = 4 * 1024 * 1024;
+const INSTANCE_STRIDE: usize = 56;
+const PAGE_RESERVATION: u64 = 64 * 1024;
+const DETAIL_ZOOM: f64 = 14.3;
+const DETAIL_EXIT_ZOOM: f64 = 14.1;
+const VIEW_GUARD_BAND: f64 = 0.2;
+const MERCATOR_LATITUDE: f64 = 85.0511287798066;
+const EARTH_CIRCUMFERENCE: f64 = 2. * std::f64::consts::PI * 6_371_008.8;
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeLimits {
+    pub cpu_bytes: u64,
+    pub gpu_bytes: u64,
+    pub transient_bytes: u64,
+    pub network: usize,
+    pub decode: usize,
+    pub submitted_work: u64,
+}
+impl Default for RuntimeLimits {
+    fn default() -> Self {
+        Self {
+            cpu_bytes: 128 * MIB,
+            gpu_bytes: 96 * MIB,
+            transient_bytes: 32 * MIB,
+            network: 4,
+            decode: 1,
+            submitted_work: 2_000_000,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Payload {
+    pub url: String,
+    pub byte_length: u64,
+    #[serde(default)]
+    pub compressed_byte_length: u64,
+    #[serde(default)]
+    pub sha256: String,
+    #[serde(default)]
+    pub uncompressed_sha256: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NodeStub {
+    pub key: String,
+    pub origin: [f64; 3],
+    pub bounds: [f64; 4],
+    pub url: String,
+    #[serde(default)]
+    pub estimated_cpu_bytes: u64,
+    #[serde(default)]
+    pub estimated_gpu_bytes: u64,
+    #[serde(default)]
+    pub work: u64,
+    #[serde(default)]
+    pub page_bytes: u64,
+    #[serde(default)]
+    pub page_sha256: String,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RootManifest {
+    format_version: u32,
+    dataset_id: String,
+    bounds: [f64; 4],
+    roots: Vec<NodeStub>,
+    #[serde(default)]
+    subway: Vec<SubwayPage>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SubwayPage {
+    key: String,
+    origin: [f64; 3],
+    bounds: [f64; 4],
+    mesh: Payload,
+    #[serde(default)]
+    metadata: Option<Payload>,
+    cpu_bytes: u64,
+    gpu_bytes: u64,
+    transient_bytes: u64,
+    work: u64,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TerrainPage {
+    key: String,
+    vertices: Payload,
+    indices: Payload,
+    ground: Payload,
+    validity: Payload,
+    cpu_bytes: u64,
+    gpu_bytes: u64,
+    transient_bytes: u64,
+    work: u64,
+    #[serde(default = "default_grid_size")]
+    grid_size: u32,
+}
+fn default_grid_size() -> u32 {
+    129
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct OverviewPage {
+    key: String,
+    origin: [f64; 3],
+    bounds: [f64; 4],
+    instances: Payload,
+    metadata: Payload,
+    cpu_bytes: u64,
+    gpu_bytes: u64,
+    transient_bytes: u64,
+    work: u64,
+    instance_count: u32,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DetailPage {
+    key: String,
+    origin: [f64; 3],
+    bounds: [f64; 4],
+    mesh: Payload,
+    metadata: Payload,
+    #[serde(default)]
+    terrain_keys: Vec<String>,
+    cpu_bytes: u64,
+    gpu_bytes: u64,
+    transient_bytes: u64,
+    work: u64,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct NodePage {
+    format_version: u32,
+    #[serde(default)]
+    dataset_id: String,
+    key: String,
+    z: u32,
+    x: u32,
+    y: u32,
+    origin: [f64; 3],
+    bounds: [f64; 4],
+    #[serde(default)]
+    children: Vec<NodeStub>,
+    terrain: Option<TerrainPage>,
+    #[serde(default)]
+    overview: Vec<OverviewPage>,
+    #[serde(default)]
+    details: Vec<DetailPage>,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+enum Kind {
+    Page,
+    Terrain,
+    Overview,
+    Detail,
+    Subway,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct RequestedPayload {
+    pub role: String,
+    pub payload: Payload,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct ResourceSpec {
+    key: String,
+    kind: Kind,
+    node: String,
+    origin: [f64; 3],
+    bounds: [f64; 4],
+    payloads: Vec<RequestedPayload>,
+    terrain_keys: Vec<String>,
+    cpu: u64,
+    gpu: u64,
+    transient: u64,
+    work: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum State {
+    Dormant,
+    Reserved,
+    Requested,
+    Downloaded,
+    Decoding,
+    // A device reset keeps the CPU owner without reserving GPU memory until
+    // this view reaches the resource's terrain/dependency readiness stage.
+    CachedCpu,
+    Reupload,
+    Ready,
+    Failed,
+}
+impl State {
+    fn reserved(self) -> bool {
+        matches!(
+            self,
+            Self::Reserved | Self::Requested | Self::Downloaded | Self::Decoding | Self::Reupload
+        )
+    }
+}
+struct Resource {
+    spec: ResourceSpec,
+    state: State,
+    used_at: u64,
+}
+#[derive(Clone, Copy, Default)]
+struct BudgetNeed {
+    cpu: u64,
+    gpu: u64,
+}
+
+#[derive(Default, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeUsage {
+    /// Retained CPU ownership plus metadata/candidates, excluding reservations.
+    pub cpu_bytes: u64,
+    pub gpu_bytes: u64,
+    pub reserved_cpu_bytes: u64,
+    pub reserved_gpu_bytes: u64,
+    pub transient_bytes: u64,
+    pub network: usize,
+    pub decode: usize,
+    pub catalog_bytes: u64,
+    pub candidate_bytes: u64,
+    pub ground_bytes: u64,
+    pub selection_bytes: u64,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct View {
+    bounds: [f64; 4],
+    zoom: f64,
+    matrix: [f64; 16],
+    width: f64,
+    height: f64,
+    #[serde(default)]
+    other_work: u64,
+    #[serde(default = "yes")]
+    buildings: bool,
+    #[serde(default)]
+    subway: bool,
+}
+fn yes() -> bool {
+    true
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Request {
+    key: String,
+    kind: Kind,
+    node_key: String,
+    origin: [f64; 3],
+    bounds: [f64; 4],
+    payloads: Vec<RequestedPayload>,
+    cpu_bytes: u64,
+    gpu_bytes: u64,
+    transient_bytes: u64,
+    work: u64,
+}
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Plan {
+    render_nodes: Vec<String>,
+    render_resources: Vec<String>,
+    requests: Vec<Request>,
+    evictions: Vec<String>,
+    decode_ready: Vec<String>,
+    blocked: BTreeMap<String, String>,
+    base_work: u64,
+    usage: RuntimeUsage,
+    limits: RuntimeLimits,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BuildingMetadata {
+    global_id: String,
+    #[serde(default)]
+    min_height: f64,
+    render_height: f64,
+    #[serde(default)]
+    area_meters2: f64,
+    #[serde(default)]
+    detail_piece_keys: Vec<String>,
+    #[serde(default)]
+    terrain_keys: Vec<String>,
+}
+#[derive(Debug, Deserialize)]
+struct ChunkMetadata {
+    key: String,
+    origin: [f64; 3],
+    buildings: Vec<BuildingMetadata>,
+}
+struct Candidate {
+    meta: BuildingMetadata,
+    index: u32,
+    bounds: [f32; 4],
+    floor: [f32; 4],
+    roof: [f32; 4],
+}
+struct CandidateChunk {
+    origin: [f64; 3],
+    candidates: Vec<Candidate>,
+    cpu_bytes: u64,
+}
+struct GroundChunk {
+    origin: [f64; 3],
+    bounds: [f64; 4],
+    values: Vec<f32>,
+    validity: Vec<u8>,
+    cpu_bytes: u64,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AdmissionChunk {
+    key: String,
+    indices: Vec<u32>,
+    global_ids: Vec<String>,
+}
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Admission {
+    chunks: Vec<AdmissionChunk>,
+    count: u64,
+    submitted_work: u64,
+    selected_ids: Vec<String>,
+}
+struct Ranked<'a> {
+    chunk: &'a str,
+    candidate: &'a Candidate,
+    size: f64,
+    cell: usize,
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
+pub struct KoreaRuntime {
+    limits: RuntimeLimits,
+    dataset_id: String,
+    roots: Vec<String>,
+    subway_keys: Vec<String>,
+    stubs: BTreeMap<String, NodeStub>,
+    nodes: BTreeMap<String, NodePage>,
+    node_catalog_bytes: BTreeMap<String, u64>,
+    resources: BTreeMap<String, Resource>,
+    candidates: BTreeMap<String, CandidateChunk>,
+    grounds: BTreeMap<String, GroundChunk>,
+    blocked: BTreeMap<String, String>,
+    selected: BTreeSet<String>,
+    rendering: BTreeSet<String>,
+    protected_nodes: BTreeSet<String>,
+    refined_nodes: BTreeSet<String>,
+    budget_needs: BTreeMap<String, BudgetNeed>,
+    lod_target: Option<u32>,
+    details_active: bool,
+    catalog_bytes: u64,
+    tick: u64,
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
+impl KoreaRuntime {
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(constructor))]
+    pub fn new() -> Self {
+        Self::with_limits(RuntimeLimits::default())
+    }
+
+    pub fn register_manifest_json(&mut self, json: &str) -> Result<(), String> {
+        check_json_size(json)?;
+        let manifest: RootManifest = serde_json::from_str(json).map_err(json_error)?;
+        if manifest.format_version != 2
+            || manifest.dataset_id.is_empty()
+            || !valid_bounds(&manifest.bounds)
+            || manifest.roots.is_empty()
+        {
+            return Err("Invalid national root manifest".into());
+        }
+        if !self.dataset_id.is_empty() {
+            return Err("Create a new runtime for a new manifest".into());
+        }
+        let mut keys = BTreeSet::new();
+        for stub in &manifest.roots {
+            validate_stub(stub)?;
+            if parse_key(&stub.key)?.0 != 7 || !keys.insert(stub.key.clone()) {
+                return Err("Root nodes must have unique z7 keys".into());
+            }
+        }
+        let subway_specs = manifest.subway.iter().map(subway_spec).collect::<Vec<_>>();
+        let mut resource_keys = BTreeSet::new();
+        for spec in &subway_specs {
+            validate_spec(spec, &self.limits)?;
+            if !resource_keys.insert(spec.key.clone())
+                || !valid_origin(&spec.origin)
+                || !valid_bounds(&spec.bounds)
+                || spec.payloads[0].payload.byte_length > PAGE_LIMIT as u64
+                || !spec.payloads[0].payload.byte_length.is_multiple_of(28 * 3)
+                || spec.work != spec.payloads[0].payload.byte_length / 28
+            {
+                return Err("Invalid national subway resource contract".into());
+            }
+        }
+        let bytes = manifest.roots.iter().map(stub_bytes).sum::<u64>()
+            + manifest.dataset_id.capacity() as u64
+            + keys.len() as u64 * 96
+            + subway_specs.iter().map(spec_bytes).sum::<u64>();
+        self.check_owned_addition(bytes)?;
+        self.catalog_bytes += bytes;
+        self.dataset_id = manifest.dataset_id;
+        self.roots = manifest.roots.iter().map(|s| s.key.clone()).collect();
+        for stub in manifest.roots {
+            self.stubs.insert(stub.key.clone(), stub);
+        }
+        for spec in subway_specs {
+            self.subway_keys.push(spec.key.clone());
+            self.resources.insert(
+                spec.key.clone(),
+                Resource {
+                    spec,
+                    state: State::Dormant,
+                    used_at: self.tick,
+                },
+            );
+        }
+        Ok(())
+    }
+
+    pub fn register_node_json(&mut self, json: &str) -> Result<(), String> {
+        check_json_size(json)?;
+        let node: NodePage = serde_json::from_str(json).map_err(json_error)?;
+        validate_node(&node)?;
+        if !node.dataset_id.is_empty() && node.dataset_id != self.dataset_id {
+            return Err("National node belongs to a different dataset version".into());
+        }
+        let stub = self
+            .stubs
+            .get(&node.key)
+            .ok_or("Unrequested national node page")?;
+        if stub.origin != node.origin || stub.bounds != node.bounds {
+            return Err("Node page origin/bounds differ from its declared stub".into());
+        }
+        if self.nodes.contains_key(&node.key) {
+            return Ok(());
+        }
+        let specs = node_specs(&node);
+        for spec in &specs {
+            validate_spec(spec, &self.limits)?;
+            if self
+                .resources
+                .get(&spec.key)
+                .is_some_and(|r| r.spec != *spec)
+            {
+                return Err(format!("Conflicting resource key {}", spec.key));
+            }
+        }
+        for child in &node.children {
+            if self.stubs.get(&child.key).is_some_and(|s| {
+                s.origin != child.origin || s.bounds != child.bounds || s.url != child.url
+            }) {
+                return Err("Conflicting child page stub".into());
+            }
+        }
+        // Account retained catalog structures, rather than treating file size as
+        // a cap for the process or WASM reserved linear memory.
+        let bytes = node_bytes(&node)
+            + specs.iter().map(spec_bytes).sum::<u64>()
+            + node
+                .children
+                .iter()
+                .filter(|c| !self.stubs.contains_key(&c.key))
+                .map(stub_bytes)
+                .sum::<u64>();
+        let old_page_cpu = self
+            .resources
+            .get(&page_key(&node.key))
+            .filter(|r| r.state == State::Ready)
+            .map_or(0, |r| r.spec.cpu);
+        self.check_owned_addition(bytes.saturating_sub(old_page_cpu))?;
+        if let Some(page) = self.resources.remove(&page_key(&node.key)) {
+            self.catalog_bytes = self.catalog_bytes.saturating_sub(spec_bytes(&page.spec));
+        }
+        self.catalog_bytes += bytes;
+        self.node_catalog_bytes.insert(node.key.clone(), bytes);
+        for child in &node.children {
+            self.stubs.insert(child.key.clone(), child.clone());
+        }
+        for spec in specs {
+            self.resources.entry(spec.key.clone()).or_insert(Resource {
+                spec,
+                state: State::Dormant,
+                used_at: self.tick,
+            });
+        }
+        self.nodes.insert(node.key.clone(), node);
+        Ok(())
+    }
+
+    /// Packed 56-byte records are read here only to retain the small priority
+    /// metadata and actual displayed floor/roof. The owning CpuInstancesV2 is
+    /// held by the renderer adapter; admission returns its source indices.
+    pub fn register_candidates_json(&mut self, json: &str, packed: &[u8]) -> Result<u32, String> {
+        check_json_size(json)?;
+        if packed.len() > PAGE_LIMIT || !packed.len().is_multiple_of(INSTANCE_STRIDE) {
+            return Err("Invalid overview candidate chunk size".into());
+        }
+        let metadata: ChunkMetadata = serde_json::from_str(json).map_err(json_error)?;
+        if metadata.key.is_empty()
+            || !valid_origin(&metadata.origin)
+            || metadata.buildings.len().checked_mul(INSTANCE_STRIDE) != Some(packed.len())
+        {
+            return Err("Candidate metadata and packed instance counts differ".into());
+        }
+        let resource = self
+            .resources
+            .get(&metadata.key)
+            .ok_or("Unknown overview resource")?;
+        if resource.spec.kind != Kind::Overview || resource.spec.origin != metadata.origin {
+            return Err("Candidate origin differs from overview resource".into());
+        }
+        let mut ids = BTreeSet::new();
+        let mut slots = BTreeSet::new();
+        let mut candidates = Vec::with_capacity(metadata.buildings.len());
+        for (index, (mut meta, raw)) in metadata
+            .buildings
+            .into_iter()
+            .zip(packed.chunks_exact(INSTANCE_STRIDE))
+            .enumerate()
+        {
+            let f = |n: usize| f32::from_le_bytes(raw[n * 4..n * 4 + 4].try_into().unwrap());
+            let bounds: [f32; 4] = std::array::from_fn(f);
+            let floor: [f32; 4] = std::array::from_fn(|i| f(i + 4));
+            let roof: [f32; 4] = std::array::from_fn(|i| f(i + 8));
+            let slot = u32::from_le_bytes(raw[52..56].try_into().unwrap());
+            if meta.global_id.is_empty()
+                || !ids.insert(meta.global_id.clone())
+                || !meta.min_height.is_finite()
+                || !meta.render_height.is_finite()
+                || meta.min_height < 0.
+                || meta.render_height <= meta.min_height
+                || !meta.area_meters2.is_finite()
+                || meta.area_meters2 < 0.
+                || bounds
+                    .iter()
+                    .chain(&floor)
+                    .chain(&roof)
+                    .any(|v| !v.is_finite())
+                || bounds[0] >= bounds[2]
+                || bounds[1] >= bounds[3]
+                || (0..4).any(|i| floor[i] >= roof[i])
+                || slot == 0
+                || slot > 1023
+                || meta
+                    .detail_piece_keys
+                    .iter()
+                    .chain(&meta.terrain_keys)
+                    .any(|key| key.is_empty())
+            {
+                return Err("Invalid overview candidate geometry or canonical identity".into());
+            }
+            slots.insert(slot);
+            if meta.area_meters2 == 0. {
+                let y = metadata.origin[2] + (bounds[1] as f64 + bounds[3] as f64) * 0.5;
+                let latitude = (std::f64::consts::PI * (1. - 2. * y)).sinh().atan();
+                let meter_scale = EARTH_CIRCUMFERENCE * latitude.cos();
+                meta.area_meters2 = (bounds[2] - bounds[0]) as f64
+                    * (bounds[3] - bounds[1]) as f64
+                    * meter_scale
+                    * meter_scale;
+            }
+            candidates.push(Candidate {
+                meta,
+                index: index as u32,
+                bounds,
+                floor,
+                roof,
+            });
+        }
+        if slots.len() > 1023 {
+            return Err("Too many source slots in one chunk".into());
+        }
+        let cpu_bytes = candidates.capacity() as u64 * std::mem::size_of::<Candidate>() as u64
+            + candidates.iter().map(candidate_string_bytes).sum::<u64>()
+            + 128;
+        let previous = self
+            .candidates
+            .get(&metadata.key)
+            .map_or(0, |c| c.cpu_bytes);
+        self.check_resource_owned_addition(&metadata.key, cpu_bytes.saturating_sub(previous))?;
+        let count = candidates.len() as u32;
+        self.candidates.insert(
+            metadata.key,
+            CandidateChunk {
+                origin: metadata.origin,
+                candidates,
+                cpu_bytes,
+            },
+        );
+        Ok(count)
+    }
+
+    pub fn unregister_candidates(&mut self, key: &str) {
+        self.candidates.remove(key);
+    }
+
+    pub fn register_ground(
+        &mut self,
+        key: &str,
+        origin: &[f64],
+        bounds: &[f64],
+        values: Vec<f32>,
+        validity: Vec<u8>,
+    ) -> Result<(), String> {
+        let origin: [f64; 3] = origin.try_into().map_err(|_| "Invalid ground origin")?;
+        let bounds: [f64; 4] = bounds.try_into().map_err(|_| "Invalid ground bounds")?;
+        let resource = self.resources.get(key).ok_or("Unknown ground resource")?;
+        if resource.spec.kind != Kind::Terrain
+            || resource.spec.origin != origin
+            || resource.spec.bounds != bounds
+            || values.len() != 129 * 129
+            || validity.len() != values.len()
+            || values
+                .iter()
+                .zip(&validity)
+                .any(|(v, valid)| *valid > 1 || (*valid == 1 && !v.is_finite()))
+        {
+            return Err("Invalid ground validity/grid or resource coordinates".into());
+        }
+        let bytes = values.capacity() as u64 * 4
+            + validity.capacity() as u64
+            + std::mem::size_of::<GroundChunk>() as u64
+            + key.len() as u64
+            + 96;
+        let previous = self.grounds.get(key).map_or(0, |g| g.cpu_bytes);
+        self.check_resource_owned_addition(key, bytes.saturating_sub(previous))?;
+        self.grounds.insert(
+            key.to_owned(),
+            GroundChunk {
+                origin,
+                bounds,
+                values,
+                validity,
+                cpu_bytes: bytes,
+            },
+        );
+        Ok(())
+    }
+
+    /// Samples only the surfaces submitted in the current render plan. Invalid
+    /// DSM cells remain missing; skirts never participate in ground sampling.
+    pub fn sample_ground_json(&self, lon: f64, lat: f64) -> Result<String, String> {
+        let p = mercator_from_lng_lat(lon, lat)?;
+        for (key, ground) in &self.grounds {
+            if !self.rendering.contains(key)
+                || !self.resource_ready(key)
+                || p[0] < ground.bounds[0]
+                || p[0] > ground.bounds[2]
+                || p[1] < ground.bounds[1]
+                || p[1] > ground.bounds[3]
+            {
+                continue;
+            }
+            let column = (p[0] - ground.origin[0]) / (ground.bounds[2] - ground.bounds[0]) * 128.;
+            let row = (p[1] - ground.origin[2]) / (ground.bounds[3] - ground.bounds[1]) * 128.;
+            let x = (column.floor() as usize).min(127);
+            let y = (row.floor() as usize).min(127);
+            let fx = column - x as f64;
+            let fz = row - y as f64;
+            let nw = y * 129 + x;
+            let sw = nw + 129;
+            let ne = nw + 1;
+            let se = sw + 1;
+            let (indices, weights) = if fx + fz <= 1. {
+                ([nw, sw, ne], [1. - fx - fz, fz, fx])
+            } else {
+                ([ne, sw, se], [1. - fz, 1. - fx, fx + fz - 1.])
+            };
+            if indices.iter().any(|i| ground.validity[*i] == 0) {
+                continue;
+            }
+            let height = (0..3)
+                .map(|i| ground.values[indices[i]] as f64 * weights[i])
+                .sum::<f64>();
+            return serde_json::to_string(&serde_json::json!({"terrainKey":key,"mercatorHeight":height,
+                "heightMeters":height*EARTH_CIRCUMFERENCE*lat.to_radians().cos(),"source":"Copernicus GLO-30 DSM"})).map_err(json_error);
+        }
+        Ok("null".into())
+    }
+
+    pub fn plan_view_json(&mut self, json: &str) -> Result<String, String> {
+        let view = parse_view(json)?;
+        if view.other_work > self.limits.submitted_work {
+            return Err("Other enabled layers exceed submitted work budget".into());
+        }
+        self.tick = self.tick.wrapping_add(1);
+        let target = self.update_lod_target(view.zoom);
+        if !view.buildings || view.zoom < DETAIL_EXIT_ZOOM {
+            self.details_active = false;
+        } else if view.zoom >= DETAIL_ZOOM {
+            self.details_active = true;
+        }
+        // Camera rotation changes the visible bounds without changing scale.
+        // Keep nearby terrain/detail dependencies ready so a tiny bounds shift
+        // does not replace a complete detailed building with an overview box.
+        let mut hierarchy_view = view.clone();
+        hierarchy_view.bounds = padded_bounds(view.bounds, VIEW_GUARD_BAND);
+        self.discard_inactive_budget_blocks(&hierarchy_view);
+        let mut roots = self.roots.clone();
+        roots.sort_by(|a, b| {
+            bounds_screen_distance(self.stubs[a].bounds, &view)
+                .total_cmp(&bounds_screen_distance(self.stubs[b].bounds, &view))
+                .then_with(|| a.cmp(b))
+        });
+        let mut render = BTreeSet::new();
+        let mut wanted = BTreeSet::new();
+        for key in roots {
+            if self
+                .stubs
+                .get(&key)
+                .is_some_and(|s| intersects(&s.bounds, &hierarchy_view.bounds))
+            {
+                self.collect_node(&key, target, &hierarchy_view, &mut render, &mut wanted)?;
+            }
+        }
+        self.balance_neighbors(&mut render);
+        let mut subway_work = 0u64;
+        let mut subway_resources = BTreeSet::new();
+        if view.subway {
+            let keys = self
+                .subway_keys
+                .iter()
+                .filter(|key| {
+                    self.resources
+                        .get(*key)
+                        .is_some_and(|r| intersects(&r.spec.bounds, &view.bounds))
+                })
+                .cloned()
+                .collect::<Vec<_>>();
+            self.reserve_group(&keys, "subway");
+            for key in keys {
+                wanted.insert(key.clone());
+                if let Some(resource) = self.resources.get(&key)
+                    && resource.state == State::Ready
+                    && view
+                        .other_work
+                        .saturating_add(subway_work)
+                        .saturating_add(resource.spec.work)
+                        <= self.limits.submitted_work
+                {
+                    subway_work += resource.spec.work;
+                    subway_resources.insert(key);
+                }
+            }
+        }
+        self.bound_terrain_work(&mut render, view.other_work.saturating_add(subway_work));
+        let mut render_resources = BTreeSet::new();
+        render_resources.extend(subway_resources);
+        let mut base_work = view.other_work.saturating_add(subway_work);
+        for key in &render {
+            if let Some(node) = self.nodes.get(key) {
+                if let Some(terrain) = &node.terrain {
+                    render_resources.insert(terrain.key.clone());
+                    base_work = base_work.saturating_add(terrain.work);
+                }
+                if view.buildings {
+                    for overview in &node.overview {
+                        if self.resource_ready(&overview.key) {
+                            render_resources.insert(overview.key.clone());
+                        }
+                    }
+                }
+            }
+        }
+        if self.details_active {
+            let selected_pieces = if self.selected.is_empty() {
+                BTreeSet::new()
+            } else {
+                self.candidates
+                    .values()
+                    .flat_map(|chunk| &chunk.candidates)
+                    .filter(|candidate| self.selected.contains(&candidate.meta.global_id))
+                    .flat_map(|candidate| candidate.meta.detail_piece_keys.iter().cloned())
+                    .collect::<BTreeSet<_>>()
+            };
+            let mut details = Vec::new();
+            for key in &render {
+                if let Some(node) = self.nodes.get(key) {
+                    for detail in &node.details {
+                        if intersects(&detail.bounds, &hierarchy_view.bounds) {
+                            details.push(detail.key.clone());
+                        }
+                    }
+                }
+            }
+            details.sort_by(|a, b| {
+                let a_resource = &self.resources[a];
+                let b_resource = &self.resources[b];
+                // Preserve a selected building's complete piece group first,
+                // then shapes submitted in the preceding frame. A ready but
+                // previously hidden chunk must not displace those shapes when
+                // an orbit introduces another terrain tile into the budget.
+                selected_pieces
+                    .contains(b)
+                    .cmp(&selected_pieces.contains(a))
+                    .then_with(|| self.rendering.contains(b).cmp(&self.rendering.contains(a)))
+                    .then_with(|| {
+                        (b_resource.state == State::Ready).cmp(&(a_resource.state == State::Ready))
+                    })
+                    .then_with(|| {
+                        bounds_screen_distance(a_resource.spec.bounds, &view)
+                            .total_cmp(&bounds_screen_distance(b_resource.spec.bounds, &view))
+                    })
+                    .then_with(|| a.cmp(b))
+            });
+            for key in details {
+                let Some(resource) = self.resources.get(&key) else {
+                    continue;
+                };
+                let terrain = resource.spec.terrain_keys.clone();
+                if !terrain
+                    .iter()
+                    .all(|t| self.resource_ready(t) && render_resources.contains(t))
+                {
+                    continue;
+                }
+                wanted.insert(key.clone());
+                if resource.state == State::Ready {
+                    let work = resource.spec.work;
+                    if base_work.saturating_add(work) <= self.limits.submitted_work {
+                        base_work += work;
+                        render_resources.insert(key.clone());
+                    }
+                } else {
+                    self.reserve_group(std::slice::from_ref(&key), &format!("detail:{key}"));
+                }
+            }
+        }
+        self.rendering = render_resources.clone();
+        self.protected_nodes = render.clone();
+        for key in &wanted {
+            if let Some(resource) = self.resources.get(key)
+                && parse_key(&resource.spec.node).is_ok()
+            {
+                self.protected_nodes.insert(resource.spec.node.clone());
+            }
+        }
+        for key in &render {
+            if let Ok((z, x, y)) = parse_key(key) {
+                for parent_z in 7..z {
+                    self.protected_nodes.insert(ancestor_key(z, x, y, parent_z));
+                }
+            }
+        }
+        for key in &render_resources {
+            if let Some(r) = self.resources.get_mut(key) {
+                r.used_at = self.tick;
+            }
+        }
+        // Cancel reservations for branches outside this view before reserving
+        // another view on the next call. No active request is silently dropped:
+        // return its key so the adapter can abort and release its buffers.
+        let evictions = self.eviction_candidates(&wanted, &render_resources, &hierarchy_view);
+        let requests = self.start_requests(&wanted);
+        let decode_ready = self
+            .resources
+            .iter()
+            .filter_map(|(k, r)| {
+                matches!(r.state, State::Downloaded | State::Reupload).then_some(k.clone())
+            })
+            .collect();
+        let plan = Plan {
+            render_nodes: render.into_iter().collect(),
+            render_resources: render_resources.into_iter().collect(),
+            requests,
+            evictions,
+            decode_ready,
+            blocked: self.blocked.clone(),
+            base_work,
+            usage: self.usage(),
+            limits: self.limits,
+        };
+        serde_json::to_string(&plan).map_err(json_error)
+    }
+
+    pub fn mark_downloaded(&mut self, key: &str) -> Result<(), String> {
+        let r = self.resources.get_mut(key).ok_or("Unknown resource")?;
+        if r.state != State::Requested {
+            return Err("Resource is not an active request".into());
+        }
+        r.state = State::Downloaded;
+        Ok(())
+    }
+
+    pub fn begin_decode(&mut self, key: &str) -> Result<bool, String> {
+        if self.usage().decode >= self.limits.decode {
+            return Ok(false);
+        }
+        let r = self.resources.get_mut(key).ok_or("Unknown resource")?;
+        if r.state != State::Downloaded {
+            return Err("Resource has not finished downloading".into());
+        }
+        r.state = State::Decoding;
+        Ok(true)
+    }
+
+    /// Report measured Rust ownership and uploaded geometry/index bytes. A
+    /// resource cannot exceed its reservation without another budget check.
+    pub fn mark_resource_ready(
+        &mut self,
+        key: &str,
+        cpu_bytes: f64,
+        gpu_bytes: f64,
+    ) -> Result<(), String> {
+        let cpu_bytes = safe_bytes(cpu_bytes)?;
+        let gpu_bytes = safe_bytes(gpu_bytes)?;
+        let r = self.resources.get(key).ok_or("Unknown resource")?;
+        if !r.state.reserved() {
+            return Err("Resource is not reserved".into());
+        }
+        let old_cpu = if r.state == State::Reupload {
+            r.spec.cpu
+        } else {
+            r.spec.cpu.saturating_sub(self.resource_aux_cpu(key))
+        };
+        let old_gpu = r.spec.gpu;
+        let usage = self.usage();
+        if usage
+            .cpu_bytes
+            .saturating_add(usage.reserved_cpu_bytes)
+            .saturating_sub(old_cpu)
+            .saturating_add(cpu_bytes)
+            > self.limits.cpu_bytes
+            || usage
+                .gpu_bytes
+                .saturating_add(usage.reserved_gpu_bytes)
+                .saturating_sub(old_gpu)
+                .saturating_add(gpu_bytes)
+                > self.limits.gpu_bytes
+        {
+            return Err("Measured resource ownership exceeds reserved memory budget".into());
+        }
+        let r = self.resources.get_mut(key).unwrap();
+        r.spec.cpu = cpu_bytes;
+        r.spec.gpu = gpu_bytes;
+        r.state = State::Ready;
+        r.used_at = self.tick;
+        Ok(())
+    }
+
+    /// Compacted overview uploads change with the view while their full CPU
+    /// owners stay cached. The shared GPU cap includes this new allocation.
+    pub fn update_ready_gpu_bytes(&mut self, key: &str, gpu_bytes: f64) -> Result<(), String> {
+        let gpu_bytes = safe_bytes(gpu_bytes)?;
+        let resource = self.resources.get(key).ok_or("Unknown resource")?;
+        if resource.state != State::Ready {
+            return Err("Resource has not been uploaded".into());
+        }
+        let usage = self.usage();
+        if usage
+            .gpu_bytes
+            .saturating_add(usage.reserved_gpu_bytes)
+            .saturating_sub(resource.spec.gpu)
+            .saturating_add(gpu_bytes)
+            > self.limits.gpu_bytes
+        {
+            return Err("Compacted upload exceeds shared GPU memory budget".into());
+        }
+        self.resources.get_mut(key).unwrap().spec.gpu = gpu_bytes;
+        Ok(())
+    }
+
+    pub fn mark_resource_failed(&mut self, key: &str, reason: &str) -> Result<(), String> {
+        let r = self.resources.get_mut(key).ok_or("Unknown resource")?;
+        r.state = State::Failed;
+        self.candidates.remove(key);
+        self.grounds.remove(key);
+        self.blocked
+            .insert(r.spec.node.clone(), format!("failed:{reason}"));
+        Ok(())
+    }
+
+    pub fn cancel_resource(&mut self, key: &str) -> Result<(), String> {
+        let r = self.resources.get_mut(key).ok_or("Unknown resource")?;
+        if r.state == State::Ready {
+            return Err("Ready resources must be evicted explicitly".into());
+        }
+        r.state = State::Failed;
+        self.blocked.insert(r.spec.node.clone(), "cancelled".into());
+        Ok(())
+    }
+
+    /// Call only after the adapter has destroyed the GPU layer and CPU owner.
+    /// Canonical selection is intentionally independent of resource lifetime.
+    pub fn evict_resource(&mut self, key: &str) -> Result<(), String> {
+        if self.rendering.contains(key) {
+            return Err("Cannot evict a currently rendered resource".into());
+        }
+        let r = self.resources.get_mut(key).ok_or("Unknown resource")?;
+        r.state = State::Dormant;
+        self.candidates.remove(key);
+        self.grounds.remove(key);
+        self.blocked.retain(|_, reason| reason != "budget");
+        self.budget_needs.clear();
+        self.prune_dormant_catalog();
+        Ok(())
+    }
+
+    pub fn retry_failed(&mut self) {
+        for r in self.resources.values_mut() {
+            if r.state == State::Failed {
+                r.state = State::Dormant;
+            }
+        }
+        self.blocked.clear();
+        self.budget_needs.clear();
+    }
+
+    /// The adapter retains CPU owners and reuploads decodeReady entries after
+    /// acquiring a replacement device. No network request or selection reset.
+    pub fn gpu_reset(&mut self) {
+        for resource in self.resources.values_mut() {
+            if resource.state == State::Ready && resource.spec.kind != Kind::Page {
+                resource.state = State::CachedCpu;
+            }
+        }
+        self.rendering.clear();
+        self.protected_nodes.clear();
+        self.blocked.clear();
+        self.budget_needs.clear();
+    }
+
+    pub fn usage_json(&self) -> Result<String, String> {
+        serde_json::to_string(&self.usage()).map_err(json_error)
+    }
+
+    pub fn toggle_selection(&mut self, global_id: &str) -> Result<bool, String> {
+        if global_id.is_empty() || global_id.len() > 256 {
+            return Err("Invalid canonical building identity".into());
+        }
+        if self.selected.remove(global_id) {
+            Ok(false)
+        } else {
+            self.check_owned_addition(global_id.len() as u64 + 96)?;
+            self.selected.insert(global_id.to_owned());
+            Ok(true)
+        }
+    }
+    pub fn clear_selection(&mut self) {
+        self.selected.clear();
+    }
+    pub fn selection_json(&self) -> Result<String, String> {
+        serde_json::to_string(&self.selected).map_err(json_error)
+    }
+
+    pub fn admit_overview_json(&self, json: &str, other_work: f64) -> Result<String, String> {
+        let other_work = safe_bytes(other_work)?;
+        if other_work > self.limits.submitted_work {
+            return Err("Other enabled layers exceed submitted work budget".into());
+        }
+        let view = parse_view(json)?;
+        let remaining = self.limits.submitted_work.saturating_sub(other_work);
+        let capacity = (remaining / 36) as usize;
+        let mut cells: [Vec<Ranked<'_>>; 64] = std::array::from_fn(|_| Vec::new());
+        for (key, chunk) in &self.candidates {
+            if !view.buildings || !self.rendering.contains(key) || !self.resource_ready(key) {
+                continue;
+            }
+            for candidate in &chunk.candidates {
+                // A ready but non-submitted detailed piece must not hide its
+                // overview. Every required piece and terrain dependency must
+                // be part of the actual frame or retained surface.
+                if self.details_active && self.detail_complete(&candidate.meta) {
+                    continue;
+                }
+                if let Some((size, cell)) = projected_priority(candidate, chunk.origin, &view) {
+                    cells[cell].push(Ranked {
+                        chunk: key,
+                        candidate,
+                        size,
+                        cell,
+                    });
+                }
+            }
+        }
+        for cell in &mut cells {
+            cell.sort_by(rank_cmp);
+        }
+        let quota = capacity / 64;
+        let mut admitted = Vec::with_capacity(capacity.min(cells.iter().map(Vec::len).sum()));
+        let mut remainder = Vec::new();
+        for cell in cells {
+            let take = quota.min(cell.len());
+            for (index, candidate) in cell.into_iter().enumerate() {
+                if index < take {
+                    admitted.push(candidate);
+                } else {
+                    remainder.push(candidate);
+                }
+            }
+        }
+        // Empty cells give their unused quota to occupied cells. The global ID
+        // tie-breaker makes repeated pans/frames and hash iteration stable.
+        remainder.sort_by(rank_cmp);
+        admitted.extend(
+            remainder
+                .into_iter()
+                .take(capacity.saturating_sub(admitted.len())),
+        );
+        let mut chunks: BTreeMap<String, Vec<(u32, String)>> = BTreeMap::new();
+        let mut unique = BTreeSet::new();
+        for ranked in admitted {
+            if unique.insert(ranked.candidate.meta.global_id.clone()) {
+                chunks.entry(ranked.chunk.to_owned()).or_default().push((
+                    ranked.candidate.index,
+                    ranked.candidate.meta.global_id.clone(),
+                ));
+            }
+        }
+        let count = unique.len() as u64;
+        let chunks = chunks
+            .into_iter()
+            .map(|(key, mut entries)| {
+                entries.sort_by_key(|e| e.0);
+                AdmissionChunk {
+                    key,
+                    indices: entries.iter().map(|e| e.0).collect(),
+                    global_ids: entries.into_iter().map(|e| e.1).collect(),
+                }
+            })
+            .collect();
+        let result = Admission {
+            chunks,
+            count,
+            submitted_work: other_work.saturating_add(count * 36),
+            selected_ids: self.selected.iter().cloned().collect(),
+        };
+        serde_json::to_string(&result).map_err(json_error)
+    }
+}
+
+impl Default for KoreaRuntime {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl KoreaRuntime {
+    pub fn with_limits(limits: RuntimeLimits) -> Self {
+        Self {
+            limits,
+            dataset_id: String::new(),
+            roots: Vec::new(),
+            subway_keys: Vec::new(),
+            stubs: BTreeMap::new(),
+            nodes: BTreeMap::new(),
+            node_catalog_bytes: BTreeMap::new(),
+            resources: BTreeMap::new(),
+            candidates: BTreeMap::new(),
+            grounds: BTreeMap::new(),
+            blocked: BTreeMap::new(),
+            selected: BTreeSet::new(),
+            rendering: BTreeSet::new(),
+            protected_nodes: BTreeSet::new(),
+            refined_nodes: BTreeSet::new(),
+            budget_needs: BTreeMap::new(),
+            lod_target: None,
+            details_active: false,
+            catalog_bytes: 0,
+            tick: 0,
+        }
+    }
+
+    fn usage(&self) -> RuntimeUsage {
+        let candidate_bytes = self.candidates.values().map(|c| c.cpu_bytes).sum::<u64>();
+        let ground_bytes = self.grounds.values().map(|g| g.cpu_bytes).sum::<u64>();
+        let selection_bytes = self
+            .selected
+            .iter()
+            .map(|id| id.capacity() as u64 + 96)
+            .sum::<u64>();
+        let mut usage = RuntimeUsage {
+            cpu_bytes: self.catalog_bytes + candidate_bytes + ground_bytes + selection_bytes,
+            catalog_bytes: self.catalog_bytes,
+            candidate_bytes,
+            ground_bytes,
+            selection_bytes,
+            ..RuntimeUsage::default()
+        };
+        for r in self.resources.values() {
+            if r.state == State::Ready {
+                usage.cpu_bytes = usage.cpu_bytes.saturating_add(r.spec.cpu);
+                usage.gpu_bytes = usage.gpu_bytes.saturating_add(r.spec.gpu);
+            } else if matches!(r.state, State::CachedCpu | State::Reupload) {
+                usage.cpu_bytes = usage.cpu_bytes.saturating_add(r.spec.cpu);
+                if r.state == State::Reupload {
+                    usage.reserved_gpu_bytes = usage.reserved_gpu_bytes.saturating_add(r.spec.gpu);
+                }
+            } else if r.state.reserved() {
+                // The descriptor reserves the complete decoded resource,
+                // including future native candidate/ground ownership. As that
+                // ownership is registered, consume its reservation instead of
+                // charging the same bytes a second time at the decode peak.
+                usage.reserved_cpu_bytes = usage.reserved_cpu_bytes.saturating_add(
+                    r.spec
+                        .cpu
+                        .saturating_sub(self.resource_aux_cpu(&r.spec.key)),
+                );
+                usage.reserved_gpu_bytes = usage.reserved_gpu_bytes.saturating_add(r.spec.gpu);
+                if !matches!(r.state, State::Reserved | State::Reupload) {
+                    usage.transient_bytes = usage.transient_bytes.saturating_add(r.spec.transient);
+                }
+            }
+            if r.state == State::Requested {
+                usage.network += 1;
+            }
+            if r.state == State::Decoding {
+                usage.decode += 1;
+            }
+        }
+        usage
+    }
+
+    fn check_owned_addition(&self, bytes: u64) -> Result<(), String> {
+        let usage = self.usage();
+        if usage
+            .cpu_bytes
+            .saturating_add(usage.reserved_cpu_bytes)
+            .saturating_add(bytes)
+            > self.limits.cpu_bytes
+        {
+            return Err("Retained national catalog/candidate data exceeds owned CPU budget".into());
+        }
+        Ok(())
+    }
+
+    fn resource_aux_cpu(&self, key: &str) -> u64 {
+        self.candidates
+            .get(key)
+            .map_or(0, |c| c.cpu_bytes)
+            .saturating_add(self.grounds.get(key).map_or(0, |g| g.cpu_bytes))
+    }
+
+    fn check_resource_owned_addition(&self, key: &str, bytes: u64) -> Result<(), String> {
+        let credit = self.resources.get(key).map_or(0, |resource| {
+            if matches!(
+                resource.state,
+                State::Reserved | State::Requested | State::Downloaded | State::Decoding
+            ) {
+                resource
+                    .spec
+                    .cpu
+                    .saturating_sub(self.resource_aux_cpu(key))
+                    .min(bytes)
+            } else {
+                0
+            }
+        });
+        self.check_owned_addition(bytes.saturating_sub(credit))
+    }
+
+    fn resource_ready(&self, key: &str) -> bool {
+        self.resources
+            .get(key)
+            .is_some_and(|r| r.state == State::Ready)
+    }
+    fn node_ready(&self, key: &str) -> bool {
+        self.nodes.get(key).is_some_and(|node| {
+            node_resources(node)
+                .iter()
+                .all(|key| self.resource_ready(key))
+        })
+    }
+    fn node_surface_ready(&self, key: &str) -> bool {
+        self.nodes.get(key).is_some_and(|node| {
+            node.terrain
+                .as_ref()
+                .is_none_or(|terrain| self.resource_ready(&terrain.key))
+        })
+    }
+    fn coverage_ready(&self, key: &str, target: u32) -> bool {
+        let Some(node) = self.nodes.get(key) else {
+            return false;
+        };
+        self.node_ready(key)
+            || (node.z < target
+                && !node.children.is_empty()
+                && node
+                    .children
+                    .iter()
+                    .all(|child| self.coverage_ready(&child.key, target)))
+    }
+    fn viewport_coverage_ready(&self, key: &str, target: u32, view: &View) -> bool {
+        let Some(node) = self.nodes.get(key) else {
+            return false;
+        };
+        self.node_ready(key)
+            || (node.z < target
+                && self.refined_nodes.contains(key)
+                && !node.children.is_empty()
+                && node
+                    .children
+                    .iter()
+                    .filter(|child| intersects(&child.bounds, &view.bounds))
+                    .all(|child| self.viewport_coverage_ready(&child.key, target, view)))
+    }
+    fn retain_coverage(&self, key: &str, target: u32, wanted: &mut BTreeSet<String>) {
+        let Some(node) = self.nodes.get(key) else {
+            return;
+        };
+        if self.node_ready(key) {
+            wanted.extend(node_resources(node));
+        } else if node.z < target && !node.children.is_empty() {
+            if let Some(terrain) = &node.terrain
+                && self.resource_ready(&terrain.key)
+            {
+                wanted.insert(terrain.key.clone());
+            }
+            for child in &node.children {
+                self.retain_coverage(&child.key, target, wanted);
+            }
+        }
+    }
+    fn retain_viewport_coverage(
+        &self,
+        key: &str,
+        target: u32,
+        view: &View,
+        wanted: &mut BTreeSet<String>,
+    ) {
+        let Some(node) = self.nodes.get(key) else {
+            return;
+        };
+        if self.node_ready(key) {
+            wanted.extend(node_resources(node));
+        } else if node.z < target && self.refined_nodes.contains(key) {
+            if let Some(terrain) = &node.terrain
+                && self.resource_ready(&terrain.key)
+            {
+                wanted.insert(terrain.key.clone());
+            }
+            for child in &node.children {
+                if intersects(&child.bounds, &view.bounds) {
+                    self.retain_viewport_coverage(&child.key, target, view, wanted);
+                }
+            }
+        }
+    }
+    fn update_lod_target(&mut self, zoom: f64) -> u32 {
+        let mut target = self
+            .lod_target
+            .unwrap_or((zoom.floor() as i32).clamp(7, 13) as u32);
+        while target < 13 && zoom >= target as f64 + 1.15 {
+            target += 1;
+        }
+        while target > 7 && zoom < target as f64 - 0.15 {
+            target -= 1;
+        }
+        self.lod_target = Some(target);
+        target
+    }
+    fn detail_complete(&self, meta: &BuildingMetadata) -> bool {
+        !meta.detail_piece_keys.is_empty()
+            && meta
+                .detail_piece_keys
+                .iter()
+                .all(|k| self.resource_ready(k) && self.rendering.contains(k))
+            && meta
+                .terrain_keys
+                .iter()
+                .all(|k| self.resource_ready(k) && self.rendering.contains(k))
+    }
+
+    fn ensure_page(&mut self, key: &str) -> Result<String, String> {
+        let page_key = page_key(key);
+        if !self.resources.contains_key(&page_key) {
+            let stub = self.stubs.get(key).ok_or("Missing quadtree node stub")?;
+            let page_bytes = if stub.page_bytes == 0 {
+                PAGE_RESERVATION
+            } else {
+                stub.page_bytes
+            };
+            if page_bytes > PAGE_LIMIT as u64 {
+                return Err("National node page exceeds page limit".into());
+            }
+            let spec = ResourceSpec {
+                key: page_key.clone(),
+                kind: Kind::Page,
+                node: key.to_owned(),
+                origin: stub.origin,
+                bounds: stub.bounds,
+                payloads: vec![RequestedPayload {
+                    role: "page".into(),
+                    payload: Payload {
+                        url: stub.url.clone(),
+                        byte_length: page_bytes,
+                        compressed_byte_length: page_bytes,
+                        sha256: stub.page_sha256.clone(),
+                        uncompressed_sha256: String::new(),
+                    },
+                }],
+                terrain_keys: Vec::new(),
+                cpu: 0,
+                gpu: 0,
+                // JS raw+UTF16 text, WASM UTF8 handoff and parsing temporary.
+                transient: page_bytes.saturating_mul(6),
+                work: 0,
+            };
+            let bytes = spec_bytes(&spec);
+            self.check_owned_addition(bytes)?;
+            self.catalog_bytes += bytes;
+            self.resources.insert(
+                page_key.clone(),
+                Resource {
+                    spec,
+                    state: State::Dormant,
+                    used_at: self.tick,
+                },
+            );
+        }
+        Ok(page_key)
+    }
+
+    fn collect_node(
+        &mut self,
+        key: &str,
+        target: u32,
+        view: &View,
+        render: &mut BTreeSet<String>,
+        wanted: &mut BTreeSet<String>,
+    ) -> Result<(), String> {
+        if !self.nodes.contains_key(key) {
+            let page = self.ensure_page(key)?;
+            self.reserve_group(std::slice::from_ref(&page), key);
+            wanted.insert(page);
+            return Ok(());
+        }
+        let node = self.nodes.get(key).unwrap();
+        let mut children = node.children.clone();
+        let z = node.z;
+        let activated = self.refined_nodes.contains(key);
+        let children_ready = if activated {
+            children
+                .iter()
+                .filter(|child| intersects(&child.bounds, &view.bounds))
+                .all(|child| self.viewport_coverage_ready(&child.key, target, view))
+        } else {
+            children
+                .iter()
+                .all(|child| self.coverage_ready(&child.key, target))
+        };
+        // A completed child coverage no longer depends on its parent's large
+        // overview owner. Check it before parent readiness, otherwise evicting
+        // an unused parent restarts the entire refinement/download sequence.
+        if z < target && !children.is_empty() && (children_ready || activated) {
+            // Keep the small ancestor terrain for work/neighbor coarsening,
+            // while the children replace the ancestor overview allocation.
+            if let Some(terrain) = &node.terrain
+                && self.resource_ready(&terrain.key)
+            {
+                wanted.insert(terrain.key.clone());
+            }
+            if !activated {
+                let bytes = key.len() as u64 + 96;
+                self.check_owned_addition(bytes)?;
+                self.catalog_bytes += bytes;
+                self.refined_nodes.insert(key.to_owned());
+            }
+            children.sort_by(|a, b| {
+                bounds_screen_distance(a.bounds, view)
+                    .total_cmp(&bounds_screen_distance(b.bounds, view))
+                    .then_with(|| a.key.cmp(&b.key))
+            });
+            for child in children {
+                if intersects(&child.bounds, &view.bounds) {
+                    // After the first complete four-child switch, a widened
+                    // camera footprint may include an evicted sibling again.
+                    // Restore that sibling locally; never replace already
+                    // displayed nearby descendants with the entire ancestor.
+                    self.collect_node(&child.key, target, view, render, wanted)?;
+                }
+            }
+            return Ok(());
+        }
+        if !self.node_ready(key) {
+            let keys = node_resources(node);
+            self.reserve_group(&keys, key);
+            wanted.extend(keys);
+            if self.node_surface_ready(key) {
+                render.insert(key.to_owned());
+            }
+            return Ok(());
+        }
+        let parent_resources = node_resources(node);
+        wanted.extend(parent_resources);
+        if z >= target
+            || children.is_empty()
+            || self
+                .blocked
+                .get(key)
+                .is_some_and(|reason| reason != "budget")
+        {
+            render.insert(key.to_owned());
+            return Ok(());
+        }
+        let needed_children = children
+            .iter()
+            .filter(|child| !activated || intersects(&child.bounds, &view.bounds))
+            .collect::<Vec<_>>();
+        if needed_children
+            .iter()
+            .any(|c| !self.nodes.contains_key(&c.key))
+        {
+            let mut pages = Vec::new();
+            for child in &needed_children {
+                if !self.nodes.contains_key(&child.key) {
+                    pages.push(self.ensure_page(&child.key)?);
+                }
+            }
+            self.reserve_group(&pages, key);
+            wanted.extend(pages);
+            render.insert(key.to_owned());
+            return Ok(());
+        }
+        if !children_ready {
+            let mut keys = Vec::new();
+            for child in &needed_children {
+                if activated && self.viewport_coverage_ready(&child.key, target, view) {
+                    self.retain_viewport_coverage(&child.key, target, view, wanted);
+                } else if self.coverage_ready(&child.key, target) {
+                    self.retain_coverage(&child.key, target, wanted);
+                } else {
+                    keys.extend(node_resources(self.nodes.get(&child.key).unwrap()));
+                }
+            }
+            self.reserve_group(&keys, key);
+            wanted.extend(keys);
+            render.insert(key.to_owned());
+            return Ok(());
+        }
+        // The complete coverage path above handles the actual switch. A child
+        // group cannot become ready in the middle of this synchronous plan.
+        Ok(())
+    }
+
+    fn reserve_group(&mut self, keys: &[String], branch: &str) -> bool {
+        if self.blocked.contains_key(branch) {
+            return false;
+        }
+        let unique: BTreeSet<&String> = keys.iter().collect();
+        let mut cpu = 0u64;
+        let mut gpu = 0u64;
+        for key in &unique {
+            let Some(r) = self.resources.get(*key) else {
+                self.blocked.insert(branch.to_owned(), "dependency".into());
+                return false;
+            };
+            if r.state == State::Failed {
+                self.blocked
+                    .insert(branch.to_owned(), "failed:dependency".into());
+                return false;
+            }
+            if r.state == State::Dormant {
+                cpu = cpu.saturating_add(r.spec.cpu);
+                gpu = gpu.saturating_add(r.spec.gpu);
+            } else if r.state == State::CachedCpu {
+                gpu = gpu.saturating_add(r.spec.gpu);
+            }
+        }
+        let usage = self.usage();
+        if usage
+            .cpu_bytes
+            .saturating_add(usage.reserved_cpu_bytes)
+            .saturating_add(cpu)
+            > self.limits.cpu_bytes
+            || usage
+                .gpu_bytes
+                .saturating_add(usage.reserved_gpu_bytes)
+                .saturating_add(gpu)
+                > self.limits.gpu_bytes
+        {
+            self.blocked.insert(branch.to_owned(), "budget".into());
+            self.budget_needs
+                .insert(branch.to_owned(), BudgetNeed { cpu, gpu });
+            return false;
+        }
+        self.budget_needs.remove(branch);
+        for key in unique {
+            if let Some(r) = self.resources.get_mut(key) {
+                match r.state {
+                    State::Dormant => r.state = State::Reserved,
+                    State::CachedCpu => r.state = State::Reupload,
+                    _ => {}
+                }
+            }
+        }
+        true
+    }
+
+    fn start_requests(&mut self, wanted: &BTreeSet<String>) -> Vec<Request> {
+        let active = self.usage().network;
+        let count = self.limits.network.saturating_sub(active);
+        let mut transient = self.usage().transient_bytes;
+        let mut requests = Vec::new();
+        for r in self
+            .resources
+            .values_mut()
+            .filter(|r| r.state == State::Reserved && wanted.contains(&r.spec.key))
+        {
+            if requests.len() >= count {
+                break;
+            }
+            if transient.saturating_add(r.spec.transient) > self.limits.transient_bytes {
+                continue;
+            }
+            transient += r.spec.transient;
+            r.state = State::Requested;
+            requests.push(Request {
+                key: r.spec.key.clone(),
+                kind: r.spec.kind,
+                node_key: r.spec.node.clone(),
+                origin: r.spec.origin,
+                bounds: r.spec.bounds,
+                payloads: r.spec.payloads.clone(),
+                cpu_bytes: r.spec.cpu,
+                gpu_bytes: r.spec.gpu,
+                transient_bytes: r.spec.transient,
+                work: r.spec.work,
+            });
+        }
+        requests
+    }
+
+    fn eviction_candidates(
+        &self,
+        wanted: &BTreeSet<String>,
+        render: &BTreeSet<String>,
+        view: &View,
+    ) -> Vec<String> {
+        let usage = self.usage();
+        let pressure = usage.cpu_bytes + usage.reserved_cpu_bytes > self.limits.cpu_bytes * 3 / 4
+            || usage.gpu_bytes + usage.reserved_gpu_bytes > self.limits.gpu_bytes * 3 / 4;
+        let needed_cpu = self
+            .budget_needs
+            .values()
+            .map(|need| {
+                usage
+                    .cpu_bytes
+                    .saturating_add(usage.reserved_cpu_bytes)
+                    .saturating_add(need.cpu)
+                    .saturating_sub(self.limits.cpu_bytes)
+            })
+            .max()
+            .unwrap_or(0);
+        let needed_gpu = self
+            .budget_needs
+            .values()
+            .map(|need| {
+                usage
+                    .gpu_bytes
+                    .saturating_add(usage.reserved_gpu_bytes)
+                    .saturating_add(need.gpu)
+                    .saturating_sub(self.limits.gpu_bytes)
+            })
+            .max()
+            .unwrap_or(0);
+        let budget_pressure = needed_cpu > 0 || needed_gpu > 0;
+        let mut candidates = self
+            .resources
+            .iter()
+            .filter(|(key, r)| {
+                !wanted.contains(*key)
+                    && !render.contains(*key)
+                    && (r.state.reserved()
+                        || ((pressure || budget_pressure) && r.state == State::Ready)
+                        || ((pressure || budget_pressure)
+                            && r.state == State::CachedCpu
+                            && !self.cached_cpu_needed(r, view)))
+            })
+            .map(|(key, r)| (r.used_at, key.clone()))
+            .collect::<Vec<_>>();
+        candidates.sort();
+        let mut released_cpu = 0u64;
+        let mut released_gpu = 0u64;
+        let mut evictions = Vec::new();
+        for (_, key) in candidates {
+            let resource = &self.resources[&key];
+            if !pressure
+                && !resource.state.reserved()
+                && released_cpu >= needed_cpu
+                && released_gpu >= needed_gpu
+            {
+                continue;
+            }
+            let auxiliary_cpu = self.resource_aux_cpu(&key);
+            let owned_cpu = if matches!(
+                resource.state,
+                State::Reserved | State::Requested | State::Downloaded | State::Decoding
+            ) {
+                // Decoded auxiliary ownership consumes this reservation;
+                // evicting it cannot release that same memory twice.
+                resource.spec.cpu.max(auxiliary_cpu)
+            } else {
+                resource.spec.cpu.saturating_add(auxiliary_cpu)
+            };
+            released_cpu = released_cpu.saturating_add(owned_cpu);
+            if resource.state != State::CachedCpu {
+                released_gpu = released_gpu.saturating_add(resource.spec.gpu);
+            }
+            evictions.push(key);
+        }
+        evictions
+    }
+
+    fn discard_inactive_budget_blocks(&mut self, view: &View) {
+        let usage = self.usage();
+        let discard = self
+            .budget_needs
+            .iter()
+            .filter_map(|(branch, need)| {
+                let intersects_view = if branch == "subway" {
+                    view.subway
+                } else if let Some(spec) = branch
+                    .strip_prefix("detail:")
+                    .and_then(|key| self.resources.get(key).map(|r| &r.spec))
+                {
+                    self.details_active && intersects(&spec.bounds, &view.bounds)
+                } else {
+                    self.stubs
+                        .get(branch)
+                        .is_some_and(|stub| intersects(&stub.bounds, &view.bounds))
+                };
+                let fits = usage
+                    .cpu_bytes
+                    .saturating_add(usage.reserved_cpu_bytes)
+                    .saturating_add(need.cpu)
+                    <= self.limits.cpu_bytes
+                    && usage
+                        .gpu_bytes
+                        .saturating_add(usage.reserved_gpu_bytes)
+                        .saturating_add(need.gpu)
+                        <= self.limits.gpu_bytes;
+                (!intersects_view || fits).then_some(branch.clone())
+            })
+            .collect::<Vec<_>>();
+        for branch in discard {
+            self.budget_needs.remove(&branch);
+            if self
+                .blocked
+                .get(&branch)
+                .is_some_and(|reason| reason == "budget")
+            {
+                self.blocked.remove(&branch);
+            }
+        }
+    }
+
+    fn cached_cpu_needed(&self, resource: &Resource, view: &View) -> bool {
+        if resource.spec.kind == Kind::Subway {
+            return view.subway && intersects(&resource.spec.bounds, &view.bounds);
+        }
+        let Ok((z, x, y)) = parse_key(&resource.spec.node) else {
+            return false;
+        };
+        let target = self
+            .lod_target
+            .unwrap_or((view.zoom.floor() as i32).clamp(7, 13) as u32);
+        if z > target {
+            return false;
+        }
+        if resource.spec.kind == Kind::Detail {
+            return view.buildings
+                && self.details_active
+                && intersects(&resource.spec.bounds, &view.bounds);
+        }
+        // Refinement is atomic across four siblings. An out-of-view child's
+        // terrain/overview remains a dependency while its parent intersects
+        // the view, even before that parent has been reuploaded.
+        let bounds = if z > 7 {
+            self.stubs
+                .get(&ancestor_key(z, x, y, z - 1))
+                .map_or(&resource.spec.bounds, |stub| &stub.bounds)
+        } else {
+            &resource.spec.bounds
+        };
+        intersects(bounds, &view.bounds)
+    }
+
+    fn prune_dormant_catalog(&mut self) {
+        loop {
+            let candidate = self
+                .nodes
+                .iter()
+                .find(|(key, node)| {
+                    !self.protected_nodes.contains(*key)
+                        && node.children.iter().all(|c| {
+                            !self.nodes.contains_key(&c.key)
+                                && self
+                                    .resources
+                                    .get(&page_key(&c.key))
+                                    .is_none_or(|r| !r.state.reserved())
+                        })
+                        && node_specs(node).iter().all(|s| {
+                            self.resources
+                                .get(&s.key)
+                                .is_none_or(|r| matches!(r.state, State::Dormant | State::Failed))
+                        })
+                })
+                .map(|(key, _)| key.clone());
+            let Some(key) = candidate else {
+                break;
+            };
+            let node = self.nodes.remove(&key).unwrap();
+            if self.refined_nodes.remove(&key) {
+                self.catalog_bytes = self.catalog_bytes.saturating_sub(key.len() as u64 + 96);
+            }
+            self.budget_needs.remove(&key);
+            self.blocked.remove(&key);
+            for spec in node_specs(&node) {
+                self.resources.remove(&spec.key);
+                self.candidates.remove(&spec.key);
+                self.grounds.remove(&spec.key);
+            }
+            for child in &node.children {
+                self.stubs.remove(&child.key);
+                if let Some(page) = self.resources.remove(&page_key(&child.key)) {
+                    self.catalog_bytes = self.catalog_bytes.saturating_sub(spec_bytes(&page.spec));
+                }
+            }
+            if let Some(bytes) = self.node_catalog_bytes.remove(&key) {
+                self.catalog_bytes = self.catalog_bytes.saturating_sub(bytes);
+            }
+        }
+    }
+
+    fn balance_neighbors(&self, render: &mut BTreeSet<String>) {
+        loop {
+            let keys = render.iter().cloned().collect::<Vec<_>>();
+            let mut replace = None;
+            let mut omit = None;
+            'pairs: for (i, a) in keys.iter().enumerate() {
+                let Some(na) = self.nodes.get(a) else {
+                    continue;
+                };
+                for b in keys.iter().skip(i + 1) {
+                    let Some(nb) = self.nodes.get(b) else {
+                        continue;
+                    };
+                    if na.z.abs_diff(nb.z) > 1 && adjacent(&na.bounds, &nb.bounds) {
+                        let (fine, coarse) = if na.z > nb.z { (na, nb) } else { (nb, na) };
+                        for z in (7..=coarse.z + 1).rev() {
+                            let ancestor = ancestor_key(fine.z, fine.x, fine.y, z);
+                            if self.node_surface_ready(&ancestor) {
+                                replace = Some(ancestor);
+                                break 'pairs;
+                            }
+                        }
+                        omit = Some(fine.key.clone());
+                        break 'pairs;
+                    }
+                }
+            }
+            if let Some(ancestor) = replace {
+                render.retain(|key| !is_descendant(key, &ancestor));
+                render.insert(ancestor);
+            } else if let Some(key) = omit {
+                render.remove(&key);
+            } else {
+                break;
+            }
+        }
+    }
+
+    fn bound_terrain_work(&self, render: &mut BTreeSet<String>, other_work: u64) {
+        loop {
+            let work = render
+                .iter()
+                .filter_map(|k| self.nodes.get(k))
+                .filter_map(|n| n.terrain.as_ref())
+                .fold(other_work, |sum, t| sum.saturating_add(t.work));
+            if work <= self.limits.submitted_work {
+                break;
+            }
+            let deepest = render
+                .iter()
+                .filter_map(|k| self.nodes.get(k))
+                .filter(|n| n.z > 7)
+                .max_by_key(|n| (n.z, n.x, n.y));
+            let Some(node) = deepest else {
+                if let Some(root) = render.iter().next_back().cloned() {
+                    render.remove(&root);
+                    continue;
+                }
+                break;
+            };
+            let parent = ancestor_key(node.z, node.x, node.y, node.z - 1);
+            if !self.node_surface_ready(&parent) {
+                // Missing coarser terrain must never permit an over-budget
+                // submission. Keep the 2D basemap in that area until a later
+                // plan can restore a coarser surface.
+                let key = node.key.clone();
+                render.remove(&key);
+                continue;
+            }
+            render.retain(|key| !is_descendant(key, &parent));
+            render.insert(parent);
+            self.balance_neighbors(render);
+        }
+    }
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
+pub fn mercator_from_lng_lat(lon: f64, lat: f64) -> Result<Vec<f64>, String> {
+    if !lon.is_finite() || !lat.is_finite() || lon.abs() > 180. || lat.abs() > MERCATOR_LATITUDE {
+        return Err("Invalid WGS84 coordinate".into());
+    }
+    Ok(vec![
+        (lon + 180.) / 360.,
+        (1. - (std::f64::consts::FRAC_PI_4 + lat.to_radians() / 2.)
+            .tan()
+            .ln()
+            / std::f64::consts::PI)
+            / 2.,
+    ])
+}
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
+pub fn lng_lat_from_mercator(x: f64, y: f64) -> Result<Vec<f64>, String> {
+    if !x.is_finite() || !y.is_finite() || !(0. ..=1.).contains(&x) || !(0. ..=1.).contains(&y) {
+        return Err("Invalid normalized Mercator coordinate".into());
+    }
+    Ok(vec![
+        x * 360. - 180.,
+        (std::f64::consts::PI * (1. - 2. * y))
+            .sinh()
+            .atan()
+            .to_degrees(),
+    ])
+}
+
+fn parse_view(json: &str) -> Result<View, String> {
+    check_json_size(json)?;
+    let view: View = serde_json::from_str(json).map_err(json_error)?;
+    if !valid_bounds(&view.bounds)
+        || !view.zoom.is_finite()
+        || !(0. ..=24.).contains(&view.zoom)
+        || view.matrix.iter().any(|v| !v.is_finite())
+        || !view.width.is_finite()
+        || !view.height.is_finite()
+        || view.width <= 0.
+        || view.height <= 0.
+        || view.width > 32_768.
+        || view.height > 32_768.
+    {
+        return Err("Invalid national map view".into());
+    }
+    Ok(view)
+}
+fn padded_bounds(bounds: [f64; 4], fraction: f64) -> [f64; 4] {
+    let dx = (bounds[2] - bounds[0]) * fraction;
+    let dy = (bounds[3] - bounds[1]) * fraction;
+    [
+        (bounds[0] - dx).max(0.),
+        (bounds[1] - dy).max(0.),
+        (bounds[2] + dx).min(1.),
+        (bounds[3] + dy).min(1.),
+    ]
+}
+fn bounds_screen_distance(bounds: [f64; 4], view: &View) -> f64 {
+    let position = [
+        (bounds[0] + bounds[2]) * 0.5,
+        (bounds[1] + bounds[3]) * 0.5,
+        0.,
+        1.,
+    ];
+    let clip: [f64; 4] = std::array::from_fn(|row| {
+        (0..4)
+            .map(|column| view.matrix[column * 4 + row] * position[column])
+            .sum()
+    });
+    if clip[3] <= 1e-10 || clip.iter().any(|value| !value.is_finite()) {
+        return f64::INFINITY;
+    }
+    let x = clip[0] / clip[3] * view.width;
+    let y = clip[1] / clip[3] * view.height;
+    x * x + y * y
+}
+fn json_error(error: impl std::fmt::Display) -> String {
+    format!("Invalid national JSON: {error}")
+}
+fn check_json_size(json: &str) -> Result<(), String> {
+    if json.is_empty() || json.len() > PAGE_LIMIT {
+        Err("National JSON page exceeds bounded page limit".into())
+    } else {
+        Ok(())
+    }
+}
+fn safe_bytes(value: f64) -> Result<u64, String> {
+    if !value.is_finite() || value < 0. || value.fract() != 0. || value > 9_007_199_254_740_991. {
+        Err("Invalid exact integer byte/work count".into())
+    } else {
+        Ok(value as u64)
+    }
+}
+fn page_key(key: &str) -> String {
+    format!("page:{key}")
+}
+fn valid_origin(origin: &[f64; 3]) -> bool {
+    origin.iter().all(|v| v.is_finite())
+        && (0. ..=1.).contains(&origin[0])
+        && (0. ..=1.).contains(&origin[2])
+}
+fn valid_bounds(b: &[f64; 4]) -> bool {
+    b.iter().all(|v| v.is_finite())
+        && b[0] >= 0.
+        && b[1] >= 0.
+        && b[2] <= 1.
+        && b[3] <= 1.
+        && b[0] < b[2]
+        && b[1] < b[3]
+}
+fn intersects(a: &[f64; 4], b: &[f64; 4]) -> bool {
+    a[0] <= b[2] && a[2] >= b[0] && a[1] <= b[3] && a[3] >= b[1]
+}
+fn parse_key(key: &str) -> Result<(u32, u32, u32), String> {
+    let p = key
+        .split('/')
+        .map(str::parse::<u32>)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| "Invalid quadtree node key")?;
+    if p.len() != 3 || !(7..=13).contains(&p[0]) || p[1] >= 1 << p[0] || p[2] >= 1 << p[0] {
+        return Err("Invalid quadtree node key".into());
+    }
+    Ok((p[0], p[1], p[2]))
+}
+fn validate_stub(stub: &NodeStub) -> Result<(), String> {
+    let (z, x, y) = parse_key(&stub.key)?;
+    let scale = 2f64.powi(-(z as i32));
+    let expected = [
+        x as f64 * scale,
+        y as f64 * scale,
+        (x + 1) as f64 * scale,
+        (y + 1) as f64 * scale,
+    ];
+    if !valid_origin(&stub.origin)
+        || !valid_bounds(&stub.bounds)
+        || stub.bounds != expected
+        || stub.origin != [expected[0], 0., expected[1]]
+        || stub.url.is_empty()
+        || stub.page_bytes > PAGE_LIMIT as u64
+    {
+        return Err("Invalid quadtree page bounds/origin/url".into());
+    }
+    Ok(())
+}
+fn validate_node(node: &NodePage) -> Result<(), String> {
+    if node.format_version != 2
+        || parse_key(&node.key)? != (node.z, node.x, node.y)
+        || !valid_bounds(&node.bounds)
+        || !valid_origin(&node.origin)
+        || !(node.children.is_empty() || (node.z < 13 && node.children.len() == 4))
+    {
+        return Err("Invalid national node page".into());
+    }
+    let mut keys = BTreeSet::new();
+    for child in &node.children {
+        validate_stub(child)?;
+        let (z, x, y) = parse_key(&child.key)?;
+        if z != node.z + 1 || x / 2 != node.x || y / 2 != node.y || !keys.insert(child.key.clone())
+        {
+            return Err("Children do not cover the four quadtree quadrants".into());
+        }
+    }
+    if let Some(t) = &node.terrain
+        && (t.grid_size != 129
+            || !t.indices.byte_length.is_multiple_of(4)
+            || !t.vertices.byte_length.is_multiple_of(28)
+            || t.work != t.indices.byte_length / 4)
+    {
+        return Err("Invalid indexed terrain payload contract".into());
+    }
+    for o in &node.overview {
+        if !valid_origin(&o.origin)
+            || !valid_bounds(&o.bounds)
+            || o.instances.byte_length > PAGE_LIMIT as u64
+            || o.instances.byte_length != o.instance_count as u64 * INSTANCE_STRIDE as u64
+            || o.work != o.instance_count as u64 * 36
+        {
+            return Err("Invalid bounded overview payload contract".into());
+        }
+    }
+    for d in &node.details {
+        if !valid_origin(&d.origin)
+            || !valid_bounds(&d.bounds)
+            || d.mesh.byte_length > PAGE_LIMIT as u64
+            || !d.mesh.byte_length.is_multiple_of(28 * 3)
+            || d.work != d.mesh.byte_length / 28
+        {
+            return Err("Invalid detailed triangle payload contract".into());
+        }
+    }
+    Ok(())
+}
+fn payload(role: &str, p: &Payload) -> RequestedPayload {
+    RequestedPayload {
+        role: role.into(),
+        payload: p.clone(),
+    }
+}
+fn subway_spec(subway: &SubwayPage) -> ResourceSpec {
+    let mut payloads = vec![payload("mesh", &subway.mesh)];
+    if let Some(metadata) = &subway.metadata {
+        payloads.push(payload("metadata", metadata));
+    }
+    ResourceSpec {
+        key: subway.key.clone(),
+        kind: Kind::Subway,
+        node: "subway".into(),
+        origin: subway.origin,
+        bounds: subway.bounds,
+        payloads,
+        terrain_keys: Vec::new(),
+        cpu: subway.cpu_bytes,
+        gpu: subway.gpu_bytes,
+        transient: subway.transient_bytes,
+        work: subway.work,
+    }
+}
+fn node_specs(node: &NodePage) -> Vec<ResourceSpec> {
+    let mut result = Vec::new();
+    if let Some(t) = &node.terrain {
+        result.push(ResourceSpec {
+            key: t.key.clone(),
+            kind: Kind::Terrain,
+            node: node.key.clone(),
+            origin: node.origin,
+            bounds: node.bounds,
+            payloads: vec![
+                payload("vertices", &t.vertices),
+                payload("indices", &t.indices),
+                payload("ground", &t.ground),
+                payload("validity", &t.validity),
+            ],
+            terrain_keys: Vec::new(),
+            cpu: t.cpu_bytes,
+            gpu: t.gpu_bytes,
+            transient: t.transient_bytes,
+            work: t.work,
+        });
+    }
+    for o in &node.overview {
+        result.push(ResourceSpec {
+            key: o.key.clone(),
+            kind: Kind::Overview,
+            node: node.key.clone(),
+            origin: o.origin,
+            bounds: o.bounds,
+            payloads: vec![
+                payload("instances", &o.instances),
+                payload("metadata", &o.metadata),
+            ],
+            terrain_keys: Vec::new(),
+            cpu: o.cpu_bytes,
+            gpu: o.gpu_bytes,
+            transient: o.transient_bytes,
+            work: o.work,
+        });
+    }
+    for d in &node.details {
+        result.push(ResourceSpec {
+            key: d.key.clone(),
+            kind: Kind::Detail,
+            node: node.key.clone(),
+            origin: d.origin,
+            bounds: d.bounds,
+            payloads: vec![payload("mesh", &d.mesh), payload("metadata", &d.metadata)],
+            terrain_keys: d.terrain_keys.clone(),
+            cpu: d.cpu_bytes,
+            gpu: d.gpu_bytes,
+            transient: d.transient_bytes,
+            work: d.work,
+        });
+    }
+    result
+}
+fn validate_spec(spec: &ResourceSpec, limits: &RuntimeLimits) -> Result<(), String> {
+    let uncompressed = spec
+        .payloads
+        .iter()
+        .try_fold(0u64, |sum, p| sum.checked_add(p.payload.byte_length))
+        .ok_or("Payload byte count overflow")?;
+    let compressed = spec
+        .payloads
+        .iter()
+        .try_fold(0u64, |sum, p| {
+            sum.checked_add(p.payload.compressed_byte_length)
+        })
+        .ok_or("Payload byte count overflow")?;
+    if spec.key.is_empty()
+        || spec.cpu > limits.cpu_bytes
+        || spec.gpu > limits.gpu_bytes
+        || spec.transient > limits.transient_bytes
+        || spec.transient
+            < uncompressed
+                .saturating_mul(4)
+                .saturating_add(compressed.saturating_mul(2))
+        || spec.payloads.iter().any(|p| p.payload.url.is_empty())
+    {
+        return Err("Invalid resource sizes or peak transient reservation".into());
+    }
+    Ok(())
+}
+fn node_resources(node: &NodePage) -> Vec<String> {
+    node.terrain
+        .iter()
+        .map(|t| t.key.clone())
+        .chain(node.overview.iter().map(|o| o.key.clone()))
+        .collect()
+}
+fn ancestor_key(z: u32, x: u32, y: u32, target: u32) -> String {
+    format!("{}/{}/{}", target, x >> (z - target), y >> (z - target))
+}
+fn is_descendant(key: &str, ancestor: &str) -> bool {
+    let (Ok((z, x, y)), Ok((az, ax, ay))) = (parse_key(key), parse_key(ancestor)) else {
+        return false;
+    };
+    z >= az && x >> (z - az) == ax && y >> (z - az) == ay
+}
+fn adjacent(a: &[f64; 4], b: &[f64; 4]) -> bool {
+    let eps = 1e-12;
+    (((a[2] - b[0]).abs() < eps || (b[2] - a[0]).abs() < eps)
+        && a[1].max(b[1]) < a[3].min(b[3]) - eps)
+        || (((a[3] - b[1]).abs() < eps || (b[3] - a[1]).abs() < eps)
+            && a[0].max(b[0]) < a[2].min(b[2]) - eps)
+}
+fn string_vec_bytes(values: &Vec<String>) -> u64 {
+    values.capacity() as u64 * std::mem::size_of::<String>() as u64
+        + values.iter().map(|v| v.capacity() as u64).sum::<u64>()
+}
+fn stub_bytes(stub: &NodeStub) -> u64 {
+    std::mem::size_of::<NodeStub>() as u64
+        + stub.key.capacity() as u64
+        + stub.url.capacity() as u64
+        + stub.page_sha256.capacity() as u64
+        + 64
+}
+fn spec_bytes(spec: &ResourceSpec) -> u64 {
+    std::mem::size_of::<ResourceSpec>() as u64
+        + spec.key.capacity() as u64
+        + spec.node.capacity() as u64
+        + string_vec_bytes(&spec.terrain_keys)
+        + 128
+        + spec.payloads.capacity() as u64 * std::mem::size_of::<RequestedPayload>() as u64
+        + spec
+            .payloads
+            .iter()
+            .map(|p| {
+                (p.role.capacity()
+                    + p.payload.url.capacity()
+                    + p.payload.sha256.capacity()
+                    + p.payload.uncompressed_sha256.capacity()) as u64
+            })
+            .sum::<u64>()
+}
+fn node_bytes(node: &NodePage) -> u64 {
+    let specs = node_specs(node);
+    std::mem::size_of::<NodePage>() as u64
+        + node.key.capacity() as u64
+        + node.dataset_id.capacity() as u64
+        + 128
+        + node.children.capacity() as u64 * std::mem::size_of::<NodeStub>() as u64
+        + node.children.iter().map(stub_bytes).sum::<u64>()
+        + specs.iter().map(spec_bytes).sum::<u64>()
+}
+fn candidate_string_bytes(candidate: &Candidate) -> u64 {
+    candidate.meta.global_id.capacity() as u64
+        + string_vec_bytes(&candidate.meta.detail_piece_keys)
+        + string_vec_bytes(&candidate.meta.terrain_keys)
+}
+fn projected_priority(
+    candidate: &Candidate,
+    origin: [f64; 3],
+    view: &View,
+) -> Option<(f64, usize)> {
+    let b = candidate.bounds;
+    let corners = [[b[0], b[1]], [b[0], b[3]], [b[2], b[1]], [b[2], b[3]]];
+    let mut min = [f64::INFINITY; 2];
+    let mut max = [f64::NEG_INFINITY; 2];
+    let mut visible = false;
+    for (i, corner) in corners.iter().enumerate() {
+        for h in [candidate.floor[i], candidate.roof[i]] {
+            let position = [
+                origin[0] + corner[0] as f64,
+                origin[2] + corner[1] as f64,
+                origin[1] + h as f64,
+                1.,
+            ];
+            let clip: [f64; 4] = std::array::from_fn(|row| {
+                (0..4)
+                    .map(|col| view.matrix[col * 4 + row] * position[col])
+                    .sum()
+            });
+            if clip[3] <= 1e-10 || clip.iter().any(|v| !v.is_finite()) {
+                continue;
+            }
+            visible = true;
+            let p = [
+                (clip[0] / clip[3] + 1.) * view.width * 0.5,
+                (1. - clip[1] / clip[3]) * view.height * 0.5,
+            ];
+            for j in 0..2 {
+                min[j] = min[j].min(p[j]);
+                max[j] = max[j].max(p[j]);
+            }
+        }
+    }
+    if !visible || max[0] < 0. || max[1] < 0. || min[0] > view.width || min[1] > view.height {
+        return None;
+    }
+    let size = (max[0] - min[0]).max(max[1] - min[1]);
+    if !size.is_finite() || size < 0.05 {
+        return None;
+    }
+    let center = [
+        ((min[0] + max[0]) * 0.5 / view.width).clamp(0., 1. - f64::EPSILON),
+        ((min[1] + max[1]) * 0.5 / view.height).clamp(0., 1. - f64::EPSILON),
+    ];
+    Some((
+        size,
+        ((center[1] * 8.).floor() as usize) * 8 + (center[0] * 8.).floor() as usize,
+    ))
+}
+fn candidate_area(candidate: &Candidate) -> f64 {
+    if candidate.meta.area_meters2 > 0. {
+        return candidate.meta.area_meters2;
+    }
+    let b = candidate.bounds;
+    (b[2] - b[0]) as f64 * (b[3] - b[1]) as f64 * EARTH_CIRCUMFERENCE * EARTH_CIRCUMFERENCE
+}
+fn rank_cmp(a: &Ranked<'_>, b: &Ranked<'_>) -> std::cmp::Ordering {
+    b.size
+        .total_cmp(&a.size)
+        .then_with(|| {
+            b.candidate
+                .meta
+                .render_height
+                .total_cmp(&a.candidate.meta.render_height)
+        })
+        .then_with(|| candidate_area(b.candidate).total_cmp(&candidate_area(a.candidate)))
+        .then_with(|| a.candidate.meta.global_id.cmp(&b.candidate.meta.global_id))
+        .then_with(|| a.cell.cmp(&b.cell))
+        .then_with(|| a.chunk.cmp(b.chunk))
+        .then_with(|| a.candidate.index.cmp(&b.candidate.index))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{Value, json};
+
+    fn stub(z: u32, x: u32, y: u32) -> Value {
+        let scale = 2f64.powi(-(z as i32));
+        let west = x as f64 * scale;
+        let north = y as f64 * scale;
+        json!({"key":format!("{z}/{x}/{y}"),"origin":[west,0.,north],"bounds":[west,north,west+scale,north+scale],
+            "url":format!("/data/{z}/{x}/{y}.json"),"pageBytes":4096})
+    }
+    fn payload_value(url: &str, bytes: u64) -> Value {
+        json!({"url":url,"byteLength":bytes,"compressedByteLength":0})
+    }
+    fn node(z: u32, x: u32, y: u32, children: bool, count: u32) -> Value {
+        let s = stub(z, x, y);
+        let key = s["key"].as_str().unwrap();
+        let children = if children {
+            (0..4)
+                .map(|n| stub(z + 1, x * 2 + n % 2, y * 2 + n / 2))
+                .collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        };
+        let overview = if count == 0 {
+            Vec::new()
+        } else {
+            vec![
+                json!({"key":format!("overview:{key}:0"),"origin":s["origin"],"bounds":s["bounds"],
+            "instances":payload_value("/instances",count as u64*56),"metadata":payload_value("/metadata",0),"instanceCount":count,
+            "cpuBytes":count as u64*56,"gpuBytes":count as u64*56,"transientBytes":count as u64*224,"work":count as u64*36}),
+            ]
+        };
+        json!({"formatVersion":2,"key":key,"z":z,"x":x,"y":y,"origin":s["origin"],"bounds":s["bounds"],"children":children,
+            "terrain":{"key":format!("terrain:{key}"),"vertices":payload_value("/vertices",84),"indices":payload_value("/indices",24),
+                "ground":payload_value("/ground",4),"validity":payload_value("/validity",1),"gridSize":129,"cpuBytes":128,"gpuBytes":108,
+                "transientBytes":452,"work":6},"overview":overview,"details":[]})
+    }
+    fn manifest(roots: Vec<Value>) -> String {
+        json!({"formatVersion":2,"datasetId":"test-v2","bounds":[0.,0.,1.,1.],"roots":roots})
+            .to_string()
+    }
+    fn view(bounds: Value, zoom: f64) -> String {
+        let b: [f64; 4] = serde_json::from_value(bounds.clone()).unwrap();
+        let dx = b[2] - b[0];
+        let dy = b[3] - b[1];
+        let matrix = [
+            2. / dx,
+            0.,
+            0.,
+            0.,
+            0.,
+            -2. / dy,
+            0.,
+            0.,
+            0.,
+            0.,
+            1.,
+            0.,
+            -1. - 2. * b[0] / dx,
+            1. + 2. * b[1] / dy,
+            0.,
+            1.,
+        ];
+        json!({"bounds":bounds,"zoom":zoom,"matrix":matrix,"width":800,"height":800}).to_string()
+    }
+    fn setup(parent_children: bool, count: u32) -> (KoreaRuntime, Value, String) {
+        let mut runtime = KoreaRuntime::new();
+        let s = stub(7, 112, 50);
+        let n = node(7, 112, 50, parent_children, count);
+        runtime
+            .register_manifest_json(&manifest(vec![s.clone()]))
+            .unwrap();
+        runtime.register_node_json(&n.to_string()).unwrap();
+        let v = view(s["bounds"].clone(), 8.);
+        (runtime, n, v)
+    }
+    fn plan(runtime: &mut KoreaRuntime, view: &str) -> Value {
+        serde_json::from_str(&runtime.plan_view_json(view).unwrap()).unwrap()
+    }
+    fn ready_node(runtime: &mut KoreaRuntime, key: &str) {
+        let keys = node_resources(runtime.nodes.get(key).unwrap());
+        assert!(runtime.reserve_group(&keys, key));
+        for key in keys {
+            let r = &runtime.resources[&key];
+            let (cpu, gpu) = (r.spec.cpu, r.spec.gpu);
+            runtime
+                .mark_resource_ready(&key, cpu as f64, gpu as f64)
+                .unwrap();
+        }
+    }
+    fn register_children(runtime: &mut KoreaRuntime, parent: &Value, count: u32) {
+        for child in parent["children"].as_array().unwrap() {
+            let (z, x, y) = parse_key(child["key"].as_str().unwrap()).unwrap();
+            runtime
+                .register_node_json(&node(z, x, y, false, count).to_string())
+                .unwrap();
+        }
+    }
+    fn add_details(node: &mut Value) {
+        let key = node["key"].as_str().unwrap();
+        node["details"] = json!(["a", "b"].map(|part| json!({
+            "key":format!("detail:{key}:{part}"),"origin":node["origin"],"bounds":node["bounds"],
+            "mesh":payload_value("/mesh",84),"metadata":payload_value("/metadata",0),
+            "terrainKeys":[format!("terrain:{key}")],"cpuBytes":256,"gpuBytes":84,"transientBytes":336,"work":3
+        })));
+    }
+    fn fulfill(runtime: &mut KoreaRuntime, p: &Value, pages: &BTreeMap<String, Value>) -> usize {
+        for key in p["evictions"].as_array().unwrap() {
+            let key = key.as_str().unwrap();
+            if runtime.resources.contains_key(key) {
+                runtime.evict_resource(key).unwrap();
+            }
+        }
+        let requests = p["requests"].as_array().unwrap();
+        for request in requests {
+            let key = request["key"].as_str().unwrap();
+            if request["kind"] == "page" {
+                let node = &pages[request["nodeKey"].as_str().unwrap()];
+                runtime.register_node_json(&node.to_string()).unwrap();
+            } else {
+                runtime.mark_downloaded(key).unwrap();
+                assert!(runtime.begin_decode(key).unwrap());
+                let spec = runtime.resources[key].spec.clone();
+                runtime
+                    .mark_resource_ready(key, spec.cpu as f64, spec.gpu as f64)
+                    .unwrap();
+            }
+        }
+        requests.len()
+    }
+
+    #[test]
+    fn all_four_children_and_overview_switch_atomically() {
+        let (mut runtime, parent, v) = setup(true, 1);
+        ready_node(&mut runtime, "7/112/50");
+        register_children(&mut runtime, &parent, 1);
+        for child in parent["children"].as_array().unwrap().iter().take(3) {
+            ready_node(&mut runtime, child["key"].as_str().unwrap());
+        }
+        let p = plan(&mut runtime, &v);
+        assert_eq!(p["renderNodes"], json!(["7/112/50"]));
+        let child = parent["children"][3]["key"].as_str().unwrap();
+        runtime
+            .mark_resource_ready(&format!("terrain:{child}"), 128., 108.)
+            .unwrap();
+        assert_eq!(plan(&mut runtime, &v)["renderNodes"], json!(["7/112/50"]));
+        runtime
+            .mark_resource_ready(&format!("overview:{child}:0"), 56., 56.)
+            .unwrap();
+        let p = plan(&mut runtime, &v);
+        assert_eq!(p["renderNodes"].as_array().unwrap().len(), 4);
+        assert!(
+            !p["renderResources"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("terrain:7/112/50"))
+        );
+    }
+
+    #[test]
+    fn child_failure_and_explicit_retry_keep_parent() {
+        let (mut runtime, parent, v) = setup(true, 1);
+        ready_node(&mut runtime, "7/112/50");
+        register_children(&mut runtime, &parent, 1);
+        let p = plan(&mut runtime, &v);
+        let failed = p["requests"][0]["key"].as_str().unwrap().to_owned();
+        runtime.mark_resource_failed(&failed, "404").unwrap();
+        let p = plan(&mut runtime, &v);
+        assert_eq!(p["renderNodes"], json!(["7/112/50"]));
+        assert!(
+            p["requests"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|r| r["key"] != failed)
+        );
+        assert!(
+            plan(&mut runtime, &v)["blocked"]["7/112/50"]
+                .as_str()
+                .unwrap()
+                .starts_with("failed")
+        );
+        runtime.retry_failed();
+        for child in parent["children"].as_array().unwrap() {
+            ready_node(&mut runtime, child["key"].as_str().unwrap());
+        }
+        assert_eq!(
+            plan(&mut runtime, &v)["renderNodes"]
+                .as_array()
+                .unwrap()
+                .len(),
+            4
+        );
+    }
+
+    #[test]
+    fn cancelled_children_need_retry_and_keep_parent() {
+        let (mut runtime, parent, v) = setup(true, 0);
+        ready_node(&mut runtime, "7/112/50");
+        register_children(&mut runtime, &parent, 0);
+        let p = plan(&mut runtime, &v);
+        let key = p["requests"][0]["key"].as_str().unwrap();
+        runtime.cancel_resource(key).unwrap();
+        assert_eq!(plan(&mut runtime, &v)["renderNodes"], json!(["7/112/50"]));
+        assert_eq!(runtime.resources[key].state, State::Failed);
+        runtime.retry_failed();
+        assert_eq!(runtime.resources[key].state, State::Dormant);
+    }
+
+    #[test]
+    fn peak_budget_reserves_all_siblings_or_none_without_thrashing() {
+        let (mut runtime, parent, v) = setup(true, 1);
+        ready_node(&mut runtime, "7/112/50");
+        register_children(&mut runtime, &parent, 1);
+        runtime.limits.gpu_bytes = 300;
+        let before = runtime.usage();
+        let p = plan(&mut runtime, &v);
+        assert_eq!(p["renderNodes"], json!(["7/112/50"]));
+        assert_eq!(p["blocked"]["7/112/50"], "budget");
+        assert_eq!(
+            runtime.usage().reserved_gpu_bytes,
+            before.reserved_gpu_bytes
+        );
+        assert!(p["requests"].as_array().unwrap().is_empty());
+        assert!(
+            plan(&mut runtime, &v)["requests"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
+        runtime.limits.gpu_bytes = 10_000;
+        assert!(
+            !plan(&mut runtime, &v)["requests"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn network_four_decode_one_and_transient_are_shared() {
+        let (mut runtime, parent, v) = setup(true, 1);
+        ready_node(&mut runtime, "7/112/50");
+        register_children(&mut runtime, &parent, 1);
+        runtime.limits.transient_bytes = 500;
+        let p = plan(&mut runtime, &v);
+        assert!(p["requests"].as_array().unwrap().len() <= 4);
+        assert!(runtime.usage().transient_bytes <= 500);
+        let keys = p["requests"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["key"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>();
+        assert!(keys.len() >= 2);
+        for key in &keys {
+            runtime.mark_downloaded(key).unwrap();
+        }
+        assert_eq!(runtime.usage().network, 0);
+        assert!(runtime.begin_decode(&keys[0]).unwrap());
+        assert!(!runtime.begin_decode(&keys[1]).unwrap());
+        assert_eq!(runtime.usage().decode, 1);
+        assert!(runtime.usage().reserved_cpu_bytes > 0);
+        assert!(runtime.usage().transient_bytes <= 500);
+    }
+
+    #[test]
+    fn lazily_requested_pages_do_not_load_national_catalog() {
+        let mut runtime = KoreaRuntime::new();
+        let roots = (0..70).map(|n| stub(7, n, 50)).collect::<Vec<_>>();
+        runtime
+            .register_manifest_json(&manifest(roots.clone()))
+            .unwrap();
+        let v = view(roots[33]["bounds"].clone(), 7.);
+        let p = plan(&mut runtime, &v);
+        // Closed bounds touch immediate neighbors; still no global load.
+        assert!(p["requests"].as_array().unwrap().len() <= 3);
+        assert!(runtime.nodes.is_empty());
+        assert_eq!(runtime.stubs.len(), 70);
+        assert!(runtime.usage().catalog_bytes < 100_000);
+    }
+
+    #[test]
+    fn more_than_64_chunks_1023_global_sources_and_8mib_are_supported() {
+        let (mut runtime, mut n, v) = setup(false, 0);
+        runtime.nodes.clear();
+        runtime.resources.clear();
+        let mut chunks = Vec::new();
+        for i in 0..80 {
+            chunks.push(json!({"key":format!("overview:7/112/50:{i}"),"origin":n["origin"],"bounds":n["bounds"],
+                "instances":payload_value("/instances",56*2048),"metadata":payload_value("/metadata",0),"instanceCount":2048,
+                "cpuBytes":56*2048,"gpuBytes":56*2048,"transientBytes":224*2048,"work":36*2048}));
+        }
+        n["overview"] = json!(chunks);
+        runtime.register_node_json(&n.to_string()).unwrap();
+        ready_node(&mut runtime, "7/112/50");
+        let p = plan(&mut runtime, &v);
+        assert_eq!(p["renderResources"].as_array().unwrap().len(), 81);
+        assert!(runtime.usage().cpu_bytes > 8 * MIB);
+        assert!(runtime.usage().gpu_bytes < 96 * MIB);
+    }
+
+    fn candidates(runtime: &mut KoreaRuntime, count: usize, detail: bool) -> (String, Vec<u8>) {
+        let origin = runtime.resources["overview:7/112/50:0"].spec.origin;
+        let scale = 1. / 128.;
+        let mut records = Vec::new();
+        let mut bytes = Vec::new();
+        for i in 0..count {
+            let cell = i / 2;
+            let x = (cell % 8) as f64;
+            let z = (cell / 8) as f64;
+            let center = [(x + 0.5) * scale / 8., (z + 0.5) * scale / 8.];
+            let half = scale / 800.;
+            let bounds = [
+                (center[0] - half) as f32,
+                (center[1] - half) as f32,
+                (center[0] + half) as f32,
+                (center[1] + half) as f32,
+            ];
+            let height = 10. + (i % 2) as f64;
+            for value in bounds
+                .into_iter()
+                .chain([0f32; 4])
+                .chain([height as f32 * 1e-8; 4])
+            {
+                bytes.extend_from_slice(&value.to_le_bytes());
+            }
+            bytes.extend_from_slice(&[180, 200, 220, 255]);
+            bytes.extend_from_slice(&((i % 1023 + 1) as u32).to_le_bytes());
+            records.push(json!({"globalId":format!("way/{i:05}"),"minHeight":0.,"renderHeight":height,
+                "detailPieceKeys":if detail {vec!["detail:7/112/50:a","detail:7/112/50:b"]}else{Vec::new()},"terrainKeys":["terrain:7/112/50"]}));
+        }
+        (
+            json!({"key":"overview:7/112/50:0","origin":origin,"buildings":records}).to_string(),
+            bytes,
+        )
+    }
+
+    #[test]
+    fn deterministic_8x8_quota_preserves_screen_coverage() {
+        let (mut runtime, _, v) = setup(false, 128);
+        ready_node(&mut runtime, "7/112/50");
+        plan(&mut runtime, &v);
+        let (json, bytes) = candidates(&mut runtime, 128, false);
+        runtime.register_candidates_json(&json, &bytes).unwrap();
+        runtime.limits.submitted_work = 6 + 64 * 36;
+        let admitted: Value =
+            serde_json::from_str(&runtime.admit_overview_json(&v, 6.).unwrap()).unwrap();
+        assert_eq!(admitted["count"], 64);
+        assert_eq!(admitted["submittedWork"], 6 + 64 * 36);
+        let indices = admitted["chunks"][0]["indices"].as_array().unwrap();
+        assert_eq!(indices.len(), 64);
+        assert!(indices.iter().all(|i| i.as_u64().unwrap() % 2 == 1));
+        assert_eq!(
+            serde_json::from_str::<Value>(&runtime.admit_overview_json(&v, 6.).unwrap()).unwrap(),
+            admitted
+        );
+        let quota_cells = indices
+            .iter()
+            .map(|i| i.as_u64().unwrap() / 2)
+            .collect::<BTreeSet<_>>();
+        assert_eq!(quota_cells.len(), 64);
+    }
+
+    #[test]
+    fn detail_suppression_needs_every_piece_and_displayed_terrain() {
+        let (mut runtime, _, _) = setup(false, 1);
+        ready_node(&mut runtime, "7/112/50");
+        let v = view(
+            runtime.nodes["7/112/50"]
+                .bounds
+                .into_iter()
+                .collect::<Vec<_>>()
+                .into(),
+            15.,
+        );
+        plan(&mut runtime, &v);
+        let (json, bytes) = candidates(&mut runtime, 1, true);
+        runtime.register_candidates_json(&json, &bytes).unwrap();
+        let template = runtime.resources["terrain:7/112/50"].spec.clone();
+        for piece in ["a", "b"] {
+            let key = format!("detail:7/112/50:{piece}");
+            let mut spec = template.clone();
+            spec.key = key.clone();
+            spec.kind = Kind::Detail;
+            runtime.resources.insert(
+                key,
+                Resource {
+                    spec,
+                    state: State::Dormant,
+                    used_at: 0,
+                },
+            );
+        }
+        let count = |r: &KoreaRuntime| {
+            serde_json::from_str::<Value>(&r.admit_overview_json(&v, 6.).unwrap()).unwrap()["count"]
+                .as_u64()
+                .unwrap()
+        };
+        assert_eq!(count(&runtime), 1);
+        runtime
+            .resources
+            .get_mut("detail:7/112/50:a")
+            .unwrap()
+            .state = State::Ready;
+        runtime.rendering.insert("detail:7/112/50:a".into());
+        assert_eq!(count(&runtime), 1);
+        runtime
+            .resources
+            .get_mut("detail:7/112/50:b")
+            .unwrap()
+            .state = State::Ready;
+        runtime.rendering.insert("detail:7/112/50:b".into());
+        assert_eq!(count(&runtime), 0);
+        runtime.rendering.remove("terrain:7/112/50");
+        assert_eq!(count(&runtime), 1);
+    }
+
+    #[test]
+    fn selection_survives_eviction_failure_and_gpu_recovery() {
+        let (mut runtime, _, v) = setup(false, 1);
+        ready_node(&mut runtime, "7/112/50");
+        plan(&mut runtime, &v);
+        assert!(runtime.toggle_selection("way/123").unwrap());
+        assert!(runtime.toggle_selection("way/456").unwrap());
+        runtime.gpu_reset();
+        assert_eq!(
+            runtime.selection_json().unwrap(),
+            "[\"way/123\",\"way/456\"]"
+        );
+        runtime.evict_resource("overview:7/112/50:0").unwrap();
+        runtime
+            .mark_resource_failed("terrain:7/112/50", "device loss")
+            .unwrap();
+        assert_eq!(
+            runtime.selection_json().unwrap(),
+            "[\"way/123\",\"way/456\"]"
+        );
+        assert!(!runtime.toggle_selection("way/123").unwrap());
+        assert_eq!(runtime.selection_json().unwrap(), "[\"way/456\"]");
+    }
+
+    #[test]
+    fn gpu_recovery_reuses_cpu_owners_without_fetch_or_transient_reservations() {
+        let (mut runtime, _, v) = setup(false, 1);
+        ready_node(&mut runtime, "7/112/50");
+        plan(&mut runtime, &v);
+        runtime.gpu_reset();
+        let p = plan(&mut runtime, &v);
+        assert!(p["requests"].as_array().unwrap().is_empty());
+        assert_eq!(p["decodeReady"].as_array().unwrap().len(), 2);
+        assert_eq!(runtime.usage().transient_bytes, 0);
+        assert_eq!(runtime.usage().network, 0);
+        for key in p["decodeReady"].as_array().unwrap() {
+            let key = key.as_str().unwrap();
+            let spec = runtime.resources[key].spec.clone();
+            runtime
+                .mark_resource_ready(key, spec.cpu as f64, spec.gpu as f64)
+                .unwrap();
+        }
+        assert_eq!(plan(&mut runtime, &v)["renderNodes"], json!(["7/112/50"]));
+    }
+
+    #[test]
+    fn recovery_keeps_detail_cpu_until_terrain_restores_without_fetching_or_gpu_pinning_unused_cache()
+     {
+        let mut runtime = KoreaRuntime::new();
+        let s = stub(7, 112, 50);
+        let mut n = node(7, 112, 50, false, 1);
+        add_details(&mut n);
+        runtime
+            .register_manifest_json(&manifest(vec![s.clone()]))
+            .unwrap();
+        runtime.register_node_json(&n.to_string()).unwrap();
+        ready_node(&mut runtime, "7/112/50");
+        let v = view(s["bounds"].clone(), 15.);
+        let first = plan(&mut runtime, &v);
+        assert_eq!(first["requests"].as_array().unwrap().len(), 2);
+        fulfill(&mut runtime, &first, &BTreeMap::new());
+        let completed = plan(&mut runtime, &v);
+        assert!(
+            completed["renderResources"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("detail:7/112/50:a"))
+        );
+        runtime.toggle_selection("way/123").unwrap();
+
+        let mut unused = runtime.resources["detail:7/112/50:a"].spec.clone();
+        unused.key = "subway:unused".into();
+        unused.kind = Kind::Subway;
+        unused.node = "subway".into();
+        unused.bounds = [0.1, 0.1, 0.2, 0.2];
+        runtime.resources.insert(
+            unused.key.clone(),
+            Resource {
+                spec: unused,
+                state: State::Ready,
+                used_at: 0,
+            },
+        );
+        let owned_before = runtime.usage().cpu_bytes;
+        runtime.limits.cpu_bytes = owned_before + 16;
+        runtime.gpu_reset();
+        assert_eq!(runtime.usage().cpu_bytes, owned_before);
+        assert_eq!(runtime.usage().gpu_bytes, 0);
+        assert_eq!(runtime.usage().reserved_gpu_bytes, 0);
+
+        let restoring_surface = plan(&mut runtime, &v);
+        assert!(restoring_surface["requests"].as_array().unwrap().is_empty());
+        assert_eq!(
+            restoring_surface["decodeReady"].as_array().unwrap().len(),
+            2
+        );
+        assert!(
+            restoring_surface["evictions"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("subway:unused"))
+        );
+        assert!(
+            !restoring_surface["evictions"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("detail:7/112/50:a"))
+        );
+        assert_eq!(
+            runtime.resources["detail:7/112/50:a"].state,
+            State::CachedCpu
+        );
+        assert_eq!(runtime.usage().reserved_cpu_bytes, 0);
+        assert_eq!(runtime.usage().reserved_gpu_bytes, 108 + 56);
+        runtime.evict_resource("subway:unused").unwrap();
+        for step in 0..3 {
+            let p = if step == 0 {
+                restoring_surface.clone()
+            } else {
+                plan(&mut runtime, &v)
+            };
+            assert!(p["requests"].as_array().unwrap().is_empty());
+            for key in p["decodeReady"].as_array().unwrap() {
+                let key = key.as_str().unwrap();
+                let spec = runtime.resources[key].spec.clone();
+                runtime
+                    .mark_resource_ready(key, spec.cpu as f64, spec.gpu as f64)
+                    .unwrap();
+            }
+        }
+        let final_plan = plan(&mut runtime, &v);
+        assert!(
+            final_plan["renderResources"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("detail:7/112/50:a"))
+        );
+        assert!(
+            final_plan["renderResources"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("detail:7/112/50:b"))
+        );
+        assert_eq!(runtime.selection_json().unwrap(), "[\"way/123\"]");
+        assert_eq!(runtime.usage().transient_bytes, 0);
+    }
+
+    #[test]
+    fn national_to_city_refinement_settles_under_pressure_and_retains_atomic_siblings() {
+        let mut runtime = KoreaRuntime::with_limits(RuntimeLimits {
+            cpu_bytes: 110 * MIB,
+            ..RuntimeLimits::default()
+        });
+        let roots = (48..52)
+            .flat_map(|y| (108..116).map(move |x| stub(7, x, y)))
+            .collect::<Vec<_>>();
+        let leaf = (13, 112 * 64 + 13, 50 * 64 + 21);
+        let mut pages = BTreeMap::new();
+        let heavy = |mut n: Value| {
+            n["terrain"]["cpuBytes"] = json!(MIB);
+            n["terrain"]["gpuBytes"] = json!(MIB);
+            n["overview"][0]["cpuBytes"] = json!(2 * MIB);
+            n["overview"][0]["gpuBytes"] = json!(MIB);
+            n
+        };
+        for root in &roots {
+            let (z, x, y) = parse_key(root["key"].as_str().unwrap()).unwrap();
+            let n = heavy(node(z, x, y, x == 112 && y == 50, 1));
+            pages.insert(n["key"].as_str().unwrap().to_owned(), n);
+        }
+        for z in 8..=13 {
+            let x = leaf.1 >> (13 - z);
+            let y = leaf.2 >> (13 - z);
+            for part in 0..4 {
+                let cx = x / 2 * 2 + part % 2;
+                let cy = y / 2 * 2 + part / 2;
+                let mut n = heavy(node(z, cx, cy, z < 13 && cx == x && cy == y, 1));
+                if z == 13 && cx == x && cy == y {
+                    add_details(&mut n);
+                }
+                pages.insert(n["key"].as_str().unwrap().to_owned(), n);
+            }
+        }
+        runtime
+            .register_manifest_json(&manifest(roots.clone()))
+            .unwrap();
+        for root in &roots {
+            let key = root["key"].as_str().unwrap();
+            runtime.register_node_json(&pages[key].to_string()).unwrap();
+            ready_node(&mut runtime, key);
+        }
+        let nation = view(
+            json!([108. / 128., 48. / 128., 116. / 128., 52. / 128.]),
+            7.,
+        );
+        assert_eq!(
+            plan(&mut runtime, &nation)["renderNodes"]
+                .as_array()
+                .unwrap()
+                .len(),
+            32
+        );
+        let side = 1. / 8192.;
+        let city = view(
+            json!([
+                (leaf.1 as f64 + 0.4) * side,
+                (leaf.2 as f64 + 0.4) * side,
+                (leaf.1 as f64 + 0.6) * side,
+                (leaf.2 as f64 + 0.6) * side
+            ]),
+            15.5,
+        );
+        let leaf_key = format!("{}/{}/{}", leaf.0, leaf.1, leaf.2);
+        let mut downloads = 0;
+        let mut settled = false;
+        for _ in 0..160 {
+            let p = plan(&mut runtime, &city);
+            assert!(p["baseWork"].as_u64().unwrap() <= runtime.limits.submitted_work);
+            let usage = runtime.usage();
+            assert!(usage.cpu_bytes + usage.reserved_cpu_bytes <= runtime.limits.cpu_bytes);
+            assert!(usage.gpu_bytes + usage.reserved_gpu_bytes <= runtime.limits.gpu_bytes);
+            let complete = p["renderNodes"] == json!([leaf_key])
+                && p["renderResources"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|key| key.as_str().unwrap().starts_with("detail:"))
+                    .count()
+                    == 2;
+            downloads += fulfill(&mut runtime, &p, &pages);
+            if complete && p["requests"].as_array().unwrap().is_empty() {
+                settled = true;
+                break;
+            }
+        }
+        assert!(
+            settled,
+            "national-to-city streaming must converge to ready leaf coverage"
+        );
+        assert!(
+            downloads < 100,
+            "each hierarchy payload is downloaded at most once, not thousands of times"
+        );
+        let before = downloads;
+        // Trigger LRU pressure at a stable camera. Off-screen sibling owners
+        // are still atomic dependencies; completed parent overviews are not.
+        runtime.limits.cpu_bytes = runtime.usage().cpu_bytes + MIB;
+        for _ in 0..100 {
+            let p = plan(&mut runtime, &city);
+            assert_eq!(p["renderNodes"], json!([leaf_key]));
+            downloads += fulfill(&mut runtime, &p, &pages);
+        }
+        assert_eq!(
+            downloads, before,
+            "pressure must not evict a completed sibling group and refetch it"
+        );
+        assert!(
+            !runtime.resource_ready("overview:7/112/50:0"),
+            "inactive ancestor overview is reclaimable"
+        );
+        assert!(
+            runtime.resource_ready("terrain:7/112/50"),
+            "small ancestor terrain remains available for bounded coarsening"
+        );
+    }
+
+    #[test]
+    fn a_child_group_evicts_only_needed_unused_cache_even_below_the_lru_watermark() {
+        let (mut runtime, parent, _) = setup(true, 1);
+        register_children(&mut runtime, &parent, 1);
+        runtime
+            .resources
+            .get_mut("terrain:7/112/50")
+            .unwrap()
+            .spec
+            .cpu = MIB;
+        runtime
+            .resources
+            .get_mut("overview:7/112/50:0")
+            .unwrap()
+            .spec
+            .cpu = 8 * MIB;
+        ready_node(&mut runtime, "7/112/50");
+        for child in parent["children"].as_array().unwrap() {
+            let key = child["key"].as_str().unwrap();
+            runtime
+                .resources
+                .get_mut(&format!("terrain:{key}"))
+                .unwrap()
+                .spec
+                .cpu = MIB;
+            runtime
+                .resources
+                .get_mut(&format!("overview:{key}:0"))
+                .unwrap()
+                .spec
+                .cpu = 14 * MIB;
+        }
+        for n in 0..3 {
+            let mut spec = runtime.resources["terrain:7/112/50"].spec.clone();
+            spec.key = format!("subway:unused{n}");
+            spec.kind = Kind::Subway;
+            spec.node = "subway".into();
+            spec.bounds = [0.1, 0.1, 0.2, 0.2];
+            spec.cpu = 20 * MIB;
+            spec.gpu = 0;
+            runtime.resources.insert(
+                spec.key.clone(),
+                Resource {
+                    spec,
+                    state: State::Ready,
+                    used_at: 0,
+                },
+            );
+        }
+        let side = 1. / 256.;
+        let v = view(
+            json!([
+                (224.2) * side,
+                (100.2) * side,
+                (224.4) * side,
+                (100.4) * side
+            ]),
+            8.5,
+        );
+        let p = plan(&mut runtime, &v);
+        assert!(runtime.usage().cpu_bytes < runtime.limits.cpu_bytes * 3 / 4);
+        assert_eq!(p["blocked"]["7/112/50"], "budget");
+        assert_eq!(p["renderNodes"], json!(["7/112/50"]));
+        assert_eq!(
+            p["evictions"],
+            json!(["subway:unused0"]),
+            "only the cache needed to fund the atomic group is evicted"
+        );
+        fulfill(&mut runtime, &p, &BTreeMap::new());
+        let mut downloads = 0;
+        for _ in 0..5 {
+            let p = plan(&mut runtime, &v);
+            let u = runtime.usage();
+            assert!(u.cpu_bytes + u.reserved_cpu_bytes <= runtime.limits.cpu_bytes);
+            downloads += fulfill(&mut runtime, &p, &BTreeMap::new());
+        }
+        assert_eq!(downloads, 8);
+        assert_eq!(plan(&mut runtime, &v)["renderNodes"], json!(["8/224/100"]));
+        for _ in 0..20 {
+            let p = plan(&mut runtime, &v);
+            assert!(p["requests"].as_array().unwrap().is_empty());
+            assert_eq!(p["renderNodes"], json!(["8/224/100"]));
+        }
+    }
+
+    #[test]
+    fn decoded_candidates_consume_their_cpu_reservation_and_measured_owner_still_obeys_the_cap() {
+        let (mut runtime, _, v) = setup(false, 128);
+        runtime.reserve_group(&["terrain:7/112/50".into()], "7/112/50");
+        runtime
+            .mark_resource_ready("terrain:7/112/50", 128., 108.)
+            .unwrap();
+        runtime
+            .resources
+            .get_mut("overview:7/112/50:0")
+            .unwrap()
+            .spec
+            .cpu = 200_000;
+        let p = plan(&mut runtime, &v);
+        assert_eq!(p["requests"].as_array().unwrap().len(), 1);
+        runtime.mark_downloaded("overview:7/112/50:0").unwrap();
+        assert!(runtime.begin_decode("overview:7/112/50:0").unwrap());
+        let before = runtime.usage();
+        let peak = before.cpu_bytes + before.reserved_cpu_bytes;
+        runtime.limits.cpu_bytes = peak;
+        let (json, bytes) = candidates(&mut runtime, 128, false);
+        runtime.register_candidates_json(&json, &bytes).unwrap();
+        let with_candidates = runtime.usage();
+        assert!(with_candidates.candidate_bytes > 0);
+        assert_eq!(
+            with_candidates.cpu_bytes + with_candidates.reserved_cpu_bytes,
+            peak,
+            "retained candidates consume reserved resource bytes, not another CPU allocation quota"
+        );
+        assert_eq!(
+            before.reserved_cpu_bytes - with_candidates.reserved_cpu_bytes,
+            with_candidates.candidate_bytes
+        );
+        runtime.register_candidates_json(&json, &bytes).unwrap();
+        assert_eq!(
+            runtime.usage().cpu_bytes + runtime.usage().reserved_cpu_bytes,
+            peak
+        );
+        let actual_owner = 200_000 - runtime.usage().candidate_bytes;
+        assert!(
+            runtime
+                .mark_resource_ready("overview:7/112/50:0", (actual_owner + 1) as f64, 128. * 56.)
+                .is_err()
+        );
+        runtime
+            .mark_resource_ready("overview:7/112/50:0", actual_owner as f64, 128. * 56.)
+            .unwrap();
+        assert_eq!(runtime.usage().cpu_bytes, peak);
+        assert_eq!(runtime.usage().reserved_cpu_bytes, 0);
+    }
+
+    #[test]
+    fn decoded_ground_consumes_reserved_cpu_while_ready_ground_is_charged_separately() {
+        let (mut runtime, _, v) = setup(false, 0);
+        runtime
+            .resources
+            .get_mut("terrain:7/112/50")
+            .unwrap()
+            .spec
+            .cpu = 200_000;
+        let p = plan(&mut runtime, &v);
+        assert_eq!(p["requests"].as_array().unwrap().len(), 1);
+        runtime.mark_downloaded("terrain:7/112/50").unwrap();
+        assert!(runtime.begin_decode("terrain:7/112/50").unwrap());
+        let before = runtime.usage();
+        let peak = before.cpu_bytes + before.reserved_cpu_bytes;
+        runtime.limits.cpu_bytes = peak;
+        let origin = runtime.nodes["7/112/50"].origin;
+        let bounds = runtime.nodes["7/112/50"].bounds;
+        runtime
+            .register_ground(
+                "terrain:7/112/50",
+                &origin,
+                &bounds,
+                vec![1e-6; 129 * 129],
+                vec![1; 129 * 129],
+            )
+            .unwrap();
+        assert_eq!(
+            runtime.usage().cpu_bytes + runtime.usage().reserved_cpu_bytes,
+            peak
+        );
+        let ground = runtime.usage().ground_bytes;
+        runtime
+            .mark_resource_ready("terrain:7/112/50", (200_000 - ground) as f64, 108.)
+            .unwrap();
+        assert_eq!(runtime.usage().cpu_bytes, peak);
+        runtime.rendering.clear();
+        runtime.evict_resource("terrain:7/112/50").unwrap();
+        assert_eq!(runtime.usage().ground_bytes, 0);
+    }
+
+    #[test]
+    fn fixed_zoom_orbit_retains_complete_detail_shape_and_threshold_hysteresis() {
+        let mut runtime = KoreaRuntime::new();
+        let s = stub(7, 112, 50);
+        let mut n = node(7, 112, 50, false, 1);
+        add_details(&mut n);
+        runtime
+            .register_manifest_json(&manifest(vec![s.clone()]))
+            .unwrap();
+        runtime.register_node_json(&n.to_string()).unwrap();
+        ready_node(&mut runtime, "7/112/50");
+        let v = view(s["bounds"].clone(), 15.);
+        let initial = plan(&mut runtime, &v);
+        fulfill(&mut runtime, &initial, &BTreeMap::new());
+        plan(&mut runtime, &v);
+        runtime.limits.cpu_bytes = runtime.usage().cpu_bytes + 16;
+        let (json, bytes) = candidates(&mut runtime, 1, true);
+        // Candidate registration is additional owned memory, so reserve room
+        // before applying the LRU pressure used for the orbit itself.
+        runtime.limits.cpu_bytes = 128 * MIB;
+        runtime.register_candidates_json(&json, &bytes).unwrap();
+        runtime.limits.cpu_bytes = runtime.usage().cpu_bytes + 16;
+        for shift in [-0.02, 0.01, 0.04, -0.01] {
+            let mut rotated: Value = serde_json::from_str(&v).unwrap();
+            let side = 1. / 128.;
+            rotated["bounds"] = json!([
+                112. / 128. + side * shift,
+                50. / 128.,
+                113. / 128. + side * shift,
+                51. / 128.
+            ]);
+            rotated["matrix"][8] = json!(shift * 2.);
+            let rotated = rotated.to_string();
+            let p = plan(&mut runtime, &rotated);
+            assert!(p["requests"].as_array().unwrap().is_empty());
+            assert!(p["evictions"].as_array().unwrap().is_empty());
+            assert!(
+                p["renderResources"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!("detail:7/112/50:a"))
+            );
+            let admission: Value = serde_json::from_str(
+                &runtime
+                    .admit_overview_json(&rotated, p["baseWork"].as_u64().unwrap() as f64)
+                    .unwrap(),
+            )
+            .unwrap();
+            assert_eq!(
+                admission["count"], 0,
+                "a fully rendered detail remains a mesh during camera rotation"
+            );
+        }
+        let mut zoom: Value = serde_json::from_str(&v).unwrap();
+        zoom["zoom"] = json!(14.2);
+        assert!(
+            plan(&mut runtime, &zoom.to_string())["renderResources"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("detail:7/112/50:a"))
+        );
+        zoom["zoom"] = json!(14.0);
+        assert!(
+            !plan(&mut runtime, &zoom.to_string())["renderResources"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("detail:7/112/50:a"))
+        );
+        assert_eq!(runtime.update_lod_target(12.95), 13);
+        assert_eq!(runtime.update_lod_target(12.80), 12);
+        assert_eq!(runtime.update_lod_target(13.05), 12);
+        assert_eq!(runtime.update_lod_target(13.20), 13);
+    }
+
+    #[test]
+    fn new_detail_budget_prioritizes_the_camera_center_and_installed_meshes_survive_a_priority_change()
+     {
+        let mut runtime = KoreaRuntime::new();
+        let s = stub(7, 112, 50);
+        let mut n = node(7, 112, 50, false, 1);
+        add_details(&mut n);
+        let side = 1. / 128.;
+        let west = 112. / 128.;
+        let north = 50. / 128.;
+        n["details"][0]["bounds"] = json!([
+            west + side * 0.05,
+            north + side * 0.05,
+            west + side * 0.15,
+            north + side * 0.15
+        ]);
+        n["details"][1]["bounds"] = json!([
+            west + side * 0.45,
+            north + side * 0.45,
+            west + side * 0.55,
+            north + side * 0.55
+        ]);
+        runtime
+            .register_manifest_json(&manifest(vec![s.clone()]))
+            .unwrap();
+        runtime.register_node_json(&n.to_string()).unwrap();
+        ready_node(&mut runtime, "7/112/50");
+        runtime.limits.gpu_bytes = runtime.usage().gpu_bytes + 84;
+        let v = view(s["bounds"].clone(), 15.);
+        let p = plan(&mut runtime, &v);
+        assert_eq!(p["requests"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            p["requests"][0]["key"], "detail:7/112/50:b",
+            "a center chunk is admitted before the lexicographically earlier distant chunk"
+        );
+        fulfill(&mut runtime, &p, &BTreeMap::new());
+        let mut rotated: Value = serde_json::from_str(&v).unwrap();
+        rotated["matrix"][12] = json!(rotated["matrix"][12].as_f64().unwrap() + 0.8);
+        rotated["matrix"][13] = json!(rotated["matrix"][13].as_f64().unwrap() - 0.8);
+        let p = plan(&mut runtime, &rotated.to_string());
+        assert!(p["requests"].as_array().unwrap().is_empty());
+        assert!(
+            p["renderResources"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("detail:7/112/50:b"))
+        );
+        assert!(p["evictions"].as_array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn selected_complete_piece_group_survives_extra_terrain_work_and_camera_reordering() {
+        let mut runtime = KoreaRuntime::new();
+        let a = stub(7, 112, 50);
+        let b = stub(7, 114, 50);
+        let mut n = node(7, 112, 50, false, 1);
+        add_details(&mut n);
+        let mut pieces = n["details"].as_array().unwrap().clone();
+        for key in ["c", "d"] {
+            let mut piece = pieces[0].clone();
+            piece["key"] = json!(format!("detail:7/112/50:{key}"));
+            pieces.push(piece);
+        }
+        n["details"] = json!(pieces);
+        runtime
+            .register_manifest_json(&manifest(vec![a.clone(), b.clone()]))
+            .unwrap();
+        runtime.register_node_json(&n.to_string()).unwrap();
+        runtime
+            .register_node_json(&node(7, 114, 50, false, 0).to_string())
+            .unwrap();
+        ready_node(&mut runtime, "7/112/50");
+        ready_node(&mut runtime, "7/114/50");
+        runtime.limits.submitted_work = 21;
+        let v = view(a["bounds"].clone(), 15.);
+        let p = plan(&mut runtime, &v);
+        fulfill(&mut runtime, &p, &BTreeMap::new());
+        assert_eq!(plan(&mut runtime, &v)["baseWork"], 18);
+        let (metadata, bytes) = candidates(&mut runtime, 1, true);
+        let mut metadata: Value = serde_json::from_str(&metadata).unwrap();
+        metadata["buildings"][0]["detailPieceKeys"] =
+            json!(["detail:7/112/50:c", "detail:7/112/50:d"]);
+        runtime
+            .register_candidates_json(&metadata.to_string(), &bytes)
+            .unwrap();
+        runtime.toggle_selection("way/00000").unwrap();
+
+        let expanded = view(
+            json!([
+                a["bounds"][0],
+                a["bounds"][1],
+                b["bounds"][2],
+                b["bounds"][3]
+            ]),
+            15.,
+        );
+        let p = plan(&mut runtime, &expanded);
+        assert_eq!(p["baseWork"], 21);
+        let rendering = p["renderResources"].as_array().unwrap();
+        for key in ["c", "d"] {
+            assert!(rendering.contains(&json!(format!("detail:7/112/50:{key}"))));
+        }
+        assert!(
+            runtime.detail_complete(&runtime.candidates["overview:7/112/50:0"].candidates[0].meta)
+        );
+        assert!(!rendering.contains(&json!("detail:7/112/50:b")));
+
+        let mut rotated: Value = serde_json::from_str(&expanded).unwrap();
+        rotated["matrix"][12] = json!(rotated["matrix"][12].as_f64().unwrap() + 0.7);
+        rotated["matrix"][13] = json!(rotated["matrix"][13].as_f64().unwrap() - 0.4);
+        let next = plan(&mut runtime, &rotated.to_string());
+        assert_eq!(next["renderResources"], p["renderResources"]);
+        assert!(next["requests"].as_array().unwrap().is_empty());
+        assert!(next["baseWork"].as_u64().unwrap() <= runtime.limits.submitted_work);
+    }
+
+    #[test]
+    fn widened_view_restores_evicted_sibling_without_replacing_completed_nearby_coverage() {
+        let (mut runtime, parent, wide) = setup(true, 1);
+        ready_node(&mut runtime, "7/112/50");
+        register_children(&mut runtime, &parent, 1);
+        for child in parent["children"].as_array().unwrap() {
+            ready_node(&mut runtime, child["key"].as_str().unwrap());
+        }
+        assert_eq!(
+            plan(&mut runtime, &wide)["renderNodes"]
+                .as_array()
+                .unwrap()
+                .len(),
+            4
+        );
+        let near = &parent["children"][0];
+        let far = parent["children"][3]["key"].as_str().unwrap();
+        let bounds: [f64; 4] = serde_json::from_value(near["bounds"].clone()).unwrap();
+        let dx = (bounds[2] - bounds[0]) * 0.3;
+        let dy = (bounds[3] - bounds[1]) * 0.3;
+        let narrow = view(
+            json!([
+                bounds[0] + dx,
+                bounds[1] + dy,
+                bounds[2] - dx,
+                bounds[3] - dy
+            ]),
+            8.,
+        );
+        let p = plan(&mut runtime, &narrow);
+        assert_eq!(p["renderNodes"], json!([near["key"]]));
+        runtime
+            .evict_resource(&format!("overview:{far}:0"))
+            .unwrap();
+        let p = plan(&mut runtime, &wide);
+        let nodes = p["renderNodes"].as_array().unwrap();
+        assert!(nodes.contains(&near["key"]));
+        assert!(
+            nodes.contains(&json!(far)),
+            "the returning sibling retains its own ready terrain"
+        );
+        assert!(!nodes.contains(&json!("7/112/50")));
+        assert!(
+            p["requests"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|request| request["key"] == format!("overview:{far}:0"))
+        );
+    }
+
+    #[test]
+    fn ground_sampler_matches_sw_ne_triangles_and_leaves_nodata_missing() {
+        let (mut runtime, _, v) = setup(false, 0);
+        ready_node(&mut runtime, "7/112/50");
+        plan(&mut runtime, &v);
+        let origin = runtime.nodes["7/112/50"].origin;
+        let bounds = runtime.nodes["7/112/50"].bounds;
+        let mut values = vec![0.; 129 * 129];
+        values[0] = 1e-6;
+        values[1] = 3e-6;
+        values[129] = 5e-6;
+        values[130] = 9e-6;
+        let valid = vec![1; values.len()];
+        runtime
+            .register_ground("terrain:7/112/50", &origin, &bounds, values, valid)
+            .unwrap();
+        let sample = |r: &KoreaRuntime, fx: f64, fz: f64| {
+            let p = lng_lat_from_mercator(
+                origin[0] + (bounds[2] - bounds[0]) * fx / 128.,
+                origin[2] + (bounds[3] - bounds[1]) * fz / 128.,
+            )
+            .unwrap();
+            serde_json::from_str::<Value>(&r.sample_ground_json(p[0], p[1]).unwrap()).unwrap()
+        };
+        let northwest = sample(&runtime, 0.25, 0.25);
+        assert!((northwest["mercatorHeight"].as_f64().unwrap() - 2.5e-6).abs() < 1e-12);
+        let southeast = sample(&runtime, 0.75, 0.75);
+        assert!((southeast["mercatorHeight"].as_f64().unwrap() - 6.5e-6).abs() < 1e-12);
+        runtime
+            .grounds
+            .get_mut("terrain:7/112/50")
+            .unwrap()
+            .validity[130] = 0;
+        assert!(sample(&runtime, 0.75, 0.75).is_null());
+        assert!(!sample(&runtime, 0.25, 0.25).is_null());
+        runtime.rendering.clear();
+        assert!(sample(&runtime, 0.25, 0.25).is_null());
+    }
+
+    #[test]
+    fn coordinate_roundtrips_cover_national_latitudes_and_islands() {
+        for (lon, lat) in [
+            (126.978, 37.5665),
+            (129.0756, 35.1796),
+            (126.5312, 33.4996),
+            (131.867, 37.241),
+            (124.67, 37.96),
+        ] {
+            let p = mercator_from_lng_lat(lon, lat).unwrap();
+            let q = lng_lat_from_mercator(p[0], p[1]).unwrap();
+            assert!((q[0] - lon).abs() < 1e-11 && (q[1] - lat).abs() < 1e-11);
+        }
+        assert!(mercator_from_lng_lat(127., 89.).is_err());
+        assert!(lng_lat_from_mercator(f64::NAN, 0.5).is_err());
+    }
+
+    #[test]
+    fn neighbors_are_coarsened_until_lod_difference_is_one() {
+        let mut runtime = KoreaRuntime::new();
+        runtime
+            .register_manifest_json(&manifest(vec![stub(7, 112, 50), stub(7, 113, 50)]))
+            .unwrap();
+        runtime
+            .register_node_json(&node(7, 112, 50, true, 0).to_string())
+            .unwrap();
+        runtime
+            .register_node_json(&node(7, 113, 50, false, 0).to_string())
+            .unwrap();
+        ready_node(&mut runtime, "7/112/50");
+        ready_node(&mut runtime, "7/113/50");
+        let middle = node(8, 225, 100, true, 0);
+        runtime.register_node_json(&middle.to_string()).unwrap();
+        ready_node(&mut runtime, "8/225/100");
+        register_children(&mut runtime, &middle, 0);
+        ready_node(&mut runtime, "9/451/200");
+        let mut render = BTreeSet::from(["9/451/200".into(), "7/113/50".into()]);
+        runtime.balance_neighbors(&mut render);
+        assert_eq!(
+            render,
+            BTreeSet::from(["8/225/100".into(), "7/113/50".into()])
+        );
+    }
+
+    #[test]
+    fn terrain_work_uses_parent_coverage_when_four_children_exceed_budget() {
+        let (mut runtime, parent, v) = setup(true, 0);
+        ready_node(&mut runtime, "7/112/50");
+        register_children(&mut runtime, &parent, 0);
+        for child in parent["children"].as_array().unwrap() {
+            ready_node(&mut runtime, child["key"].as_str().unwrap());
+        }
+        runtime.limits.submitted_work = 12;
+        let p = plan(&mut runtime, &v);
+        assert_eq!(p["renderNodes"], json!(["7/112/50"]));
+        assert_eq!(p["baseWork"], 6);
+        runtime.limits.submitted_work = 3;
+        let p = plan(&mut runtime, &v);
+        assert!(p["renderNodes"].as_array().unwrap().is_empty());
+        assert_eq!(p["baseWork"], 0);
+    }
+
+    #[test]
+    fn dormant_catalog_is_pruned_and_reloadable_without_losing_selection() {
+        let (mut runtime, _, v) = setup(false, 1);
+        ready_node(&mut runtime, "7/112/50");
+        plan(&mut runtime, &v);
+        let before = runtime.usage().catalog_bytes;
+        runtime.toggle_selection("way/persist").unwrap();
+        let far = view(stub(7, 1, 1)["bounds"].clone(), 7.);
+        plan(&mut runtime, &far);
+        runtime.evict_resource("terrain:7/112/50").unwrap();
+        runtime.evict_resource("overview:7/112/50:0").unwrap();
+        assert!(runtime.nodes.is_empty());
+        assert!(runtime.usage().catalog_bytes < before);
+        assert_eq!(runtime.selection_json().unwrap(), "[\"way/persist\"]");
+        assert_eq!(plan(&mut runtime, &v)["requests"][0]["kind"], "page");
+        runtime
+            .register_node_json(&node(7, 112, 50, false, 1).to_string())
+            .unwrap();
+        ready_node(&mut runtime, "7/112/50");
+        assert_eq!(plan(&mut runtime, &v)["renderNodes"], json!(["7/112/50"]));
+    }
+
+    #[test]
+    fn subway_shares_streaming_and_frame_work_budgets() {
+        let s = stub(7, 112, 50);
+        let mut m: Value = serde_json::from_str(&manifest(vec![s.clone()])).unwrap();
+        m["subway"] = json!([{"key":"subway:0","origin":s["origin"],"bounds":s["bounds"],"mesh":payload_value("/subway",84),
+            "cpuBytes":84,"gpuBytes":84,"transientBytes":336,"work":3}]);
+        let mut runtime = KoreaRuntime::new();
+        runtime.register_manifest_json(&m.to_string()).unwrap();
+        runtime
+            .register_node_json(&node(7, 112, 50, false, 0).to_string())
+            .unwrap();
+        ready_node(&mut runtime, "7/112/50");
+        let mut v: Value = serde_json::from_str(&view(s["bounds"].clone(), 7.)).unwrap();
+        v["subway"] = json!(true);
+        let p = plan(&mut runtime, &v.to_string());
+        assert_eq!(p["requests"][0]["kind"], "subway");
+        assert_eq!(p["baseWork"], 6);
+        runtime.mark_resource_ready("subway:0", 84., 84.).unwrap();
+        let p = plan(&mut runtime, &v.to_string());
+        assert_eq!(p["baseWork"], 9);
+        assert!(
+            p["renderResources"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("subway:0"))
+        );
+        v["subway"] = json!(false);
+        assert_eq!(plan(&mut runtime, &v.to_string())["baseWork"], 6);
+    }
+
+    #[test]
+    fn page_hash_and_dataset_version_are_verified_at_the_contract_boundary() {
+        let mut s = stub(7, 112, 50);
+        s["pageSha256"] = json!("abcdef");
+        let mut runtime = KoreaRuntime::new();
+        runtime
+            .register_manifest_json(&manifest(vec![s.clone()]))
+            .unwrap();
+        let p = plan(&mut runtime, &view(s["bounds"].clone(), 7.));
+        assert_eq!(
+            p["requests"][0]["payloads"][0]["payload"]["sha256"],
+            "abcdef"
+        );
+        let mut n = node(7, 112, 50, false, 0);
+        n["datasetId"] = json!("another-version");
+        assert!(runtime.register_node_json(&n.to_string()).is_err());
+        n["datasetId"] = json!("test-v2");
+        runtime.register_node_json(&n.to_string()).unwrap();
+    }
+
+    #[test]
+    fn invalid_geometry_size_origins_and_peak_counts_fail_before_reservation() {
+        let (mut runtime, mut parent, _) = setup(true, 0);
+        runtime.nodes.clear();
+        runtime.resources.clear();
+        parent["terrain"]["transientBytes"] = json!(0);
+        assert!(runtime.register_node_json(&parent.to_string()).is_err());
+        parent["terrain"]["transientBytes"] = json!(452);
+        parent["children"][0]["origin"][0] = json!(0.);
+        assert!(runtime.register_node_json(&parent.to_string()).is_err());
+        assert!(
+            runtime
+                .mark_resource_ready("unknown", f64::NAN, 0.)
+                .is_err()
+        );
+        assert!(runtime.admit_overview_json("{}", 0.).is_err());
+    }
+}

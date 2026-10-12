@@ -52,7 +52,86 @@ export class CpuInstances {
 }
 if (Symbol.dispose) CpuInstances.prototype[Symbol.dispose] = CpuInstances.prototype.free;
 
+export class CpuInstancesV2 {
+    static __wrap(ptr) {
+        const obj = Object.create(CpuInstancesV2.prototype);
+        obj.__wbg_ptr = ptr;
+        CpuInstancesV2Finalization.register(obj, obj.__wbg_ptr, obj);
+        return obj;
+    }
+    __destroy_into_raw() {
+        const ptr = this.__wbg_ptr;
+        this.__wbg_ptr = 0;
+        CpuInstancesV2Finalization.unregister(this);
+        return ptr;
+    }
+    free() {
+        const ptr = this.__destroy_into_raw();
+        wasm.__wbg_cpuinstancesv2_free(ptr, 0);
+    }
+    /**
+     * @returns {number}
+     */
+    byte_length() {
+        const ret = wasm.cpuinstancesv2_byte_length(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
+     * @returns {number}
+     */
+    count() {
+        const ret = wasm.cpuinstancesv2_count(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
+     * @returns {number}
+     */
+    cpu_bytes() {
+        const ret = wasm.cpuinstancesv2_cpu_bytes(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
+     * @param {Uint8Array} bytes
+     * @param {number} expected_bytes
+     * @param {number} expected_count
+     * @param {number} max_bytes
+     */
+    constructor(bytes, expected_bytes, expected_count, max_bytes) {
+        const ptr0 = passArray8ToWasm0(bytes, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.cpuinstancesv2_new(ptr0, len0, expected_bytes, expected_count, max_bytes);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        this.__wbg_ptr = ret[0];
+        CpuInstancesV2Finalization.register(this, this.__wbg_ptr, this);
+        return this;
+    }
+    /**
+     * Compaction occurs before upload, so excluded boxes submit no vertices.
+     * An empty admitted set is valid and removes its GPU layer.
+     * @param {Uint32Array} indices
+     * @returns {CpuInstancesV2}
+     */
+    select_indices(indices) {
+        const ptr0 = passArray32ToWasm0(indices, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.cpuinstancesv2_select_indices(this.__wbg_ptr, ptr0, len0);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        return CpuInstancesV2.__wrap(ret[0]);
+    }
+}
+if (Symbol.dispose) CpuInstancesV2.prototype[Symbol.dispose] = CpuInstancesV2.prototype.free;
+
 export class CpuMesh {
+    static __wrap(ptr) {
+        const obj = Object.create(CpuMesh.prototype);
+        obj.__wbg_ptr = ptr;
+        CpuMeshFinalization.register(obj, obj.__wbg_ptr, obj);
+        return obj;
+    }
     __destroy_into_raw() {
         const ptr = this.__wbg_ptr;
         this.__wbg_ptr = 0;
@@ -75,6 +154,82 @@ export class CpuMesh {
      */
     cpu_bytes() {
         const ret = wasm.cpumesh_cpu_bytes(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
+     * @param {Uint8Array} bytes
+     * @param {number} expected_bytes
+     * @param {number} expected_vertices
+     * @param {number} max_bytes
+     * @param {Uint32Array} ids
+     * @param {Uint32Array} indices
+     * @returns {CpuMesh}
+     */
+    static from_indexed_packed(bytes, expected_bytes, expected_vertices, max_bytes, ids, indices) {
+        const ptr0 = passArray8ToWasm0(bytes, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ptr1 = passArray32ToWasm0(ids, wasm.__wbindgen_malloc);
+        const len1 = WASM_VECTOR_LEN;
+        const ptr2 = passArray32ToWasm0(indices, wasm.__wbindgen_malloc);
+        const len2 = WASM_VECTOR_LEN;
+        const ret = wasm.cpumesh_from_indexed_packed(ptr0, len0, expected_bytes, expected_vertices, max_bytes, ptr1, len1, ptr2, len2);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        return CpuMesh.__wrap(ret[0]);
+    }
+    /**
+     * Indexed terrain keeps its first grid vertices visible and its appended
+     * edge skirts depth-only. This uses the spare packed normal component,
+     * preserving the 28-byte GPU and downloaded vertex contracts.
+     * @param {Uint8Array} bytes
+     * @param {number} expected_bytes
+     * @param {number} expected_vertices
+     * @param {number} max_bytes
+     * @param {Uint32Array} ids
+     * @param {Uint32Array} indices
+     * @param {number} surface_vertex_count
+     * @returns {CpuMesh}
+     */
+    static from_indexed_surface(bytes, expected_bytes, expected_vertices, max_bytes, ids, indices, surface_vertex_count) {
+        const ptr0 = passArray8ToWasm0(bytes, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ptr1 = passArray32ToWasm0(ids, wasm.__wbindgen_malloc);
+        const len1 = WASM_VECTOR_LEN;
+        const ptr2 = passArray32ToWasm0(indices, wasm.__wbindgen_malloc);
+        const len2 = WASM_VECTOR_LEN;
+        const ret = wasm.cpumesh_from_indexed_surface(ptr0, len0, expected_bytes, expected_vertices, max_bytes, ptr1, len1, ptr2, len2, surface_vertex_count);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        return CpuMesh.__wrap(ret[0]);
+    }
+    /**
+     * V2 download layout: position xyz, color rgb (six Float32), feature Uint32.
+     * Normals are derived in Rust, keeping browser adapters out of geometry work.
+     * @param {Uint8Array} bytes
+     * @param {number} expected_bytes
+     * @param {number} expected_vertices
+     * @param {number} max_bytes
+     * @param {Uint32Array} ids
+     * @returns {CpuMesh}
+     */
+    static from_packed(bytes, expected_bytes, expected_vertices, max_bytes, ids) {
+        const ptr0 = passArray8ToWasm0(bytes, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ptr1 = passArray32ToWasm0(ids, wasm.__wbindgen_malloc);
+        const len1 = WASM_VECTOR_LEN;
+        const ret = wasm.cpumesh_from_packed(ptr0, len0, expected_bytes, expected_vertices, max_bytes, ptr1, len1);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        return CpuMesh.__wrap(ret[0]);
+    }
+    /**
+     * @returns {number}
+     */
+    index_count() {
+        const ret = wasm.cpumesh_index_count(this.__wbg_ptr);
         return ret >>> 0;
     }
     /**
@@ -130,8 +285,146 @@ export class CpuMesh {
         wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
         return v1;
     }
+    /**
+     * Uniform unit conversion for legacy Seoul geometry such as subway tubes.
+     * Native Rust owns the coordinate update and all picking-bound invalidation.
+     * @param {number} scale
+     */
+    scale_mercator(scale) {
+        const ret = wasm.cpumesh_scale_mercator(this.__wbg_ptr, scale);
+        if (ret[1]) {
+            throw takeFromExternrefTable0(ret[0]);
+        }
+    }
+    /**
+     * @returns {number}
+     */
+    vertex_count() {
+        const ret = wasm.cpumesh_vertex_count(this.__wbg_ptr);
+        return ret >>> 0;
+    }
 }
 if (Symbol.dispose) CpuMesh.prototype[Symbol.dispose] = CpuMesh.prototype.free;
+
+export class GroundAtlas {
+    __destroy_into_raw() {
+        const ptr = this.__wbg_ptr;
+        this.__wbg_ptr = 0;
+        GroundAtlasFinalization.unregister(this);
+        return ptr;
+    }
+    free() {
+        const ptr = this.__destroy_into_raw();
+        wasm.__wbg_groundatlas_free(ptr, 0);
+    }
+    /**
+     * Height arrays remain physical metres. All four corners use the visible
+     * terrain's converted Y before adding latitude-correct physical offsets.
+     * @param {CpuInstancesV2} owner
+     * @param {Uint32Array} indices
+     * @param {Float64Array} min_heights
+     * @param {Float64Array} roof_heights
+     * @param {number} origin_x
+     * @param {number} origin_z
+     * @returns {CpuInstancesV2}
+     */
+    anchor_selected(owner, indices, min_heights, roof_heights, origin_x, origin_z) {
+        _assertClass(owner, CpuInstancesV2);
+        const ptr0 = passArray32ToWasm0(indices, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ptr1 = passArrayF64ToWasm0(min_heights, wasm.__wbindgen_malloc);
+        const len1 = WASM_VECTOR_LEN;
+        const ptr2 = passArrayF64ToWasm0(roof_heights, wasm.__wbindgen_malloc);
+        const len2 = WASM_VECTOR_LEN;
+        const ret = wasm.groundatlas_anchor_selected(this.__wbg_ptr, owner.__wbg_ptr, ptr0, len0, ptr1, len1, ptr2, len2, origin_x, origin_z);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        return CpuInstancesV2.__wrap(ret[0]);
+    }
+    /**
+     * @returns {number}
+     */
+    cpu_bytes() {
+        const ret = wasm.groundatlas_cpu_bytes(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
+     * @returns {number}
+     */
+    generation() {
+        const ret = wasm.groundatlas_generation(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
+     * @param {string} key
+     * @param {Float32Array} values
+     * @param {Uint8Array} valid
+     * @param {number} origin_x
+     * @param {number} origin_z
+     * @param {number} side
+     * @returns {number}
+     */
+    insert(key, values, valid, origin_x, origin_z, side) {
+        const ptr0 = passStringToWasm0(key, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ptr1 = passArrayF32ToWasm0(values, wasm.__wbindgen_malloc);
+        const len1 = WASM_VECTOR_LEN;
+        const ptr2 = passArray8ToWasm0(valid, wasm.__wbindgen_malloc);
+        const len2 = WASM_VECTOR_LEN;
+        const ret = wasm.groundatlas_insert(this.__wbg_ptr, ptr0, len0, ptr1, len1, ptr2, len2, origin_x, origin_z, side);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        return ret[0] >>> 0;
+    }
+    constructor() {
+        const ret = wasm.groundatlas_new();
+        this.__wbg_ptr = ret;
+        GroundAtlasFinalization.register(this, this.__wbg_ptr, this);
+        return this;
+    }
+    /**
+     * @param {string} key
+     */
+    remove(key) {
+        const ptr0 = passStringToWasm0(key, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        wasm.groundatlas_remove(this.__wbg_ptr, ptr0, len0);
+    }
+    /**
+     * @param {number} lon
+     * @param {number} lat
+     * @returns {number | undefined}
+     */
+    sample_ground(lon, lat) {
+        const ret = wasm.groundatlas_sample_ground(this.__wbg_ptr, lon, lat);
+        return ret[0] === 0 ? undefined : ret[1];
+    }
+    /**
+     * @param {number} x
+     * @param {number} z
+     * @returns {number | undefined}
+     */
+    sample_mercator(x, z) {
+        const ret = wasm.groundatlas_sample_mercator(this.__wbg_ptr, x, z);
+        return ret[0] === 0 ? undefined : ret[1];
+    }
+    /**
+     * @param {string[]} keys
+     * @returns {boolean}
+     */
+    set_active(keys) {
+        const ptr0 = passArrayJsValueToWasm0(keys, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.groundatlas_set_active(this.__wbg_ptr, ptr0, len0);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        return ret[0] !== 0;
+    }
+}
+if (Symbol.dispose) GroundAtlas.prototype[Symbol.dispose] = GroundAtlas.prototype.free;
 
 export class GroundField {
     __destroy_into_raw() {
@@ -190,6 +483,331 @@ export class GroundField {
     }
 }
 if (Symbol.dispose) GroundField.prototype[Symbol.dispose] = GroundField.prototype.free;
+
+export class KoreaRuntime {
+    __destroy_into_raw() {
+        const ptr = this.__wbg_ptr;
+        this.__wbg_ptr = 0;
+        KoreaRuntimeFinalization.unregister(this);
+        return ptr;
+    }
+    free() {
+        const ptr = this.__destroy_into_raw();
+        wasm.__wbg_korearuntime_free(ptr, 0);
+    }
+    /**
+     * @param {string} json
+     * @param {number} other_work
+     * @returns {string}
+     */
+    admit_overview_json(json, other_work) {
+        let deferred3_0;
+        let deferred3_1;
+        try {
+            const ptr0 = passStringToWasm0(json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            const len0 = WASM_VECTOR_LEN;
+            const ret = wasm.korearuntime_admit_overview_json(this.__wbg_ptr, ptr0, len0, other_work);
+            var ptr2 = ret[0];
+            var len2 = ret[1];
+            if (ret[3]) {
+                ptr2 = 0; len2 = 0;
+                throw takeFromExternrefTable0(ret[2]);
+            }
+            deferred3_0 = ptr2;
+            deferred3_1 = len2;
+            return getStringFromWasm0(ptr2, len2);
+        } finally {
+            wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
+        }
+    }
+    /**
+     * @param {string} key
+     * @returns {boolean}
+     */
+    begin_decode(key) {
+        const ptr0 = passStringToWasm0(key, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.korearuntime_begin_decode(this.__wbg_ptr, ptr0, len0);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        return ret[0] !== 0;
+    }
+    /**
+     * @param {string} key
+     */
+    cancel_resource(key) {
+        const ptr0 = passStringToWasm0(key, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.korearuntime_cancel_resource(this.__wbg_ptr, ptr0, len0);
+        if (ret[1]) {
+            throw takeFromExternrefTable0(ret[0]);
+        }
+    }
+    clear_selection() {
+        wasm.korearuntime_clear_selection(this.__wbg_ptr);
+    }
+    /**
+     * Call only after the adapter has destroyed the GPU layer and CPU owner.
+     * Canonical selection is intentionally independent of resource lifetime.
+     * @param {string} key
+     */
+    evict_resource(key) {
+        const ptr0 = passStringToWasm0(key, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.korearuntime_evict_resource(this.__wbg_ptr, ptr0, len0);
+        if (ret[1]) {
+            throw takeFromExternrefTable0(ret[0]);
+        }
+    }
+    /**
+     * The adapter retains CPU owners and reuploads decodeReady entries after
+     * acquiring a replacement device. No network request or selection reset.
+     */
+    gpu_reset() {
+        wasm.korearuntime_gpu_reset(this.__wbg_ptr);
+    }
+    /**
+     * @param {string} key
+     */
+    mark_downloaded(key) {
+        const ptr0 = passStringToWasm0(key, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.korearuntime_mark_downloaded(this.__wbg_ptr, ptr0, len0);
+        if (ret[1]) {
+            throw takeFromExternrefTable0(ret[0]);
+        }
+    }
+    /**
+     * @param {string} key
+     * @param {string} reason
+     */
+    mark_resource_failed(key, reason) {
+        const ptr0 = passStringToWasm0(key, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ptr1 = passStringToWasm0(reason, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len1 = WASM_VECTOR_LEN;
+        const ret = wasm.korearuntime_mark_resource_failed(this.__wbg_ptr, ptr0, len0, ptr1, len1);
+        if (ret[1]) {
+            throw takeFromExternrefTable0(ret[0]);
+        }
+    }
+    /**
+     * Report measured Rust ownership and uploaded geometry/index bytes. A
+     * resource cannot exceed its reservation without another budget check.
+     * @param {string} key
+     * @param {number} cpu_bytes
+     * @param {number} gpu_bytes
+     */
+    mark_resource_ready(key, cpu_bytes, gpu_bytes) {
+        const ptr0 = passStringToWasm0(key, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.korearuntime_mark_resource_ready(this.__wbg_ptr, ptr0, len0, cpu_bytes, gpu_bytes);
+        if (ret[1]) {
+            throw takeFromExternrefTable0(ret[0]);
+        }
+    }
+    constructor() {
+        const ret = wasm.korearuntime_new();
+        this.__wbg_ptr = ret;
+        KoreaRuntimeFinalization.register(this, this.__wbg_ptr, this);
+        return this;
+    }
+    /**
+     * @param {string} json
+     * @returns {string}
+     */
+    plan_view_json(json) {
+        let deferred3_0;
+        let deferred3_1;
+        try {
+            const ptr0 = passStringToWasm0(json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            const len0 = WASM_VECTOR_LEN;
+            const ret = wasm.korearuntime_plan_view_json(this.__wbg_ptr, ptr0, len0);
+            var ptr2 = ret[0];
+            var len2 = ret[1];
+            if (ret[3]) {
+                ptr2 = 0; len2 = 0;
+                throw takeFromExternrefTable0(ret[2]);
+            }
+            deferred3_0 = ptr2;
+            deferred3_1 = len2;
+            return getStringFromWasm0(ptr2, len2);
+        } finally {
+            wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
+        }
+    }
+    /**
+     * Packed 56-byte records are read here only to retain the small priority
+     * metadata and actual displayed floor/roof. The owning CpuInstancesV2 is
+     * held by the renderer adapter; admission returns its source indices.
+     * @param {string} json
+     * @param {Uint8Array} packed
+     * @returns {number}
+     */
+    register_candidates_json(json, packed) {
+        const ptr0 = passStringToWasm0(json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ptr1 = passArray8ToWasm0(packed, wasm.__wbindgen_malloc);
+        const len1 = WASM_VECTOR_LEN;
+        const ret = wasm.korearuntime_register_candidates_json(this.__wbg_ptr, ptr0, len0, ptr1, len1);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        return ret[0] >>> 0;
+    }
+    /**
+     * @param {string} key
+     * @param {Float64Array} origin
+     * @param {Float64Array} bounds
+     * @param {Float32Array} values
+     * @param {Uint8Array} validity
+     */
+    register_ground(key, origin, bounds, values, validity) {
+        const ptr0 = passStringToWasm0(key, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ptr1 = passArrayF64ToWasm0(origin, wasm.__wbindgen_malloc);
+        const len1 = WASM_VECTOR_LEN;
+        const ptr2 = passArrayF64ToWasm0(bounds, wasm.__wbindgen_malloc);
+        const len2 = WASM_VECTOR_LEN;
+        const ptr3 = passArrayF32ToWasm0(values, wasm.__wbindgen_malloc);
+        const len3 = WASM_VECTOR_LEN;
+        const ptr4 = passArray8ToWasm0(validity, wasm.__wbindgen_malloc);
+        const len4 = WASM_VECTOR_LEN;
+        const ret = wasm.korearuntime_register_ground(this.__wbg_ptr, ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3, ptr4, len4);
+        if (ret[1]) {
+            throw takeFromExternrefTable0(ret[0]);
+        }
+    }
+    /**
+     * @param {string} json
+     */
+    register_manifest_json(json) {
+        const ptr0 = passStringToWasm0(json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.korearuntime_register_manifest_json(this.__wbg_ptr, ptr0, len0);
+        if (ret[1]) {
+            throw takeFromExternrefTable0(ret[0]);
+        }
+    }
+    /**
+     * @param {string} json
+     */
+    register_node_json(json) {
+        const ptr0 = passStringToWasm0(json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.korearuntime_register_node_json(this.__wbg_ptr, ptr0, len0);
+        if (ret[1]) {
+            throw takeFromExternrefTable0(ret[0]);
+        }
+    }
+    retry_failed() {
+        wasm.korearuntime_retry_failed(this.__wbg_ptr);
+    }
+    /**
+     * Samples only the surfaces submitted in the current render plan. Invalid
+     * DSM cells remain missing; skirts never participate in ground sampling.
+     * @param {number} lon
+     * @param {number} lat
+     * @returns {string}
+     */
+    sample_ground_json(lon, lat) {
+        let deferred2_0;
+        let deferred2_1;
+        try {
+            const ret = wasm.korearuntime_sample_ground_json(this.__wbg_ptr, lon, lat);
+            var ptr1 = ret[0];
+            var len1 = ret[1];
+            if (ret[3]) {
+                ptr1 = 0; len1 = 0;
+                throw takeFromExternrefTable0(ret[2]);
+            }
+            deferred2_0 = ptr1;
+            deferred2_1 = len1;
+            return getStringFromWasm0(ptr1, len1);
+        } finally {
+            wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+        }
+    }
+    /**
+     * @returns {string}
+     */
+    selection_json() {
+        let deferred2_0;
+        let deferred2_1;
+        try {
+            const ret = wasm.korearuntime_selection_json(this.__wbg_ptr);
+            var ptr1 = ret[0];
+            var len1 = ret[1];
+            if (ret[3]) {
+                ptr1 = 0; len1 = 0;
+                throw takeFromExternrefTable0(ret[2]);
+            }
+            deferred2_0 = ptr1;
+            deferred2_1 = len1;
+            return getStringFromWasm0(ptr1, len1);
+        } finally {
+            wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+        }
+    }
+    /**
+     * @param {string} global_id
+     * @returns {boolean}
+     */
+    toggle_selection(global_id) {
+        const ptr0 = passStringToWasm0(global_id, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.korearuntime_toggle_selection(this.__wbg_ptr, ptr0, len0);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        return ret[0] !== 0;
+    }
+    /**
+     * @param {string} key
+     */
+    unregister_candidates(key) {
+        const ptr0 = passStringToWasm0(key, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        wasm.korearuntime_unregister_candidates(this.__wbg_ptr, ptr0, len0);
+    }
+    /**
+     * Compacted overview uploads change with the view while their full CPU
+     * owners stay cached. The shared GPU cap includes this new allocation.
+     * @param {string} key
+     * @param {number} gpu_bytes
+     */
+    update_ready_gpu_bytes(key, gpu_bytes) {
+        const ptr0 = passStringToWasm0(key, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.korearuntime_update_ready_gpu_bytes(this.__wbg_ptr, ptr0, len0, gpu_bytes);
+        if (ret[1]) {
+            throw takeFromExternrefTable0(ret[0]);
+        }
+    }
+    /**
+     * @returns {string}
+     */
+    usage_json() {
+        let deferred2_0;
+        let deferred2_1;
+        try {
+            const ret = wasm.korearuntime_usage_json(this.__wbg_ptr);
+            var ptr1 = ret[0];
+            var len1 = ret[1];
+            if (ret[3]) {
+                ptr1 = 0; len1 = 0;
+                throw takeFromExternrefTable0(ret[2]);
+            }
+            deferred2_0 = ptr1;
+            deferred2_1 = len1;
+            return getStringFromWasm0(ptr1, len1);
+        } finally {
+            wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+        }
+    }
+}
+if (Symbol.dispose) KoreaRuntime.prototype[Symbol.dispose] = KoreaRuntime.prototype.free;
 
 export class MapRenderer {
     static __wrap(ptr) {
@@ -250,6 +868,22 @@ export class MapRenderer {
     }
     /**
      * @param {number} id
+     * @param {CpuMesh} mesh
+     * @param {number} x
+     * @param {number} y
+     * @param {number} width
+     * @param {number} height
+     * @returns {Float64Array}
+     */
+    pick_layer_cpu(id, mesh, x, y, width, height) {
+        _assertClass(mesh, CpuMesh);
+        const ret = wasm.maprenderer_pick_layer_cpu(this.__wbg_ptr, id, mesh.__wbg_ptr, x, y, width, height);
+        var v1 = getArrayF64FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 8, 8);
+        return v1;
+    }
+    /**
+     * @param {number} id
      */
     remove_layer(id) {
         const ret = wasm.maprenderer_remove_layer(this.__wbg_ptr, id);
@@ -280,6 +914,19 @@ export class MapRenderer {
         const ptr0 = passArrayF64ToWasm0(matrix, wasm.__wbindgen_malloc);
         const len0 = WASM_VECTOR_LEN;
         const ret = wasm.maprenderer_render_map(this.__wbg_ptr, ptr0, len0, lon, lat);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        return ret[0] !== 0;
+    }
+    /**
+     * @param {Float64Array} matrix
+     * @returns {boolean}
+     */
+    render_view(matrix) {
+        const ptr0 = passArrayF64ToWasm0(matrix, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.maprenderer_render_view(this.__wbg_ptr, ptr0, len0);
         if (ret[2]) {
             throw takeFromExternrefTable0(ret[1]);
         }
@@ -332,6 +979,17 @@ export class MapRenderer {
      */
     set_layer_opacity(id, opacity) {
         const ret = wasm.maprenderer_set_layer_opacity(this.__wbg_ptr, id, opacity);
+        if (ret[1]) {
+            throw takeFromExternrefTable0(ret[0]);
+        }
+    }
+    /**
+     * @param {number} id
+     * @param {number} x
+     * @param {number} y
+     */
+    set_layer_origin(id, x, y) {
+        const ret = wasm.maprenderer_set_layer_origin(this.__wbg_ptr, id, x, y);
         if (ret[1]) {
             throw takeFromExternrefTable0(ret[0]);
         }
@@ -399,6 +1057,21 @@ export class MapRenderer {
         return v1;
     }
     /**
+     * Admission changes reuse existing GPU storage. The original source chunk
+     * limit constrains geometric growth, matching the runtime's reservation.
+     * @param {number} id
+     * @param {CpuInstancesV2} owner
+     * @param {number} opacity
+     * @param {number} max_capacity_bytes
+     */
+    update_cpu_instances_v2(id, owner, opacity, max_capacity_bytes) {
+        _assertClass(owner, CpuInstancesV2);
+        const ret = wasm.maprenderer_update_cpu_instances_v2(this.__wbg_ptr, id, owner.__wbg_ptr, opacity, max_capacity_bytes);
+        if (ret[1]) {
+            throw takeFromExternrefTable0(ret[0]);
+        }
+    }
+    /**
      * @param {number} id
      * @param {Float32Array} values
      * @param {number} opacity
@@ -420,6 +1093,18 @@ export class MapRenderer {
     upload_cpu_instances(id, owner, opacity) {
         _assertClass(owner, CpuInstances);
         const ret = wasm.maprenderer_upload_cpu_instances(this.__wbg_ptr, id, owner.__wbg_ptr, opacity);
+        if (ret[1]) {
+            throw takeFromExternrefTable0(ret[0]);
+        }
+    }
+    /**
+     * @param {number} id
+     * @param {CpuInstancesV2} owner
+     * @param {number} opacity
+     */
+    upload_cpu_instances_v2(id, owner, opacity) {
+        _assertClass(owner, CpuInstancesV2);
+        const ret = wasm.maprenderer_upload_cpu_instances_v2(this.__wbg_ptr, id, owner.__wbg_ptr, opacity);
         if (ret[1]) {
             throw takeFromExternrefTable0(ret[0]);
         }
@@ -506,6 +1191,35 @@ export class TileIndex {
         wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
         return v2;
     }
+    /**
+     * Retain installed geometry across camera rotation inside a bounded
+     * viewport margin. Browser callers still apply their byte/count caps to
+     * this priority order. Ground may pass retained building rectangles as
+     * support bounds so terrain coverage survives the same camera movement.
+     * @param {Float64Array} view
+     * @param {number} x
+     * @param {number} z
+     * @param {Uint32Array} retained
+     * @param {number} guard
+     * @param {Float64Array} support
+     * @param {boolean} prefetch_guard
+     * @returns {Uint32Array}
+     */
+    visible_stable(view, x, z, retained, guard, support, prefetch_guard) {
+        const ptr0 = passArrayF64ToWasm0(view, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ptr1 = passArray32ToWasm0(retained, wasm.__wbindgen_malloc);
+        const len1 = WASM_VECTOR_LEN;
+        const ptr2 = passArrayF64ToWasm0(support, wasm.__wbindgen_malloc);
+        const len2 = WASM_VECTOR_LEN;
+        const ret = wasm.tileindex_visible_stable(this.__wbg_ptr, ptr0, len0, x, z, ptr1, len1, guard, ptr2, len2, prefetch_guard);
+        if (ret[3]) {
+            throw takeFromExternrefTable0(ret[2]);
+        }
+        var v4 = getArrayU32FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
+        return v4;
+    }
 }
 if (Symbol.dispose) TileIndex.prototype[Symbol.dispose] = TileIndex.prototype.free;
 
@@ -518,6 +1232,23 @@ if (Symbol.dispose) TileIndex.prototype[Symbol.dispose] = TileIndex.prototype.fr
  */
 export function building_view_policy(zoom, buildings_enabled) {
     const ret = wasm.building_view_policy(zoom, buildings_enabled);
+    if (ret[2]) {
+        throw takeFromExternrefTable0(ret[1]);
+    }
+    return ret[0] >>> 0;
+}
+
+/**
+ * Camera zoom noise may refine at the usual thresholds, but must move a
+ * quarter zoom level back before an already displayed LOD becomes coarser.
+ * The stateless legacy policy remains available for existing callers.
+ * @param {number} zoom
+ * @param {boolean} buildings_enabled
+ * @param {number} previous
+ * @returns {number}
+ */
+export function building_view_policy_stable(zoom, buildings_enabled, previous) {
+    const ret = wasm.building_view_policy_stable(zoom, buildings_enabled, previous);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }
@@ -559,6 +1290,21 @@ export function coverage_mask(buildings, terrain) {
 }
 
 /**
+ * @param {number} x
+ * @param {number} y
+ * @returns {Float64Array}
+ */
+export function lng_lat_from_mercator(x, y) {
+    const ret = wasm.lng_lat_from_mercator(x, y);
+    if (ret[3]) {
+        throw takeFromExternrefTable0(ret[2]);
+    }
+    var v1 = getArrayF64FromWasm0(ret[0], ret[1]).slice();
+    wasm.__wbindgen_free(ret[0], ret[1] * 8, 8);
+    return v1;
+}
+
+/**
  * @param {number} lon
  * @param {number} lat
  * @param {number} origin_lon
@@ -567,6 +1313,21 @@ export function coverage_mask(buildings, terrain) {
  */
 export function local_coordinates(lon, lat, origin_lon, origin_lat) {
     const ret = wasm.local_coordinates(lon, lat, origin_lon, origin_lat);
+    if (ret[3]) {
+        throw takeFromExternrefTable0(ret[2]);
+    }
+    var v1 = getArrayF64FromWasm0(ret[0], ret[1]).slice();
+    wasm.__wbindgen_free(ret[0], ret[1] * 8, 8);
+    return v1;
+}
+
+/**
+ * @param {number} lon
+ * @param {number} lat
+ * @returns {Float64Array}
+ */
+export function mercator_from_lng_lat(lon, lat) {
+    const ret = wasm.mercator_from_lng_lat(lon, lat);
     if (ret[3]) {
         throw takeFromExternrefTable0(ret[2]);
     }
@@ -698,6 +1459,9 @@ function __wbg_get_imports() {
         __wbg_document_9854e03c05fc8834: function(arg0) {
             const ret = arg0.document;
             return isLikeNone(ret) ? 0 : addToExternrefTable0(ret);
+        },
+        __wbg_drawIndexed_638959aae942557c: function(arg0, arg1, arg2, arg3, arg4, arg5) {
+            arg0.drawIndexed(arg1 >>> 0, arg2 >>> 0, arg3 >>> 0, arg4, arg5 >>> 0);
         },
         __wbg_draw_086a9578fc9898c2: function(arg0, arg1, arg2, arg3, arg4) {
             arg0.draw(arg1 >>> 0, arg2 >>> 0, arg3 >>> 0, arg4 >>> 0);
@@ -1047,6 +1811,12 @@ function __wbg_get_imports() {
         }, arguments); },
         __wbg_setBindGroup_418c3e0eb6943ce0: function(arg0, arg1, arg2) {
             arg0.setBindGroup(arg1 >>> 0, arg2);
+        },
+        __wbg_setIndexBuffer_01327df91742b73e: function(arg0, arg1, arg2, arg3) {
+            arg0.setIndexBuffer(arg1, __wbindgen_enum_GpuIndexFormat[arg2], arg3);
+        },
+        __wbg_setIndexBuffer_241097e303986c14: function(arg0, arg1, arg2, arg3, arg4) {
+            arg0.setIndexBuffer(arg1, __wbindgen_enum_GpuIndexFormat[arg2], arg3, arg4);
         },
         __wbg_setPipeline_b6f981027e02cd16: function(arg0, arg1) {
             arg0.setPipeline(arg1);
@@ -1563,28 +2333,28 @@ function __wbg_get_imports() {
             arg0.writeBuffer(arg1, arg2, getArrayU8FromWasm0(arg3, arg4), arg5, arg6);
         }, arguments); },
         __wbindgen_generic_0000000000000001: function(arg0, arg1) {
-            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [Externref], shim_idx: 123, ret: Result(Unit), inner_ret: Some(Result(Unit)) }, mutable: true }) -> Externref`.
+            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [Externref], shim_idx: 160, ret: Result(Unit), inner_ret: Some(Result(Unit)) }, mutable: true }) -> Externref`.
             const ret = makeMutClosure(arg0, arg1, wasm_bindgen__convert__closures_____invoke__hd23dfb0583d52efd);
             return ret;
         },
         __wbindgen_generic_0000000000000002: function(arg0, arg1) {
-            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [NamedExternref("GPUDevice")], shim_idx: 96, ret: Result(Unit), inner_ret: Some(Result(Unit)) }, mutable: true }) -> Externref`.
+            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [NamedExternref("GPUDevice")], shim_idx: 134, ret: Result(Unit), inner_ret: Some(Result(Unit)) }, mutable: true }) -> Externref`.
             const ret = makeMutClosure(arg0, arg1, wasm_bindgen__convert__closures_____invoke__h42ce7dfe5b11e720);
             return ret;
         },
         __wbindgen_generic_0000000000000003: function(arg0, arg1) {
-            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [NamedExternref("GPUDeviceLostInfo")], shim_idx: 97, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
+            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [NamedExternref("GPUDeviceLostInfo")], shim_idx: 135, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
             const ret = makeMutClosure(arg0, arg1, wasm_bindgen__convert__closures_____invoke__h00ade1c8e5931b54);
             return ret;
         },
         __wbindgen_generic_0000000000000004: function(arg0, arg1) {
-            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [NamedExternref("any")], shim_idx: 96, ret: Result(Unit), inner_ret: Some(Result(Unit)) }, mutable: true }) -> Externref`.
-            const ret = makeMutClosure(arg0, arg1, wasm_bindgen__convert__closures_____invoke__h42ce7dfe5b11e720_49);
+            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [NamedExternref("any")], shim_idx: 134, ret: Result(Unit), inner_ret: Some(Result(Unit)) }, mutable: true }) -> Externref`.
+            const ret = makeMutClosure(arg0, arg1, wasm_bindgen__convert__closures_____invoke__h42ce7dfe5b11e720_100);
             return ret;
         },
         __wbindgen_generic_0000000000000005: function(arg0, arg1) {
-            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [NamedExternref("undefined")], shim_idx: 96, ret: Result(Unit), inner_ret: Some(Result(Unit)) }, mutable: true }) -> Externref`.
-            const ret = makeMutClosure(arg0, arg1, wasm_bindgen__convert__closures_____invoke__h42ce7dfe5b11e720_50);
+            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [NamedExternref("undefined")], shim_idx: 134, ret: Result(Unit), inner_ret: Some(Result(Unit)) }, mutable: true }) -> Externref`.
+            const ret = makeMutClosure(arg0, arg1, wasm_bindgen__convert__closures_____invoke__h42ce7dfe5b11e720_101);
             return ret;
         },
         __wbindgen_generic_0000000000000006: function(arg0) {
@@ -1636,15 +2406,15 @@ function wasm_bindgen__convert__closures_____invoke__h42ce7dfe5b11e720(arg0, arg
     }
 }
 
-function wasm_bindgen__convert__closures_____invoke__h42ce7dfe5b11e720_49(arg0, arg1, arg2) {
-    const ret = wasm.wasm_bindgen__convert__closures_____invoke__h42ce7dfe5b11e720_49(arg0, arg1, arg2);
+function wasm_bindgen__convert__closures_____invoke__h42ce7dfe5b11e720_100(arg0, arg1, arg2) {
+    const ret = wasm.wasm_bindgen__convert__closures_____invoke__h42ce7dfe5b11e720_100(arg0, arg1, arg2);
     if (ret[1]) {
         throw takeFromExternrefTable0(ret[0]);
     }
 }
 
-function wasm_bindgen__convert__closures_____invoke__h42ce7dfe5b11e720_50(arg0, arg1, arg2) {
-    const ret = wasm.wasm_bindgen__convert__closures_____invoke__h42ce7dfe5b11e720_50(arg0, arg1, arg2);
+function wasm_bindgen__convert__closures_____invoke__h42ce7dfe5b11e720_101(arg0, arg1, arg2) {
+    const ret = wasm.wasm_bindgen__convert__closures_____invoke__h42ce7dfe5b11e720_101(arg0, arg1, arg2);
     if (ret[1]) {
         throw takeFromExternrefTable0(ret[0]);
     }
@@ -1734,12 +2504,21 @@ const __wbindgen_enum_GpuVertexStepMode = ["vertex", "instance"];
 const CpuInstancesFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_cpuinstances_free(ptr, 1));
+const CpuInstancesV2Finalization = (typeof FinalizationRegistry === 'undefined')
+    ? { register: () => {}, unregister: () => {} }
+    : new FinalizationRegistry(ptr => wasm.__wbg_cpuinstancesv2_free(ptr, 1));
 const CpuMeshFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_cpumesh_free(ptr, 1));
+const GroundAtlasFinalization = (typeof FinalizationRegistry === 'undefined')
+    ? { register: () => {}, unregister: () => {} }
+    : new FinalizationRegistry(ptr => wasm.__wbg_groundatlas_free(ptr, 1));
 const GroundFieldFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_groundfield_free(ptr, 1));
+const KoreaRuntimeFinalization = (typeof FinalizationRegistry === 'undefined')
+    ? { register: () => {}, unregister: () => {} }
+    : new FinalizationRegistry(ptr => wasm.__wbg_korearuntime_free(ptr, 1));
 const MapRendererFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_maprenderer_free(ptr, 1));

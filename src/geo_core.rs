@@ -77,6 +77,30 @@ pub fn building_view_policy(zoom: f64, buildings_enabled: bool) -> Result<u32, S
     Ok(lod | if detailed { 4 } else { 0 })
 }
 
+/// Camera zoom noise may refine at the usual thresholds, but must move a
+/// quarter zoom level back before an already displayed LOD becomes coarser.
+/// The stateless legacy policy remains available for existing callers.
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
+pub fn building_view_policy_stable(
+    zoom: f64,
+    buildings_enabled: bool,
+    previous: u32,
+) -> Result<u32, String> {
+    if !matches!(previous, 0 | 1 | 2 | 6) {
+        return Err("Invalid previous building view policy".into());
+    }
+    let base = building_view_policy(zoom, buildings_enabled)?;
+    let detailed = buildings_enabled && (zoom >= 14.3 || (previous & 4 != 0 && zoom >= 14.05));
+    let lod = if detailed || (previous & 3 == 2 && zoom >= 15.05) {
+        2
+    } else if base & 3 == 0 && previous & 3 >= 1 && zoom >= 12.75 {
+        1
+    } else {
+        base & 3
+    };
+    Ok(lod | if detailed { 4 } else { 0 })
+}
+
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
 pub struct GroundField {
     values: Vec<f32>,
@@ -272,6 +296,94 @@ impl TileIndex {
         });
         Ok(visible.into_iter().map(|(i, _)| i as u32).collect())
     }
+
+    /// Retain installed geometry across camera rotation inside a bounded
+    /// viewport margin. Browser callers still apply their byte/count caps to
+    /// this priority order. Ground may pass retained building rectangles as
+    /// support bounds so terrain coverage survives the same camera movement.
+    #[allow(clippy::too_many_arguments)]
+    pub fn visible_stable(
+        &self,
+        view: &[f64],
+        x: f64,
+        z: f64,
+        retained: &[u32],
+        guard: f64,
+        support: &[f64],
+        prefetch_guard: bool,
+    ) -> Result<Vec<u32>, String> {
+        // Reuse the existing input validation and distance/key ordering.
+        let visible = self.visible(view, x, z)?;
+        if !guard.is_finite()
+            || !(0. ..=0.2).contains(&guard)
+            || retained.len() > self.keys.len()
+            || retained.iter().any(|i| *i as usize >= self.keys.len())
+            || !support.len().is_multiple_of(4)
+            || support.len() > 4 * 24
+            || support.chunks_exact(4).any(|r| !valid_rect(r))
+        {
+            return Err("Invalid bounded retained tile viewport".into());
+        }
+        let mut selected = vec![false; self.keys.len()];
+        for i in retained {
+            if std::mem::replace(&mut selected[*i as usize], true) {
+                return Err("Duplicate retained tile index".into());
+            }
+        }
+        selected.fill(false);
+        let dx = (view[2] - view[0]) * guard;
+        let dz = (view[3] - view[1]) * guard;
+        let expanded = [view[0] - dx, view[1] - dz, view[2] + dx, view[3] + dz];
+        if expanded.iter().any(|v| !v.is_finite()) {
+            return Err("Retained tile viewport exceeds Float64 range".into());
+        }
+        let mut result = Vec::new();
+        for i in retained {
+            let i = *i as usize;
+            if intersects(&self.bounds[i * 4..i * 4 + 4], &expanded) {
+                result.push(i as u32);
+                selected[i] = true;
+            }
+        }
+        let requested = if prefetch_guard {
+            self.visible(&expanded, x, z)?
+        } else {
+            visible
+        };
+        // Dependencies come before fresh terrain, but retained native owners
+        // keep their order and identity until leaving the guarded region.
+        let mut supported = self
+            .bounds
+            .chunks_exact(4)
+            .enumerate()
+            .filter(|(i, r)| {
+                !selected[*i]
+                    && support
+                        .chunks_exact(4)
+                        .any(|s| intersects(s, &expanded) && intersects(r, s))
+            })
+            .map(|(i, r)| {
+                let dx = (r[0] + r[2]) * 0.5 - x;
+                let dz = (r[1] + r[3]) * 0.5 - z;
+                (i, dx * dx + dz * dz)
+            })
+            .collect::<Vec<_>>();
+        supported.sort_by(|a, b| {
+            a.1.total_cmp(&b.1)
+                .then_with(|| self.keys[a.0].cmp(&self.keys[b.0]))
+        });
+        for (i, _) in supported {
+            selected[i] = true;
+            result.push(i as u32);
+        }
+        for i in requested {
+            if !selected[i as usize] {
+                result.push(i);
+                selected[i as usize] = true;
+            }
+        }
+        Ok(result)
+    }
 }
 #[cfg(test)]
 mod tests {
@@ -369,6 +481,117 @@ mod tests {
             )
             .is_err()
         );
+    }
+    #[test]
+    fn installed_detail_priority_survives_orbit_margin_then_releases_distant_tiles() {
+        let index = TileIndex::new(
+            vec![
+                0., 0., 10., 10., 10., 0., 20., 10., 20., 0., 30., 10., 30., 0., 40., 10.,
+            ],
+            vec!["a".into(), "b".into(), "c".into(), "d".into()],
+        )
+        .unwrap();
+        let old = [1, 0];
+        assert_eq!(
+            index.visible(&[11., 0., 31., 10.], 25., 5.).unwrap(),
+            vec![2, 1, 3]
+        );
+        assert_eq!(
+            index
+                .visible_stable(&[11., 0., 31., 10.], 25., 5., &old, 0.2, &[], false)
+                .unwrap(),
+            vec![1, 0, 2, 3]
+        );
+        // The same native handles keep their order across changing centers.
+        assert_eq!(
+            index
+                .visible_stable(&[11.2, 0., 31.2, 10.], 27., 5., &old, 0.2, &[], false)
+                .unwrap(),
+            vec![1, 0, 2, 3]
+        );
+        assert_eq!(
+            index
+                .visible_stable(&[24.01, 0., 44.01, 10.], 34., 5., &old, 0.2, &[], false)
+                .unwrap(),
+            vec![3, 2]
+        );
+        assert!(
+            index
+                .visible_stable(&[0., 0., 10., 10.], 5., 5., &[0, 0], 0.2, &[], false)
+                .is_err()
+        );
+        assert!(
+            index
+                .visible_stable(&[0., 0., 10., 10.], 5., 5., &[4], 0.2, &[], false)
+                .is_err()
+        );
+        assert!(
+            index
+                .visible_stable(&[0., 0., 10., 10.], 5., 5., &[], 0.21, &[], false)
+                .is_err()
+        );
+    }
+    #[test]
+    fn guard_terrain_covers_whole_retained_building_tiles_without_remote_dependencies() {
+        let index = TileIndex::new(
+            vec![0., 0., 10., 10., 10., 0., 20., 10., 20., 0., 30., 10.],
+            vec!["a".into(), "b".into(), "c".into()],
+        )
+        .unwrap();
+        let bounds = [0., 0., 10., 10.];
+        assert_eq!(
+            index
+                .visible_stable(&bounds, 5., 5., &[0], 0.2, &[], true)
+                .unwrap(),
+            vec![0, 1]
+        );
+        let building = [10.5, 1., 29.9, 9.];
+        let selected = index
+            .visible_stable(&bounds, 5., 5., &[0], 0.2, &building, true)
+            .unwrap();
+        assert_eq!(selected, vec![0, 1, 2]);
+        let terrain = selected
+            .iter()
+            .flat_map(|i| index.bounds[*i as usize * 4..*i as usize * 4 + 4].to_vec())
+            .collect::<Vec<_>>();
+        assert!(covered(&building, &terrain));
+        assert_eq!(
+            index
+                .visible_stable(&bounds, 5., 5., &[0], 0.2, &[20., 1., 29., 9.], true)
+                .unwrap(),
+            vec![0, 1]
+        );
+        assert!(
+            index
+                .visible_stable(&bounds, 5., 5., &[], 0.2, &building.repeat(25), true)
+                .is_err()
+        );
+    }
+    #[test]
+    fn stable_lod_policy_refines_at_original_thresholds_and_requires_clear_zoom_out() {
+        let mut policy = 0;
+        for (zoom, enabled, expected) in [
+            (12.99, true, 0),
+            (13., true, 1),
+            (12.99, true, 1),
+            (12.76, true, 1),
+            (12.74, true, 0),
+            (14.3, true, 6),
+            (14.29, true, 6),
+            (14.06, true, 6),
+            (14.04, true, 1),
+            (15.3, false, 2),
+            (15.29, false, 2),
+            (15.06, false, 2),
+            (15.04, false, 1),
+            (14.3, true, 6),
+            (14.29, false, 1),
+        ] {
+            policy = building_view_policy_stable(zoom, enabled, policy).unwrap();
+            assert_eq!(policy, expected, "zoom={zoom} enabled={enabled}");
+        }
+        assert!(building_view_policy_stable(f64::NAN, true, 0).is_err());
+        assert!(building_view_policy_stable(14., true, 7).is_err());
     }
     #[test]
     fn camera_rejects_nonfinite_and_overflowed_matrices() {
