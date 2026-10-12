@@ -1,0 +1,268 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {gzipSync} from 'node:zlib';
+import {createHash,webcrypto} from 'node:crypto';
+import init,* as native from '../dist/pkg/korea_map.js';
+import {createNationalStream} from '../dist/beta_3/stream.js';
+import {decodePayload,validateDescriptor} from '../dist/beta_3/resources.js';
+
+globalThis.crypto??=webcrypto;
+await init({module_or_path:readFileSync(new URL('../dist/pkg/korea_map_bg.wasm',import.meta.url))});
+const MIB=1048576,hash=bytes=>createHash('sha256').update(bytes).digest('hex');
+const flush=()=>new Promise(resolve=>setImmediate(resolve));
+function deferred(){let resolve,reject;const promise=new Promise((a,b)=>{resolve=a;reject=b;});return {promise,resolve,reject};}
+
+// The GPU is intentionally a recorder; catalog selection, import, ownership,
+// picking metadata, ground interpolation and compaction use the shipped WASM.
+function fixture({detail=false,subwayCount=0}={}) {
+  const key='7/110/50',side=1/128,origin=[110/128,0,50/128],bounds=[origin[0],origin[2],origin[0]+side,origin[2]+side];
+  const terrainKey=`terrain:${key}`,overviewKey=`overview:${key}:0`,detailKey=`detail:${key}:0`,files=new Map();
+  function payload(url,raw) {
+    raw=Uint8Array.from(raw);const compressed=Uint8Array.from(gzipSync(raw));
+    const descriptor={url,byteLength:raw.byteLength,compressedByteLength:compressed.byteLength,
+      sha256:hash(compressed),uncompressedSha256:hash(raw)};
+    files.set(url,{raw,compressed,descriptor});return descriptor;
+  }
+  const wireVertices=points=>{
+    const bytes=new Uint8Array(points.length*28),d=new DataView(bytes.buffer);
+    for(const [i,point] of points.entries()){
+      [...point.slice(0,3),.35,.45,.55].forEach((v,j)=>d.setFloat32(i*28+j*4,v,true));
+      d.setUint32(i*28+24,point[3]??0,true);
+    }
+    return bytes;
+  };
+  const terrainVertices=payload('terrain/vertices.gz',wireVertices(Array.from({length:129*129},(_,i)=>[(i%129)*side/128,1e-6,Math.floor(i/129)*side/128])));
+  const terrainIndices=payload('terrain/indices.gz',new Uint8Array(new Uint32Array([0,129,1,1,129,130]).buffer));
+  const ground=payload('terrain/ground.gz',new Uint8Array(new Float32Array(129*129).fill(1e-6).buffer));
+  const validity=payload('terrain/validity.gz',new Uint8Array(129*129).fill(1));
+  const peak=items=>items.reduce((sum,d)=>sum+d.byteLength*4+d.compressedByteLength*2,0);
+  const terrain={key:terrainKey,origin,bounds,vertices:terrainVertices,indices:terrainIndices,ground,validity,
+    gridSize:129,cpuBytes:MIB,gpuBytes:129*129*28+24,transientBytes:peak([terrainVertices,terrainIndices,ground,validity]),work:6};
+  const building={id:1,globalId:'way/12345',name:'Fixture building',minHeight:0,renderHeight:25,source:'osm_height',
+    sourceSlot:1,sourceKey:detailKey,detailPieceKeys:detail?[detailKey]:[],terrainKeys:[terrainKey]};
+  const instanceBytes=new Uint8Array(56),instance=new DataView(instanceBytes.buffer);
+  const instanceBounds=[side*.45,side*.45,side*.55,side*.55];
+  [...instanceBounds,...Array(4).fill(1e-6),...Array(4).fill(2e-6)].forEach((v,i)=>instance.setFloat32(i*4,v,true));
+  instanceBytes.set([180,200,220,255],48);instance.setUint32(52,1,true);
+  const instances=payload('overview/instances.gz',instanceBytes);
+  const metadata=payload('overview/metadata.gz',Buffer.from(JSON.stringify({key:overviewKey,origin,buildings:[building]})));
+  const overview={key:overviewKey,origin,bounds,instances,metadata,instanceCount:1,cpuBytes:50000,gpuBytes:56,
+    transientBytes:peak([instances,metadata]),work:36};
+  const details=[];
+  if(detail) {
+    const mesh=payload('detail/mesh.gz',wireVertices([[side*.45,2e-6,side*.45,1],[side*.45,2e-6,side*.55,1],[side*.55,2e-6,side*.45,1]]));
+    const detailMetadata=payload('detail/metadata.gz',Buffer.from(JSON.stringify({key:detailKey,origin,buildings:[building]})));
+    details.push({key:detailKey,origin,bounds,mesh,metadata:detailMetadata,terrainKeys:[terrainKey],cpuBytes:50000,gpuBytes:84,
+      transientBytes:peak([mesh,detailMetadata]),work:3});
+  }
+  const page={formatVersion:2,datasetId:'stream-test-v2',key,z:7,x:110,y:50,origin,bounds,children:[],terrain,overview:[overview],details};
+  const pageRaw=Uint8Array.from(Buffer.from(JSON.stringify(page))),url=`nodes/${key}.json`;
+  files.set(url,{raw:pageRaw});
+  const manifest={formatVersion:2,datasetId:'stream-test-v2',bounds,roots:[{key,origin,bounds,url,pageBytes:pageRaw.byteLength,
+    pageSha256:hash(pageRaw)}]};
+  manifest.subway=Array.from({length:subwayCount},(_,i)=>{
+    const mesh=payload(`subway/${i}.gz`,wireVertices([[0,1e-6,0],[0,1e-6,side],[side,1e-6,0]]));
+    return {key:`subway:fixture:${i}`,origin,bounds,mesh,cpuBytes:50000,gpuBytes:84,transientBytes:peak([mesh]),work:3};
+  });
+  const matrix=[2/side,0,0,0,0,-2/side,0,0,0,0,1,0,-1-2*origin[0]/side,1+2*origin[2]/side,0,1];
+  const view={bounds,zoom:detail?15:7,matrix,width:800,height:800,buildings:true,ground:true,subway:false,slope:false};
+  const far={...view,bounds:[.01,.01,.02,.02]};
+  return {files,manifest,page,view,far,key,url,terrainKey,overviewKey,detailKey};
+}
+
+function fakeRenderer({removeThrows=false}={}) {
+  const events=[],layers=new Map();
+  const has=id=>assert.ok(layers.has(id),`GPU layer ${id} must be uploaded before it is configured`);
+  return {
+    events,layers,
+    upload_cpu_layer(id,owner){events.push(['upload',id,owner.vertex_count(),owner.index_count()]);layers.set(id,{type:'mesh',owner});},
+    update_cpu_instances_v2(id,owner){events.push(['instances',id,owner.count()]);if(owner.count())layers.set(id,{type:'overview'});else layers.delete(id);},
+    remove_layer(id){events.push(['remove',id]);if(removeThrows)throw new Error('lost GPU remove');layers.delete(id);},
+    set_layer_origin(id){has(id);events.push(['origin',id]);},
+    set_layer_group(id,group){has(id);events.push(['group',id,group]);},
+    set_layer_visible(id,visible){has(id);events.push(['visible',id,visible]);layers.get(id).visible=visible;},
+    set_layer_opacity(id,opacity){has(id);events.push(['opacity',id,opacity]);},
+    set_layer_occluder(id,occluder){has(id);events.push(['occluder',id,occluder]);},
+    set_layer_surface_style(id,count,slope){has(id);events.push(['surface',id,count,slope]);},
+    set_layer_selected_features(id,ids){has(id);events.push(['selection',id,Array.from(ids)]);},
+    pick_layer_cpu(){return new Float64Array();}
+  };
+}
+
+function harness(t,options={}) {
+  const data=fixture(options),owners=[],compacts=[],runtimeCalls=[],atlasCalls=[],downloads=[],errors=[];
+  const runtimeOwner=new native.KoreaRuntime(),atlasOwner=new native.GroundAtlas();
+  runtimeOwner.register_manifest_json(JSON.stringify(data.manifest));
+  const runtime=new Proxy(runtimeOwner,{get(target,key){const value=target[key];return typeof value==='function'?
+    (...args)=>{runtimeCalls.push([key,...args]);return value.apply(target,args);}:value;}});
+  function track(owner,kind,list=owners) {
+    const entry={owner,kind,freed:0};list.push(entry);const nativeFree=owner.free.bind(owner);
+    owner.free=()=>{entry.freed++;assert.equal(entry.freed,1,'CPU ownership must be released exactly once');nativeFree();};return owner;
+  }
+  const module={...native,CpuMesh:{
+    from_indexed_packed(...args){return track(native.CpuMesh.from_indexed_packed(...args),'indexed terrain');},
+    from_indexed_surface(...args){return track(native.CpuMesh.from_indexed_surface(...args),'indexed terrain surface');},
+    from_packed(...args){return track(native.CpuMesh.from_packed(...args),'detail');}
+  },CpuInstancesV2:class extends native.CpuInstancesV2 {
+    constructor(...args){super(...args);track(this,'overview');}
+  }};
+  const atlas={
+    insert(...args){atlasCalls.push(['insert',args[0]]);return atlasOwner.insert(...args);},
+    remove(...args){atlasCalls.push(['remove',args[0]]);return atlasOwner.remove(...args);},
+    set_active(...args){return atlasOwner.set_active(...args);},
+    generation(){return atlasOwner.generation();},
+    anchor_selected(...args){atlasCalls.push(['anchor',Array.from(args[1])]);return track(atlasOwner.anchor_selected(...args),'compact',compacts);}
+  };
+  const transport={
+    async fetchPageBytes(base,path,signal,maxBytes){
+      downloads.push({kind:'page',path,signal});signal.throwIfAborted();
+      const file=data.files.get(path);assert.ok(file,`Fixture page exists: ${path}`);assert.ok(file.raw.byteLength<=maxBytes);
+      if(options.pageDownload)return options.pageDownload({base,path,signal,bytes:file.raw,downloads});
+      return file.raw.slice();
+    },
+    async fetchCompressed(base,d,signal){
+      downloads.push({kind:'payload',path:d.url,signal});signal.throwIfAborted();validateDescriptor(d);
+      const file=data.files.get(d.url);assert.ok(file,`Fixture payload exists: ${d.url}`);
+      assert.equal(hash(file.compressed),d.sha256);
+      if(options.payloadDownload)return options.payloadDownload({base,descriptor:d,signal,bytes:file.compressed,downloads});
+      return file.compressed.slice();
+    },
+    decodePayload
+  };
+  const renderer=options.renderer??fakeRenderer();
+  const stream=createNationalStream({module,runtime,atlas,base:'http://localhost/data/korea/stream-test-v2/',transport,
+    onError:(error,request)=>errors.push({error,request})});
+  stream.install(renderer);
+  t.after(()=>{stream.dispose();atlasOwner.free();runtimeOwner.free();});
+  async function until(predicate,label) {
+    const deadline=Date.now()+5000;
+    while(!predicate()){
+      if(errors.length)assert.fail(`${label}: ${String(errors[0].error)}`);
+      if(Date.now()>deadline)assert.fail(`${label}: streaming did not settle (${JSON.stringify(stream.stats)})`);
+      await flush();
+    }
+  }
+  async function load() {
+    stream.update(data.view);
+    await until(()=>stream.stats.pending===0&&stream.stats.plan?.renderResources.includes(data.terrainKey)
+      &&(options.detail?stream.stats.detailCount===1:stream.stats.overviewCount===1),'initial real-WASM load');
+  }
+  return {data,stream,renderer,runtime:runtimeOwner,atlas:atlasOwner,atlasCalls,runtimeCalls,owners,compacts,downloads,errors,until,load};
+}
+
+test('national stream submits indexed terrain count and retains depth when terrain paint is disabled',async t=>{
+  const h=harness(t);await h.load();
+  const terrain=h.renderer.events.find(e=>e[0]==='upload'&&e[3]===6);
+  assert.ok(terrain);assert.equal(terrain[2],129*129,'the full sampled grid is indexed by six submitted indices in this fixture');
+  const styles=h.renderer.events.filter(e=>e[0]==='surface');assert.ok(styles.length);
+  assert.ok(styles.every(e=>e[2]===6),'surface shader limits must use index_count, not vertex_count');
+  const overviewUploads=h.renderer.events.filter(e=>e[0]==='instances').length;
+  h.stream.update({...h.data.view,ground:false,slope:true});
+  assert.ok(h.renderer.events.some(e=>e[0]==='occluder'&&e[1]===terrain[1]&&e[2]===true));
+  assert.ok(h.renderer.events.some(e=>e[0]==='surface'&&e[1]===terrain[1]&&e[2]===6&&e[3]===true));
+  assert.equal(h.renderer.events.filter(e=>e[0]==='instances').length,overviewUploads,'unchanged admitted buffers are reused');
+  assert.ok(h.compacts.length);assert.ok(h.compacts.every(c=>c.freed===1),'every temporary compact owner is freed after upload');
+  assert.equal(h.errors.length,0);
+});
+
+test('unchanged projection and submitted coverage reuse admission across request notifications and opacity edits',async t=>{
+  const h=harness(t);await h.load();
+  const admissionCount=()=>h.runtimeCalls.filter(call=>call[0]==='admit_overview_json').length;
+  const before=admissionCount(),anchors=h.atlasCalls.filter(call=>call[0]==='anchor').length;
+  for(let i=0;i<20;i++)h.stream.update({...h.data.view,buildingOpacity:.2+i*.01,groundOpacity:.1});
+  assert.equal(admissionCount(),before,'unchanged frame avoids repeating the native projection and ranking pass');
+  assert.equal(h.atlasCalls.filter(call=>call[0]==='anchor').length,anchors,'opacity changes reuse anchored GPU instances');
+  h.stream.update({...h.data.view,width:810});
+  assert.equal(admissionCount(),before+1,'viewport changes invalidate screen-space admission');
+  h.stream.update({...h.data.view,buildings:false});
+  assert.equal(h.stream.stats.overviewCount,0);
+  h.stream.update(h.data.view);
+  assert.equal(h.stream.stats.overviewCount,1,'re-enabling buildings recalculates actual submitted geometry');
+  assert.equal(h.errors.length,0);
+});
+
+test('GPU recovery reuploads actual cached owners before selection or picking and never downloads again',async t=>{
+  const h=harness(t,{detail:true});await h.load();
+  h.runtime.toggle_selection('way/12345');h.stream.syncSelection();
+  const downloadCount=h.downloads.length,ownerCount=h.owners.length,replacement=fakeRenderer();
+  h.stream.forget(h.renderer);h.stream.syncSelection();
+  assert.deepEqual(h.stream.pick(400,400,800,800),[],'a forgotten renderer cannot receive picking commands');
+  h.stream.install(replacement);
+  await h.until(()=>h.stream.stats.detailCount===1&&h.stream.stats.pending===0,'cached recovery');
+  assert.equal(h.downloads.length,downloadCount);assert.equal(h.owners.length,ownerCount);
+  assert.ok(h.owners.every(o=>o.freed===0),'replacement device retains immutable CPU owners');
+  const selected=replacement.events.filter(e=>e[0]==='selection'&&e[2].includes(1));assert.ok(selected.length);
+  for(const selection of selected) {
+    const position=replacement.events.indexOf(selection);
+    assert.ok(replacement.events.slice(0,position).some(e=>e[0]==='upload'&&e[1]===selection[1]),'selection is sent only after cached GPU upload');
+  }
+  assert.deepEqual(JSON.parse(h.runtime.selection_json()),['way/12345']);assert.equal(h.errors.length,0);
+});
+
+test('lost GPU removal cannot retain real CPU owners, ground grids or overview candidate strings',async t=>{
+  const h=harness(t,{renderer:fakeRenderer({removeThrows:true})});await h.load();
+  assert.ok(h.atlas.cpu_bytes()>80000);assert.ok(JSON.parse(h.runtime.usage_json()).candidateBytes>0);
+  h.stream.dispose();h.stream.dispose();
+  assert.equal(h.stream.stats.resourceCount,0);assert.equal(h.stream.stats.pending,0);
+  assert.ok(h.owners.length>=2);assert.ok(h.owners.every(o=>o.freed===1));assert.ok(h.compacts.every(o=>o.freed===1));
+  assert.ok(h.atlasCalls.some(e=>e[0]==='remove'&&e[1]===h.data.terrainKey));assert.ok(h.atlas.cpu_bytes()<1000);
+  assert.equal(JSON.parse(h.runtime.usage_json()).candidateBytes,0);assert.equal(h.errors.length,0);
+});
+
+test('moving outside an active page aborts and evicts it; returning starts a new request without permanent cancellation',async t=>{
+  const gate=deferred();let pages=0;
+  const h=harness(t,{pageDownload:({bytes})=>++pages===1?gate.promise:bytes.slice()});
+  h.stream.update(h.data.view);await h.until(()=>pages===1,'first deferred page');
+  const first=h.downloads.find(d=>d.kind==='page');h.stream.update(h.data.far);
+  assert.equal(first.signal.aborted,true);assert.equal(h.stream.stats.pending,0);
+  assert.ok(h.runtimeCalls.some(c=>c[0]==='evict_resource'&&c[1]===`page:${h.data.key}`));
+  assert.ok(!h.runtimeCalls.some(c=>c[0]==='cancel_resource'),'ordinary movement must not require an explicit failed-resource retry');
+  await h.load();assert.equal(pages,2);gate.resolve(h.data.files.get(h.data.url).raw.slice());await flush();await flush();
+  assert.equal(pages,2);assert.equal(h.stream.stats.overviewCount,1);assert.equal(h.errors.length,0);
+  assert.ok(!h.runtimeCalls.some(c=>c[0]==='mark_resource_failed'),'a late response from an evicted request is discarded');
+});
+
+test('leaving a reserved multi-bundle group releases siblings that have no browser request or CPU owner',async t=>{
+  const gate=deferred(),h=harness(t,{subwayCount:6,payloadDownload:()=>gate.promise});
+  h.stream.update({...h.data.view,subway:true});
+  const initial=h.stream.stats.plan;
+  const queued=h.data.manifest.subway.map(bundle=>bundle.key).filter(key=>!initial.requests.some(request=>request.key===key));
+  assert.ok(queued.length>=2,'network limit leaves reserved siblings without any browser request');
+  assert.ok(JSON.parse(h.runtime.usage_json()).reservedCpuBytes>0);
+  h.stream.update({...h.data.far,subway:false});
+  const usage=JSON.parse(h.runtime.usage_json());
+  assert.equal(usage.reservedCpuBytes,0,'every reservation is released after leaving the group');
+  assert.equal(usage.reservedGpuBytes,0);assert.equal(usage.transientBytes,0);assert.equal(usage.network,0);
+  assert.equal(h.stream.stats.pending,0);
+  for(const key of queued)assert.equal(h.runtimeCalls.filter(call=>call[0]==='evict_resource'&&call[1]===key).length,1);
+  gate.reject(new DOMException('Test request cancelled','AbortError'));await flush();
+  assert.equal(h.errors.length,0);
+});
+
+test('inactive overview chunks never reanchor empty sets, and returning reuses their CPU owner',async t=>{
+  const h=harness(t);await h.load();
+  const downloads=h.downloads.length,owners=h.owners.length,anchors=h.atlasCalls.filter(c=>c[0]==='anchor').length;
+  h.stream.update(h.data.far);h.stream.update(h.data.far);
+  assert.equal(h.atlasCalls.filter(c=>c[0]==='anchor').length,anchors,'off-screen chunks do not copy metadata and invoke an empty Rust anchor');
+  assert.ok(h.atlasCalls.filter(c=>c[0]==='anchor').every(c=>c[1].length>0));
+  assert.equal(h.stream.stats.overviewCount,0);
+  h.stream.update(h.data.view);assert.equal(h.stream.stats.overviewCount,1);
+  assert.equal(h.downloads.length,downloads);assert.equal(h.owners.length,owners);
+  assert.equal(h.errors.length,0);
+});
+
+test('a fixed-zoom camera orbit retains detailed meshes instead of returning to overview boxes',async t=>{
+  const h=harness(t,{detail:true});await h.load();
+  const downloadCount=h.downloads.length,ownerCount=h.owners.length,side=1/128;
+  for(const shift of [-.02,.01,.04,-.01]) {
+    const view={...h.data.view,bounds:h.data.bounds??h.data.view.bounds,matrix:[...h.data.view.matrix]};
+    view.bounds=h.data.view.bounds.map((v,i)=>v+(i%2===0?side*shift:0));view.matrix[8]=shift*2;
+    h.stream.update(view);await flush();
+    assert.equal(h.stream.stats.detailCount,1);assert.equal(h.stream.stats.overviewCount,0);
+    assert.equal(h.downloads.length,downloadCount);assert.equal(h.owners.length,ownerCount);
+    assert.ok(h.owners.every(owner=>owner.freed===0));
+    assert.ok(h.stream.stats.plan.baseWork<=h.stream.stats.plan.limits.submittedWork);
+  }
+  assert.equal(h.errors.length,0);
+});

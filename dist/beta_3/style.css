@@ -1,0 +1,5 @@
+@import url('../beta_2/style.css');
+.places {max-width:calc(100vw - 44px);overflow-x:auto;white-space:nowrap;scrollbar-width:thin;}
+.places button {flex-shrink:0;}
+.source-note {max-width:min(620px,calc(100vw - 36px));}
+@media (max-width:700px) {.places {max-width:calc(100vw - 24px);}}

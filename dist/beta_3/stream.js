@@ -1,0 +1,190 @@
+import {MIB,fetchPageBytes,fetchCompressed,decodePayload,sha256,createSerialDecoder,importMesh} from './resources.js';
+// The native runtime makes coverage, LOD, admission and budget decisions. This
+// bridge owns asynchronous browser requests and the corresponding WASM handles.
+export function createNationalStream({module,runtime,atlas,base,onChange=()=>{},onError=()=>{},metrics,
+  transport={fetchPageBytes,fetchCompressed,decodePayload}}) {
+  const resources=new Map(),pending=new Map(),decoder=createSerialDecoder();
+  const nextId={terrain:100,overview:1000000,detail:2000000,subway:3000000};
+  let renderer=null,closed=false,view=null,lastPlan=null,lastAdmission=null,admissionSignature=null,pumping=false,again=false;
+  const selected=()=>new Set(JSON.parse(runtime.selection_json()));
+  function release(resource) {
+    try{if(resource.installedRenderer===renderer)renderer?.remove_layer(resource.gpuId);}catch{}
+    try{atlas.remove(resource.key);}finally{try{resource.owner.free();}finally{runtime.unregister_candidates(resource.key);}}
+  }
+  function flags(resource) {const ids=selected();return new Uint32Array((resource.metadata?.buildings??[]).filter(b=>ids.has(b.globalId)).map(b=>b.id));}
+  function install(resource) {
+    if(!renderer)return;
+    if(resource.kind==='overview'){resource.admissionKey=null;return;}
+    renderer.upload_cpu_layer(resource.gpuId,resource.owner,resource.kind==='terrain'?view?.groundOpacity??.18:resource.kind==='subway'?view?.subwayOpacity??1:view?.buildingOpacity??.92,resource.kind==='subway');
+    renderer.set_layer_origin(resource.gpuId,resource.origin[0],resource.origin[2]);renderer.set_layer_group(resource.gpuId,resource.kind==='subway'?20:0);
+    renderer.set_layer_visible(resource.gpuId,false);
+    resource.installedRenderer=renderer;
+    if(resource.kind==='detail')renderer.set_layer_selected_features(resource.gpuId,flags(resource));
+  }
+  async function download(item) {
+    const {request,controller}=item;
+    try {
+      if(request.kind==='page') {
+        const d=request.payloads[0].payload;
+        item.compressed={page:await transport.fetchPageBytes(base,d.url,controller.signal,Math.min(4*MIB,d.byteLength))};
+        if(item.compressed.page.byteLength!==d.byteLength)throw new Error('목록 용량이 명세와 다릅니다.');
+        if(d.sha256&&await sha256(item.compressed.page)!==d.sha256)throw new Error('목록 해시가 명세와 다릅니다.');
+        metrics?.transfer(item.compressed.page.byteLength);
+      } else {
+        item.compressed={};
+        // Each bundle is one reserved runtime request; sequential payloads keep
+        // four bundles from opening more than four network transfers at once.
+        for(const {role,payload} of request.payloads){
+          item.compressed[role]=await transport.fetchCompressed(base,payload,controller.signal);metrics?.transfer(payload.compressedByteLength);
+        }
+      }
+      if(closed||pending.get(request.key)!==item)return;
+      runtime.mark_downloaded(request.key);update(view);
+    }catch(error){fail(item,error);}
+  }
+  function fail(item,error) {
+    if(closed||pending.get(item.request.key)!==item)return;
+    pending.delete(item.request.key);item.controller.abort();item.compressed=null;
+    try{runtime.mark_resource_failed(item.request.key,String(error?.message??error));}catch{}
+    onError(error,item.request);onChange();update(view);
+  }
+  async function decode(item) {
+    const {request,controller}=item;let owner=null,resource=null;
+    try {
+      if(closed||pending.get(request.key)!==item)return;
+      if(!runtime.begin_decode(request.key))return;
+      if(request.kind==='page') {
+        const text=new TextDecoder('utf-8',{fatal:true}).decode(item.compressed.page);
+        runtime.register_node_json(text);
+      } else {
+        const decoded={};
+        for(const {role,payload} of request.payloads)decoded[role]=await transport.decodePayload(item.compressed[role],payload,controller.signal);
+        controller.signal.throwIfAborted();if(closed||pending.get(request.key)!==item)return;
+        const metadataText=decoded.metadata?new TextDecoder('utf-8',{fatal:true}).decode(decoded.metadata):null;
+        const metadata=metadataText?JSON.parse(metadataText):null;
+        let groundBytes=0;
+        if(request.kind==='overview') {
+          const bytes=decoded.instances;
+          owner=new module.CpuInstancesV2(bytes,bytes.byteLength,bytes.byteLength/56,4*MIB);
+          runtime.register_candidates_json(metadataText,bytes);
+        } else {
+          const bytes=decoded.vertices??decoded.mesh;
+          owner=importMesh(module,bytes,decoded.indices,metadata,{byteLength:bytes.byteLength,vertexCount:bytes.byteLength/28,surfaceVertexCount:request.kind==='terrain'?129*129:undefined});
+          if(request.kind==='terrain')groundBytes=atlas.insert(request.key,new Float32Array(decoded.ground.buffer),decoded.validity,request.origin[0],request.origin[2],request.bounds[2]-request.bounds[0]);
+        }
+        resource={key:request.key,kind:request.kind,gpuId:nextId[request.kind]++,origin:request.origin,bounds:request.bounds,owner,metadata,
+          // Native candidate strings/catalogs are charged separately by Rust.
+          cpuBytes:owner.cpu_bytes()+groundBytes+(decoded.metadata?.byteLength??0)*2,
+          gpuBytes:request.gpuBytes,work:request.work,maxInstanceBytes:decoded.instances?.byteLength??0,
+          minHeights:request.kind==='overview'?new Float64Array(metadata.buildings.map(b=>b.minHeight??0)):null,
+          roofHeights:request.kind==='overview'?new Float64Array(metadata.buildings.map(b=>b.renderHeight)):null,
+          admissionKey:null,visibleCount:0,installedRenderer:null};
+        resource.cpuBytes+=(resource.minHeights?.byteLength??0)+(resource.roofHeights?.byteLength??0);
+        install(resource);
+        runtime.mark_resource_ready(request.key,resource.cpuBytes,resource.gpuBytes);
+        resources.set(request.key,resource);owner=null;
+      }
+      pending.delete(request.key);item.compressed=null;onChange();update(view);
+    }catch(error){
+      if(resource){try{renderer?.remove_layer(resource.gpuId);}catch{}atlas.remove(request.key);}
+      if(owner)owner.free();runtime.unregister_candidates(request.key);fail(item,error);
+    }finally{item.queued=false;}
+  }
+  function applyFrame(plan,currentView) {
+    const keys=new Set(plan.renderResources);
+    atlas.set_active(plan.renderResources.filter(key=>resources.get(key)?.kind==='terrain'));
+    // Download/decode callbacks can change request state without changing the
+    // actual frame. Reuse the native admission until projection or submitted
+    // resource coverage changes; opacity/selection never change this ranking.
+    const signature=JSON.stringify([currentView.bounds,currentView.zoom,currentView.matrix,
+      currentView.width,currentView.height,currentView.buildings,plan.baseWork,plan.renderResources]);
+    const admission=signature===admissionSignature&&lastAdmission?lastAdmission:
+      JSON.parse(runtime.admit_overview_json(JSON.stringify(currentView),plan.baseWork));
+    admissionSignature=signature;
+    const byChunk=new Map(admission.chunks.map(chunk=>[chunk.key,chunk]));
+    const groundGeneration=atlas.generation();
+    for(const resource of resources.values()) {
+      const visible=keys.has(resource.key);
+      if(resource.kind==='overview') {
+        const indices=byChunk.get(resource.key)?.indices??[];
+        if(!visible||!indices.length) {
+          if(resource.installedRenderer===renderer)renderer.set_layer_visible(resource.gpuId,false);
+          resource.visibleCount=0;resource.admissionKey='empty';
+          continue;
+        }
+        const admissionKey=groundGeneration+':'+indices.join(',');
+        if(resource.admissionKey!==admissionKey) {
+          const compact=atlas.anchor_selected(resource.owner,new Uint32Array(indices),resource.minHeights,resource.roofHeights,resource.origin[0],resource.origin[2]);
+          try {
+            renderer.update_cpu_instances_v2(resource.gpuId,compact,currentView.buildingOpacity??.92,resource.maxInstanceBytes);
+            resource.visibleCount=compact.count();
+          }finally{compact.free();}
+          resource.installedRenderer=resource.visibleCount?renderer:null;
+          if(resource.visibleCount){renderer.set_layer_origin(resource.gpuId,resource.origin[0],resource.origin[2]);renderer.set_layer_group(resource.gpuId,0);}
+          resource.admissionKey=admissionKey;
+        }
+        if(resource.visibleCount){renderer.set_layer_visible(resource.gpuId,visible&&currentView.buildings);renderer.set_layer_opacity(resource.gpuId,currentView.buildingOpacity??.92);}
+      } else {
+        if(resource.installedRenderer!==renderer)continue;
+        renderer.set_layer_visible(resource.gpuId,visible&&(resource.kind==='terrain'?currentView.ground:resource.kind==='subway'?currentView.subway:currentView.buildings));
+        renderer.set_layer_opacity(resource.gpuId,resource.kind==='terrain'?currentView.groundOpacity??.18:resource.kind==='subway'?currentView.subwayOpacity??1:currentView.buildingOpacity??.92);
+        if(resource.kind==='terrain'){renderer.set_layer_occluder(resource.gpuId,visible&&currentView.buildings);renderer.set_layer_surface_style(resource.gpuId,resource.owner.index_count(),currentView.slope??false);}
+      }
+    }
+    lastAdmission=admission;
+  }
+  function update(currentView) {
+    if(closed||!currentView||!renderer)return;
+    view=currentView;
+    if(pumping){again=true;return;}
+    pumping=true;const started=performance.now();
+    try {
+      do {
+        again=false;
+        const plan=JSON.parse(runtime.plan_view_json(JSON.stringify(view)));
+        for(const key of plan.evictions) {
+          const item=pending.get(key);
+          if(item){pending.delete(key);item.controller.abort();item.compressed=null;}
+          const resource=resources.get(key);
+          if(resource){release(resource);resources.delete(key);}
+          // Reserved siblings can own budget before a browser request exists.
+          // Every native eviction must release that reservation, even when
+          // neither browser map has an owner yet.
+          runtime.evict_resource(key);
+          again=true;
+        }
+        applyFrame(plan,view);lastPlan=plan;
+        for(const request of plan.requests)if(!pending.has(request.key)) {
+          const item={request,controller:new AbortController(),compressed:null,queued:false};pending.set(request.key,item);void download(item);
+        }
+        for(const key of plan.decodeReady) {
+          const existing=resources.get(key);
+          if(existing){install(existing);runtime.mark_resource_ready(key,existing.cpuBytes,existing.gpuBytes);again=true;continue;}
+          const item=pending.get(key);
+          if(item?.compressed&&!item.queued){item.queued=true;void decoder.run(()=>decode(item)).catch(error=>fail(item,error));}
+        }
+      }while(again&&!closed);
+    }catch(error){onError(error);}
+    finally{pumping=false;metrics?.stream?.(performance.now()-started);}
+  }
+  return {
+    update,
+    install(next){renderer=next;admissionSignature=null;runtime.gpu_reset();for(const resource of resources.values()){resource.admissionKey=null;resource.visibleCount=0;}update(view);},
+    forget(old){if(renderer===old)renderer=null;},
+    retry(){runtime.retry_failed();update(view);},
+    syncSelection(){for(const resource of resources.values())if(resource.kind==='detail'&&resource.installedRenderer===renderer)renderer?.set_layer_selected_features(resource.gpuId,flags(resource));onChange();},
+    pick(x,y,width,height){
+      const hits=[];if(!renderer||!lastPlan)return hits;
+      for(const key of lastPlan.renderResources){const r=resources.get(key);if(r?.kind!=='detail'||r.installedRenderer!==renderer)continue;
+        const pairs=renderer.pick_layer_cpu(r.gpuId,r.owner,x,y,width,height),byId=new Map(r.metadata.buildings.map(b=>[b.id,b]));
+        for(let i=0;i<pairs.length;i+=2)if(byId.has(pairs[i]))hits.push({building:byId.get(pairs[i]),depth:pairs[i+1]});
+      }
+      hits.sort((a,b)=>a.depth-b.depth);return [...new Map(hits.map(h=>[h.building.globalId,h.building])).values()];
+    },
+    get hasPlan(){return lastPlan!==null;},
+    get stats(){return {plan:lastPlan,admission:lastAdmission,pending:pending.size,resourceCount:resources.size,
+      overviewCount:Array.from(resources.values()).reduce((n,r)=>n+(lastPlan?.renderResources.includes(r.key)?r.visibleCount:0),0),
+      detailCount:Array.from(new Set(lastPlan?.renderResources.flatMap(key=>resources.get(key)?.kind==='detail'?resources.get(key).metadata.buildings.map(b=>b.globalId):[])??[])).length};},
+    dispose(){if(closed)return;closed=true;decoder.close();for(const item of pending.values()){item.controller.abort();item.compressed=null;}pending.clear();for(const resource of resources.values())try{release(resource);}catch{}resources.clear();renderer=null;}
+  };
+}

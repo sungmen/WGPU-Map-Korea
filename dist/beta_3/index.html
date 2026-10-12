@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#eef3f7"><title>대한민국 입체지도 · beta_3</title>
+  <link rel="stylesheet" href="../vendor/maplibre-gl.css"><link rel="stylesheet" href="./style.css">
+</head>
+<body>
+  <main id="map-shell" aria-label="대한민국 입체지도"><div id="basemap"></div><canvas id="overlays" aria-hidden="true"></canvas></main>
+  <header class="topbar"><div class="brand"><span class="brand-symbol" aria-hidden="true">▥</span><div><h1>대한민국 입체지도 <span>beta_3</span></h1><p id="status" role="status">전국 지도 준비 중</p></div></div><a href="../beta_2/" class="beta-link">서울 beta_2 ↗</a></header>
+  <aside class="panel layer-panel" aria-label="3D 레이어">
+    <div class="panel-heading"><h2>대한민국을 입체로</h2><span class="badge">WebGPU</span><button id="layers-toggle" aria-label="3D 레이어 접기" aria-expanded="true" aria-controls="layer-controls">−</button></div>
+    <div id="layer-controls">
+      <p class="intro">산과 도시를 함께 둘러보세요.</p>
+      <button id="selection-open" class="settings-toggle" aria-controls="selection">건물 선택 목록 (0)</button>
+      <div class="layer-row"><label><input id="ground" type="checkbox" checked><span class="swatch ground-swatch"></span><span>도시 지형<small>전국 · Copernicus 30m 지면 추정</small></span></label><label class="opacity">투명도 <input id="ground-opacity" type="range" min="0" max="100" value="82" aria-label="도시 지형 투명도"><output id="ground-opacity-value">82%</output></label></div>
+      <div class="layer-row"><label><input id="buildings" type="checkbox" checked><span class="swatch building-swatch"></span><span>건물<small id="building-detail">멀리서 간략하게 · 가까이서 상세하게</small></span></label><label class="opacity">투명도 <input id="buildings-opacity" type="range" min="0" max="100" value="8" aria-label="건물 투명도"><output id="buildings-opacity-value">8%</output></label></div>
+      <div class="layer-row"><label><input id="subway" type="checkbox"><span class="swatch subway-swatch"></span><span>서울 지하철<small>1–8호선 · 역 심도로 연결한 경로</small></span></label><label class="opacity">투명도 <input id="subway-opacity" type="range" min="0" max="100" value="0" aria-label="지하철 투명도"><output id="subway-opacity-value">0%</output></label></div>
+      <label class="option"><input id="slope" type="checkbox">지형 경사 색상</label><div id="slope-legend" hidden>초록 0° · 노랑 15° · 주황 30° · 빨강 45°+</div>
+      <p class="layer-note">레이어와 건물은 여러 개 선택할 수 있습니다. 자료를 불러오는 동안 넓은 지역의 형상을 유지합니다.</p>
+      <button id="settings-toggle" class="settings-toggle" aria-expanded="false" aria-controls="settings">표시 설정 · GPU 상태 <span>⌄</span></button>
+      <div id="settings" hidden><label>표시 품질 <select id="quality"><option value="economy">가볍게</option><option value="balanced" selected>균형</option><option value="sharp">선명하게</option></select></label><pre id="gpu-stats">3D 준비 중</pre><pre id="performance-stats" aria-live="off">성능 측정 준비 중</pre><details id="diagnostics"><summary>자료 표시 진단</summary><pre id="stream-diagnostics"></pre></details><button id="restart">3D 다시 초기화</button><button id="retry">자료 다시 불러오기</button></div>
+    </div>
+  </aside>
+  <nav class="places" aria-label="대한민국 지역 바로가기"><button data-place="korea" class="active">전국</button><button data-place="seoul">서울</button><button data-place="busan">부산</button><button data-place="daejeon">대전</button><button data-place="gwangju">광주</button><button data-place="jeju">제주</button><button data-place="ulleung">울릉도</button><button data-place="dokdo">독도</button><button data-place="baengnyeong">백령도</button></nav>
+  <div class="view-controls panel"><div class="segmented" aria-label="배경지도"><button id="normal" class="active" aria-pressed="true">일반</button><button id="satellite" aria-pressed="false">위성</button></div><div class="segmented" aria-label="시점"><button id="flat" aria-pressed="false">2D</button><button id="tilt" class="active" aria-pressed="true">3D</button></div><label class="pitch-label">기울기 <output id="pitch-value">40°</output><input id="pitch" type="range" min="0" max="80" value="40" aria-label="지도 기울기"></label></div>
+  <div class="map-tools panel"><button id="zoom-in" aria-label="확대">+</button><button id="zoom-out" aria-label="축소">−</button><button id="north" aria-label="북쪽으로 회전">N</button></div>
+  <section id="selection" class="panel selection" hidden aria-label="건물 중복 선택"><div class="panel-heading"><h2>건물 선택</h2><button id="selection-close" aria-label="건물 선택 닫기">×</button></div><p id="selection-count"></p><div id="candidates"></div><button id="clear-selection">선택 모두 해제</button></section>
+  <section class="bottom-card panel"><div><span class="live-dot"></span><strong id="stream-state">전국 자료 준비 중</strong><p id="stream-detail">보이는 지역에 맞춰 3D 타일을 불러옵니다.</p></div><div class="ground-readout"><span>지도 중심 지면</span><strong id="ground-height">—</strong></div></section>
+  <details class="source-note"><summary>지도 · 데이터 출처</summary><p>일반지도: © OpenStreetMap contributors · 위성: Esri World Imagery. 배경지도 위에 지형 색상과 건물을 겹쳐 표시하며, 영상 자체가 산의 표면에 입혀진 형태는 아닙니다. 건물: OSM / Geofabrik, ODbL 1.0, 2026-10-09. 높이는 OSM 태그 또는 층수×3m 추정이며, 미상은 1.5m 표식입니다. 지형은 Copernicus GLO-30 DSM에서 추정한 지면(EGM2008), 배율 1×입니다. 원본 자료가 없는 지형은 표시하지 않습니다. 서울 지하철 높이는 기존 지면과 역 심도를 연결한 근사값입니다.</p></details>
+  <div id="message" role="status" hidden></div>
+  <script type="module" src="./main.js"></script>
+</body>
+</html>
