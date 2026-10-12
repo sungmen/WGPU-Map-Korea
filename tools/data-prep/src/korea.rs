@@ -27,7 +27,7 @@ const REPRESENTATIVES: usize = 8192;
 const MAX_OBJECT_BYTES: usize = 16 * 1024 * 1024;
 const CIRCUMFERENCE: f64 = 2.0 * std::f64::consts::PI * 6371008.8;
 #[cfg(unix)]
-fn peak_resident_bytes() -> Option<u64> {
+pub(crate) fn peak_resident_bytes() -> Option<u64> {
     // getrusage reads this process' resource counters; no process inspection or
     // sysctl permissions are required. Darwin returns bytes; Linux returns KiB.
     let mut usage = std::mem::MaybeUninit::<libc::rusage>::zeroed();
@@ -42,7 +42,7 @@ fn peak_resident_bytes() -> Option<u64> {
     Some((usage.ru_maxrss as u64).saturating_mul(multiplier))
 }
 #[cfg(not(unix))]
-fn peak_resident_bytes() -> Option<u64> {
+pub(crate) fn peak_resident_bytes() -> Option<u64> {
     None
 }
 
@@ -93,7 +93,7 @@ fn mercator(lon: f64, lat: f64) -> [f64; 2] {
 fn latitude(y: f64) -> f64 {
     (std::f64::consts::PI * (1. - 2. * y)).sinh().atan()
 }
-fn meter_scale(y: f64) -> f64 {
+pub(crate) fn meter_scale(y: f64) -> f64 {
     1. / (CIRCUMFERENCE * latitude(y).cos())
 }
 fn leaf_at(x: f64, y: f64) -> Key {
@@ -779,23 +779,23 @@ fn load_ground(out: &Path, key: Key) -> Result<Ground> {
         valid,
     })
 }
-struct GroundCache<'a> {
+pub(crate) struct GroundCache<'a> {
     out: &'a Path,
     loaded: BTreeMap<Key, Ground>,
     lru: VecDeque<Key>,
 }
 impl<'a> GroundCache<'a> {
-    fn new(out: &'a Path) -> Self {
+    pub(crate) fn new(out: &'a Path) -> Self {
         Self {
             out,
             loaded: BTreeMap::new(),
             lru: VecDeque::new(),
         }
     }
-    fn sample(&mut self, x: f64, y: f64) -> Result<Option<f64>> {
+    pub(crate) fn sample(&mut self, x: f64, y: f64) -> Result<Option<f64>> {
         self.sample_at_z(x, y, LEAF_Z)
     }
-    fn sample_at_z(&mut self, x: f64, y: f64, z: u32) -> Result<Option<f64>> {
+    pub(crate) fn sample_at_z(&mut self, x: f64, y: f64, z: u32) -> Result<Option<f64>> {
         let n = (1u32 << z) as f64;
         let key = Key {
             z,

@@ -3,6 +3,7 @@ mod common;
 mod country;
 mod korea;
 mod korea_subway;
+mod korea_verify;
 mod osm;
 mod overview;
 mod serve;
@@ -19,6 +20,12 @@ struct Cli {
 }
 #[derive(Subcommand)]
 enum Command {
+    VerifyKorea {
+        #[arg(long)]
+        dataset: PathBuf,
+        #[arg(long, default_value = "../data/south-korea")]
+        sources: PathBuf,
+    },
     Serve {
         #[arg(long, default_value = "dist")]
         dir: PathBuf,
@@ -127,6 +134,7 @@ enum Command {
 fn main() -> Result<()> {
     let started = std::time::Instant::now();
     match Cli::parse().command {
+        Command::VerifyKorea { dataset, sources } => korea_verify::verify(&dataset, &sources)?,
         Command::Serve {
             dir,
             port,
