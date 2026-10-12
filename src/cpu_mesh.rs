@@ -69,6 +69,7 @@ impl CpuMesh {
             max_bytes,
             ids,
             Vec::new(),
+            None,
         )
     }
     pub fn from_indexed_packed(
@@ -89,6 +90,36 @@ impl CpuMesh {
             max_bytes,
             ids,
             indices,
+            None,
+        )
+    }
+    /// Indexed terrain keeps its first grid vertices visible and its appended
+    /// edge skirts depth-only. This uses the spare packed normal component,
+    /// preserving the 28-byte GPU and downloaded vertex contracts.
+    #[allow(clippy::too_many_arguments)]
+    pub fn from_indexed_surface(
+        bytes: Vec<u8>,
+        expected_bytes: usize,
+        expected_vertices: usize,
+        max_bytes: usize,
+        ids: Vec<u32>,
+        indices: Vec<u32>,
+        surface_vertex_count: usize,
+    ) -> Result<CpuMesh, String> {
+        if indices.is_empty()
+            || surface_vertex_count < 3
+            || surface_vertex_count > expected_vertices
+        {
+            return Err("Invalid indexed terrain surface/skirt partition".into());
+        }
+        Self::decode_packed(
+            bytes,
+            expected_bytes,
+            expected_vertices,
+            max_bytes,
+            ids,
+            indices,
+            Some(surface_vertex_count),
         )
     }
     fn decode_packed(
@@ -98,6 +129,7 @@ impl CpuMesh {
         max_bytes: usize,
         ids: Vec<u32>,
         indices: Vec<u32>,
+        surface_vertex_count: Option<usize>,
     ) -> Result<CpuMesh, String> {
         let index_bytes = indices
             .len()
@@ -166,7 +198,14 @@ impl CpuMesh {
                 ab[2] * ac[0] - ab[0] * ac[2],
                 ab[0] * ac[1] - ab[1] * ac[0],
             ];
+            let skirt =
+                surface_vertex_count.is_some_and(|count| triangle.iter().any(|i| *i >= count));
             for index in triangle {
+                // Shared grid edge vertices derive their visible normal only
+                // from the ground surface, never from a vertical skirt face.
+                if skirt && surface_vertex_count.is_some_and(|count| index < count) {
+                    continue;
+                }
                 for (axis, value) in cross.iter().enumerate() {
                     normals[index][axis] += value;
                 }
@@ -181,7 +220,7 @@ impl CpuMesh {
                 triangle([face[0] as usize, face[1] as usize, face[2] as usize]);
             }
         }
-        for (vertex, normal) in vertices.iter_mut().zip(normals) {
+        for (index, (vertex, normal)) in vertices.iter_mut().zip(normals).enumerate() {
             let length = normal.iter().map(|v| v * v).sum::<f64>().sqrt();
             vertex.normal = if length > 0. && length.is_finite() {
                 [
@@ -193,6 +232,14 @@ impl CpuMesh {
             } else {
                 [0, 32767, 0, 0]
             };
+            if surface_vertex_count.is_some_and(|count| index >= count) {
+                vertex.normal[3] = 32767;
+            } else if surface_vertex_count.is_some() && vertex.position[1] == 0. {
+                // Valid zero-metre terrain remains in the shared depth buffer
+                // and the foundation sampler. Its paint is transparent so sea
+                // level planes cannot tint entire coastal tiles as rectangles.
+                vertex.color[3] = 0;
+            }
         }
         let picker = if ids.is_empty() {
             None
@@ -730,5 +777,53 @@ mod tests {
             .is_err()
         );
         assert!(CpuMesh::from_indexed_packed(bytes, 112, 4, 136, vec![1], vec![0, 1, 2]).is_err());
+    }
+    #[test]
+    fn depth_only_skirts_preserve_visible_grid_normals_and_legacy_attributes() {
+        let bytes = packed(
+            &[
+                [0., 0., 0.],
+                [0., 0., 1.],
+                [1., 0., 1.],
+                [1., 0., 0.],
+                [0., -1., 0.],
+                [0., -1., 1.],
+            ],
+            0,
+        );
+        let indices = vec![0, 1, 2, 0, 2, 3, 0, 1, 4, 4, 1, 5];
+        let surface =
+            CpuMesh::from_indexed_surface(bytes.clone(), 168, 6, 216, vec![], indices.clone(), 4)
+                .unwrap();
+        assert!(
+            surface.vertices()[..4]
+                .iter()
+                .all(|v| v.normal == [0, 32767, 0, 0])
+        );
+        assert!(surface.vertices()[4..].iter().all(|v| v.normal[3] == 32767));
+        assert!(surface.vertices()[..4].iter().all(|v| v.color[3] == 0));
+        assert!(surface.vertices()[4..].iter().all(|v| v.color[3] == 255));
+        assert_eq!(surface.byte_length(), 216);
+        let legacy =
+            CpuMesh::from_indexed_packed(bytes.clone(), 168, 6, 216, vec![], indices.clone())
+                .unwrap();
+        assert!(legacy.vertices().iter().all(|v| v.normal[3] == 0));
+        assert!(legacy.vertices().iter().all(|v| v.color[3] == 255));
+        assert_ne!(legacy.vertices()[0].normal, surface.vertices()[0].normal);
+        for invalid in [0, 2, 7] {
+            assert!(
+                CpuMesh::from_indexed_surface(
+                    bytes.clone(),
+                    168,
+                    6,
+                    216,
+                    vec![],
+                    indices.clone(),
+                    invalid,
+                )
+                .is_err()
+            );
+        }
+        assert!(CpuMesh::from_indexed_surface(bytes, 168, 6, 216, vec![], vec![], 4).is_err());
     }
 }

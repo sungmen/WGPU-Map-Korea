@@ -12,16 +12,18 @@ struct VertexInput {
 };
 struct VertexOutput {
     @builtin(position) position: vec4f,
-    @location(0) color: vec3f,
+    @location(0) color: vec4f,
     @location(1) normal: vec3f,
     @location(2) @interpolate(flat) id: f32,
+    @location(3) skirt: f32,
 };
 @vertex fn vs_main(input: VertexInput) -> VertexOutput {
     var output: VertexOutput;
     output.position = camera.matrix * vec4f(input.position, 1.0);
-    output.color = input.color.xyz;
+    output.color = input.color;
     output.normal = input.normal.xyz;
     output.id = input.id;
+    output.skirt = input.normal.w;
     return output;
 }
 struct InstanceInput {
@@ -42,9 +44,10 @@ struct InstanceInput {
     if instance.source_tile>=arrayLength(&selected_flags) || selected_flags[instance.source_tile]==0u {
         output.position=vec4f(2.0,2.0,2.0,1.0);
     }
-    output.color=instance.color.xyz;
+    output.color=instance.color;
     output.normal=cube.normal.xyz;
     output.id=-1.0;
+    output.skirt=0.0;
     return output;
 }
 struct InstanceV2Input {
@@ -61,7 +64,7 @@ struct InstanceV2Input {
     let high=mix(mix(instance.roof.x,instance.roof.z,cube.position.x),mix(instance.roof.y,instance.roof.w,cube.position.x),cube.position.z);
     var output: VertexOutput;
     output.position=camera.matrix*vec4f(x,mix(low,high,cube.position.y),z,1.0);
-    output.color=instance.color.xyz;output.normal=cube.normal.xyz;output.id=-1.0;
+    output.color=instance.color;output.normal=cube.normal.xyz;output.id=-1.0;output.skirt=0.0;
     return output;
 }
 fn slope_color(normal: vec3f) -> vec3f {
@@ -75,15 +78,19 @@ fn slope_color(normal: vec3f) -> vec3f {
     return mix(orange,red,clamp((angle-30.0)/15.0,0.0,1.0));
 }
 @fragment fn fs_main(input: VertexOutput) -> @location(0) vec4f {
+    // Interpolation is positive throughout both skirt triangle interiors,
+    // including faces whose first vertex belongs to the visible grid. Keep
+    // normal depth writes to seal LOD cracks, while leaving the map unchanged.
+    if input.skirt>0.0 {return vec4f(0.0);}
     let light = normalize(vec3f(-0.5,0.9,-0.35));
     let shade = 0.53 + 0.47 * max(dot(normalize(input.normal), light),0.0);
     let brightness = mix(shade, 1.0, settings.values.y);
     let contour = input.id < -2.5;
     let opacity = select(settings.values.x,min(0.85,settings.values.x*3.55),contour);
-    var base=input.color;
+    var base=input.color.xyz;
     if settings.values.w>0.5 && !contour {base=slope_color(input.normal);}
     var color=base*select(brightness,1.0,contour);
-    var alpha=opacity;
+    var alpha=opacity*input.color.w;
     if settings.values.z>0.5 && input.id>0.0 {
         let feature=u32(input.id);
         if feature<arrayLength(&selected_flags) && selected_flags[feature]!=0u {

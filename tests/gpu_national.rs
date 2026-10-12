@@ -49,9 +49,62 @@ fn indexed_terrain_occludes_compacted_v2_buildings_even_with_zero_opacity() {
             bytemuck::cast_slice(mesh.vertices()),
             wgpu::BufferUsages::VERTEX,
         );
+        let transparent_surface: Vec<_> = mesh
+            .vertices()
+            .iter()
+            .map(|v| {
+                let mut v = *v;
+                v.color[3] = 0;
+                v
+            })
+            .collect();
+        let zero_paint_terrain = buffer(
+            "Valid zero-metre terrain paint stays transparent with depth",
+            bytemuck::cast_slice(&transparent_surface),
+            wgpu::BufferUsages::VERTEX,
+        );
         let indices = buffer(
             "Terrain Uint32 indices",
             bytemuck::cast_slice(mesh.indices()),
+            wgpu::BufferUsages::INDEX,
+        );
+        let skirt_bytes: Vec<u8> = [
+            [-0.9, -0.9, 0.2],
+            [-0.1, -0.9, 0.2],
+            [-0.1, 0.9, 0.2],
+            [-0.9, 0.9, 0.2],
+            [0.9, -0.9, 0.2],
+            [0.9, 0.9, 0.2],
+        ]
+        .iter()
+        .flat_map(|p| {
+            p.iter()
+                .copied()
+                .chain([0., 1., 0.])
+                .flat_map(f32::to_le_bytes)
+                .chain(0u32.to_le_bytes())
+        })
+        .collect();
+        // The two right-side triangles mix grid and appended skirt vertices.
+        // Checking both proves a flat provoking-vertex flag would be wrong.
+        let skirt_mesh = CpuMesh::from_indexed_surface(
+            skirt_bytes,
+            168,
+            6,
+            216,
+            vec![],
+            vec![0, 1, 2, 0, 2, 3, 1, 4, 2, 4, 5, 2],
+            4,
+        )
+        .unwrap();
+        let skirt_terrain = buffer(
+            "Visible surface and depth-only skirts",
+            bytemuck::cast_slice(skirt_mesh.vertices()),
+            wgpu::BufferUsages::VERTEX,
+        );
+        let skirt_indices = buffer(
+            "Mixed surface/skirt triangles",
+            bytemuck::cast_slice(skirt_mesh.indices()),
             wgpu::BufferUsages::INDEX,
         );
         let cube = buffer(
@@ -157,13 +210,16 @@ fn indexed_terrain_occludes_compacted_v2_buildings_even_with_zero_opacity() {
                 samples,
                 &layout,
             );
-            for (reverse, alpha, slope) in [
-                (false, 0f32, 0),
-                (false, 1., 0),
-                (true, 0., 0),
-                (true, 1., 0),
-                (false, 1., 1),
-                (false, 1., 2),
+            for (reverse, alpha, slope, skirt) in [
+                (false, 0f32, 0, 0),
+                (false, 1., 0, 0),
+                (true, 0., 0, 0),
+                (true, 1., 0, 0),
+                (false, 1., 1, 0),
+                (false, 1., 2, 0),
+                (false, 1., 0, 1),
+                (false, 1., 0, 2),
+                (false, 1., 0, 3),
             ] {
                 let camera_values: [f32; 16] = if slope != 0 {
                     [
@@ -255,14 +311,25 @@ fn indexed_terrain_occludes_compacted_v2_buildings_even_with_zero_opacity() {
                     pass.set_bind_group(0, &terrain_group, &[]);
                     pass.set_vertex_buffer(
                         0,
-                        if slope == 0 {
+                        if skirt == 3 {
+                            zero_paint_terrain.slice(..)
+                        } else if skirt != 0 {
+                            skirt_terrain.slice(..)
+                        } else if slope == 0 {
                             terrain.slice(..)
                         } else {
                             plate.slice(..)
                         },
                     );
-                    pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
-                    pass.draw_indexed(0..6, 0, 0..1);
+                    pass.set_index_buffer(
+                        if skirt == 0 || skirt == 3 {
+                            indices.slice(..)
+                        } else {
+                            skirt_indices.slice(..)
+                        },
+                        wgpu::IndexFormat::Uint32,
+                    );
+                    pass.draw_indexed(0..if skirt == 1 { 12 } else { 6 }, 0, 0..1);
                     pass.set_pipeline(&building_pipeline);
                     pass.set_bind_group(0, &building_group, &[]);
                     pass.set_vertex_buffer(0, cube.slice(..));
@@ -307,7 +374,32 @@ fn indexed_terrain_occludes_compacted_v2_buildings_even_with_zero_opacity() {
                 rx.recv().unwrap().unwrap();
                 let bytes = readback.slice(..).get_mapped_range().unwrap();
                 let pixel = &bytes[8 * 256 + 8 * 4..8 * 256 + 8 * 4 + 4];
-                if slope != 0 {
+                if skirt == 3 {
+                    assert_eq!(
+                        pixel,
+                        [0, 0, 0, 0],
+                        "Transparent zero-metre surface still occludes the building behind it; samples={samples}"
+                    );
+                } else if skirt != 0 {
+                    let pixel_at =
+                        |x: usize, y: usize| &bytes[y * 256 + x * 4..y * 256 + x * 4 + 4];
+                    assert_eq!(
+                        pixel_at(4, 8),
+                        [0, 255, 0, 255],
+                        "Terrain surface remains colored"
+                    );
+                    for (x, y) in [(10, 6), (10, 10)] {
+                        assert_eq!(
+                            pixel_at(x, y),
+                            if skirt == 1 {
+                                &[0, 0, 0, 0]
+                            } else {
+                                &[255, 0, 0, 255]
+                            },
+                            "Skirt writes depth without a visible wall; samples={samples}, skirt={skirt}, pixel={x}/{y}"
+                        );
+                    }
+                } else if slope != 0 {
                     let pixel_at =
                         |x: usize, y: usize| &bytes[y * 256 + x * 4..y * 256 + x * 4 + 4];
                     let (low, high) = if slope == 1 {
