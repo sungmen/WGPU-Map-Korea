@@ -17,6 +17,12 @@ const DETAIL_EXIT_ZOOM: f64 = 14.1;
 const VIEW_GUARD_BAND: f64 = 0.2;
 const MERCATOR_LATITUDE: f64 = 85.0511287798066;
 const EARTH_CIRCUMFERENCE: f64 = 2. * std::f64::consts::PI * 6_371_008.8;
+const FOOTPRINT_REPRESENTATION: &str = "footprint-v3";
+// The roof-only LOD has the exact original polygon. Its error is the omitted
+// vertical wall extent, projected by the current camera rather than map zoom.
+const ROOF_EXIT_PIXELS: f64 = 0.75;
+const FULL_ENTER_PIXELS: f64 = 1.25;
+const LOD_DIAGNOSTIC_LIMIT: usize = 128;
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -78,6 +84,10 @@ pub struct NodeStub {
 struct RootManifest {
     format_version: u32,
     dataset_id: String,
+    #[serde(default)]
+    building_representation: String,
+    #[serde(default)]
+    footprint_workspace_bytes: u64,
     bounds: [f64; 4],
     roots: Vec<NodeStub>,
     #[serde(default)]
@@ -126,6 +136,14 @@ struct OverviewPage {
     bounds: [f64; 4],
     instances: Payload,
     metadata: Payload,
+    #[serde(default)]
+    mesh: Option<Payload>,
+    #[serde(default)]
+    indices: Option<Payload>,
+    #[serde(default)]
+    vertex_count: u32,
+    #[serde(default)]
+    index_count: u32,
     cpu_bytes: u64,
     gpu_bytes: u64,
     transient_bytes: u64,
@@ -155,6 +173,8 @@ struct NodePage {
     format_version: u32,
     #[serde(default)]
     dataset_id: String,
+    #[serde(default)]
+    building_representation: String,
     key: String,
     z: u32,
     x: u32,
@@ -250,6 +270,8 @@ pub struct RuntimeUsage {
     pub candidate_bytes: u64,
     pub ground_bytes: u64,
     pub selection_bytes: u64,
+    /// One shared serial footprint anchoring/normal/picker scratch reservation.
+    pub workspace_bytes: u64,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -312,6 +334,22 @@ struct BuildingMetadata {
     detail_piece_keys: Vec<String>,
     #[serde(default)]
     terrain_keys: Vec<String>,
+    #[serde(default)]
+    vertex_range: Option<[u32; 2]>,
+    #[serde(default)]
+    index_range: Option<[u32; 2]>,
+    #[serde(default)]
+    full_work: u32,
+    #[serde(default)]
+    roof_work: u32,
+    #[serde(default)]
+    index_count: Option<u32>,
+    #[serde(default)]
+    roof_index_count: Option<u32>,
+    #[serde(default)]
+    geometric_error_meters: Option<f64>,
+    #[serde(default)]
+    source_slot: Option<u32>,
 }
 #[derive(Debug, Deserialize)]
 struct ChunkMetadata {
@@ -325,11 +363,13 @@ struct Candidate {
     bounds: [f32; 4],
     floor: [f32; 4],
     roof: [f32; 4],
+    previous_lod: Option<FootprintLod>,
 }
 struct CandidateChunk {
     origin: [f64; 3],
     candidates: Vec<Candidate>,
     cpu_bytes: u64,
+    footprint: bool,
 }
 struct GroundChunk {
     origin: [f64; 3],
@@ -345,6 +385,8 @@ struct AdmissionChunk {
     key: String,
     indices: Vec<u32>,
     global_ids: Vec<String>,
+    /// Parallel to `indices`: true selects the original polygon roof prefix.
+    roof_only: Vec<bool>,
 }
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -353,18 +395,43 @@ struct Admission {
     count: u64,
     submitted_work: u64,
     selected_ids: Vec<String>,
+    transitions: Vec<LodDiagnostic>,
+    transition_count: u64,
+}
+#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+enum FootprintLod {
+    Full,
+    Roof,
+}
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LodDiagnostic {
+    global_id: String,
+    lod: FootprintLod,
+    reason: &'static str,
+    // A near-plane crossing has no finite error bound; serialize it as null.
+    error_pixels: Option<f64>,
 }
 struct Ranked<'a> {
     chunk: &'a str,
     candidate: &'a Candidate,
     size: f64,
     cell: usize,
+    selected: bool,
+    lod: FootprintLod,
+    work: u64,
+    error_pixels: Option<f64>,
+    reason: &'static str,
+    node_z: u32,
 }
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
 pub struct KoreaRuntime {
     limits: RuntimeLimits,
     dataset_id: String,
+    building_representation: String,
+    footprint_workspace_bytes: u64,
     roots: Vec<String>,
     subway_keys: Vec<String>,
     stubs: BTreeMap<String, NodeStub>,
@@ -397,6 +464,10 @@ impl KoreaRuntime {
         let manifest: RootManifest = serde_json::from_str(json).map_err(json_error)?;
         if manifest.format_version != 2
             || manifest.dataset_id.is_empty()
+            || !valid_representation(&manifest.building_representation)
+            || manifest.footprint_workspace_bytes > self.limits.cpu_bytes
+            || (manifest.building_representation != FOOTPRINT_REPRESENTATION
+                && manifest.footprint_workspace_bytes != 0)
             || !valid_bounds(&manifest.bounds)
             || manifest.roots.is_empty()
         {
@@ -428,11 +499,14 @@ impl KoreaRuntime {
         }
         let bytes = manifest.roots.iter().map(stub_bytes).sum::<u64>()
             + manifest.dataset_id.capacity() as u64
+            + manifest.building_representation.capacity() as u64
             + keys.len() as u64 * 96
             + subway_specs.iter().map(spec_bytes).sum::<u64>();
-        self.check_owned_addition(bytes)?;
+        self.check_owned_addition(bytes.saturating_add(manifest.footprint_workspace_bytes))?;
         self.catalog_bytes += bytes;
         self.dataset_id = manifest.dataset_id;
+        self.building_representation = manifest.building_representation;
+        self.footprint_workspace_bytes = manifest.footprint_workspace_bytes;
         self.roots = manifest.roots.iter().map(|s| s.key.clone()).collect();
         for stub in manifest.roots {
             self.stubs.insert(stub.key.clone(), stub);
@@ -457,6 +531,9 @@ impl KoreaRuntime {
         validate_node(&node)?;
         if !node.dataset_id.is_empty() && node.dataset_id != self.dataset_id {
             return Err("National node belongs to a different dataset version".into());
+        }
+        if node.building_representation != self.building_representation {
+            return Err("National node building representation differs from its manifest".into());
         }
         let stub = self
             .stubs
@@ -543,8 +620,39 @@ impl KoreaRuntime {
         if resource.spec.kind != Kind::Overview || resource.spec.origin != metadata.origin {
             return Err("Candidate origin differs from overview resource".into());
         }
+        let footprint = resource.spec.payloads.iter().any(|p| p.role == "mesh");
+        let vertex_count = resource
+            .spec
+            .payloads
+            .iter()
+            .find(|p| p.role == "mesh")
+            .map_or(0, |p| p.payload.byte_length / 28);
+        let index_count = resource
+            .spec
+            .payloads
+            .iter()
+            .find(|p| p.role == "indices")
+            .map_or(0, |p| p.payload.byte_length / 4);
+        // Transfer hysteresis by canonical ID when a quadtree chunk replaces
+        // another chunk. This temporary index only covers incoming IDs; state
+        // remains inline in the budgeted resident Candidate structures.
+        let incoming_ids = metadata
+            .buildings
+            .iter()
+            .map(|m| m.global_id.as_str())
+            .collect::<BTreeSet<_>>();
+        let previous_lods = self
+            .candidates
+            .values()
+            .flat_map(|chunk| &chunk.candidates)
+            .filter(|c| incoming_ids.contains(c.meta.global_id.as_str()))
+            .filter_map(|c| c.previous_lod.map(|lod| (c.meta.global_id.clone(), lod)))
+            .collect::<BTreeMap<_, _>>();
+        drop(incoming_ids);
         let mut ids = BTreeSet::new();
         let mut slots = BTreeSet::new();
+        let mut next_vertex = 0u64;
+        let mut next_index = 0u64;
         let mut candidates = Vec::with_capacity(metadata.buildings.len());
         for (index, (mut meta, raw)) in metadata
             .buildings
@@ -583,7 +691,49 @@ impl KoreaRuntime {
             {
                 return Err("Invalid overview candidate geometry or canonical identity".into());
             }
-            slots.insert(slot);
+            if footprint {
+                let (Some(v), Some(indices), Some(error)) = (
+                    meta.vertex_range,
+                    meta.index_range,
+                    meta.geometric_error_meters,
+                ) else {
+                    return Err(
+                        "Footprint candidate is missing complete geometry ranges/error".into(),
+                    );
+                };
+                if v[0] as u64 != next_vertex
+                    || indices[0] as u64 != next_index
+                    || v[1] < 3
+                    || meta.full_work != indices[1]
+                    || meta.roof_work == 0
+                    || meta.roof_work > meta.full_work
+                    || !meta.full_work.is_multiple_of(3)
+                    || !meta.roof_work.is_multiple_of(3)
+                    || meta
+                        .index_count
+                        .is_some_and(|count| count != meta.full_work)
+                    || meta
+                        .roof_index_count
+                        .is_some_and(|count| count != meta.roof_work)
+                    || meta.source_slot.is_some_and(|source| source != slot)
+                    || !error.is_finite()
+                    || error < 0.
+                    || (error - (meta.render_height - meta.min_height)).abs()
+                        > 1e-6 * meta.render_height.max(1.)
+                    || !meta.detail_piece_keys.is_empty()
+                    || !meta.terrain_keys.is_empty()
+                    || !slots.insert(slot)
+                {
+                    return Err("Invalid complete per-building footprint geometry contract".into());
+                }
+                next_vertex += v[1] as u64;
+                next_index += indices[1] as u64;
+                if next_vertex > vertex_count || next_index > index_count {
+                    return Err("Footprint ranges exceed their declared geometry payload".into());
+                }
+            } else {
+                slots.insert(slot);
+            }
             if meta.area_meters2 == 0. {
                 let y = metadata.origin[2] + (bounds[1] as f64 + bounds[3] as f64) * 0.5;
                 let latitude = (std::f64::consts::PI * (1. - 2. * y)).sinh().atan();
@@ -594,12 +744,16 @@ impl KoreaRuntime {
                     * meter_scale;
             }
             candidates.push(Candidate {
+                previous_lod: previous_lods.get(&meta.global_id).copied(),
                 meta,
                 index: index as u32,
                 bounds,
                 floor,
                 roof,
             });
+        }
+        if footprint && (next_vertex != vertex_count || next_index != index_count) {
+            return Err("Footprint ranges do not cover the complete chunk geometry".into());
         }
         if slots.len() > 1023 {
             return Err("Too many source slots in one chunk".into());
@@ -619,6 +773,7 @@ impl KoreaRuntime {
                 origin: metadata.origin,
                 candidates,
                 cpu_bytes,
+                footprint,
             },
         );
         Ok(count)
@@ -626,6 +781,13 @@ impl KoreaRuntime {
 
     pub fn unregister_candidates(&mut self, key: &str) {
         self.candidates.remove(key);
+    }
+
+    /// The adapter charges its owners separately from native candidate state.
+    /// Return the exact accounted bytes so a full-resource reservation is not
+    /// charged twice when footprint geometry and its compact cache are ready.
+    pub fn candidate_cpu_bytes(&self, key: &str) -> f64 {
+        self.candidates.get(key).map_or(0, |chunk| chunk.cpu_bytes) as f64
     }
 
     pub fn register_ground(
@@ -787,7 +949,7 @@ impl KoreaRuntime {
                     render_resources.insert(terrain.key.clone());
                     base_work = base_work.saturating_add(terrain.work);
                 }
-                if view.buildings {
+                if view.buildings && node.building_representation.is_empty() {
                     for overview in &node.overview {
                         if self.resource_ready(&overview.key) {
                             render_resources.insert(overview.key.clone());
@@ -795,6 +957,14 @@ impl KoreaRuntime {
                     }
                 }
             }
+        }
+        if view.buildings && self.building_representation == FOOTPRINT_REPRESENTATION {
+            self.collect_footprint_resources(
+                &render,
+                &hierarchy_view,
+                &mut render_resources,
+                &mut wanted,
+            );
         }
         if self.details_active {
             let selected_pieces = if self.selected.is_empty() {
@@ -999,8 +1169,12 @@ impl KoreaRuntime {
         r.state = State::Failed;
         self.candidates.remove(key);
         self.grounds.remove(key);
-        self.blocked
-            .insert(r.spec.node.clone(), format!("failed:{reason}"));
+        let branch = if is_footprint_spec(&r.spec) {
+            format!("footprint:{key}")
+        } else {
+            r.spec.node.clone()
+        };
+        self.blocked.insert(branch, format!("failed:{reason}"));
         Ok(())
     }
 
@@ -1010,7 +1184,12 @@ impl KoreaRuntime {
             return Err("Ready resources must be evicted explicitly".into());
         }
         r.state = State::Failed;
-        self.blocked.insert(r.spec.node.clone(), "cancelled".into());
+        let branch = if is_footprint_spec(&r.spec) {
+            format!("footprint:{key}")
+        } else {
+            r.spec.node.clone()
+        };
+        self.blocked.insert(branch, "cancelled".into());
         Ok(())
     }
 
@@ -1077,14 +1256,19 @@ impl KoreaRuntime {
         serde_json::to_string(&self.selected).map_err(json_error)
     }
 
-    pub fn admit_overview_json(&self, json: &str, other_work: f64) -> Result<String, String> {
+    pub fn admit_overview_json(&mut self, json: &str, other_work: f64) -> Result<String, String> {
         let other_work = safe_bytes(other_work)?;
         if other_work > self.limits.submitted_work {
             return Err("Other enabled layers exceed submitted work budget".into());
         }
         let view = parse_view(json)?;
         let remaining = self.limits.submitted_work.saturating_sub(other_work);
-        let capacity = (remaining / 36) as usize;
+        let active_ground = self
+            .grounds
+            .iter()
+            .filter(|(key, _)| self.rendering.contains(*key) && self.resource_ready(key))
+            .map(|(_, ground)| ground)
+            .collect::<Vec<_>>();
         let mut cells: [Vec<Ranked<'_>>; 64] = std::array::from_fn(|_| Vec::new());
         for (key, chunk) in &self.candidates {
             if !view.buildings || !self.rendering.contains(key) || !self.resource_ready(key) {
@@ -1094,15 +1278,50 @@ impl KoreaRuntime {
                 // A ready but non-submitted detailed piece must not hide its
                 // overview. Every required piece and terrain dependency must
                 // be part of the actual frame or retained surface.
-                if self.details_active && self.detail_complete(&candidate.meta) {
+                if !chunk.footprint && self.details_active && self.detail_complete(&candidate.meta)
+                {
                     continue;
                 }
-                if let Some((size, cell)) = projected_priority(candidate, chunk.origin, &view) {
-                    cells[cell].push(Ranked {
+                let selected = self.selected.contains(&candidate.meta.global_id);
+                let ground = if chunk.footprint {
+                    &active_ground[..]
+                } else {
+                    &[]
+                };
+                if let Some(projected) = project_candidate(candidate, chunk.origin, &view, ground) {
+                    let (lod, reason) = if chunk.footprint {
+                        choose_footprint_lod(
+                            candidate.previous_lod,
+                            projected.error_pixels,
+                            selected,
+                        )
+                    } else {
+                        (FootprintLod::Full, "legacy-cube")
+                    };
+                    cells[projected.cell].push(Ranked {
                         chunk: key,
                         candidate,
-                        size,
-                        cell,
+                        size: projected.size,
+                        cell: projected.cell,
+                        selected,
+                        lod,
+                        work: if !chunk.footprint {
+                            36
+                        } else if lod == FootprintLod::Roof {
+                            candidate.meta.roof_work as u64
+                        } else {
+                            candidate.meta.full_work as u64
+                        },
+                        error_pixels: projected.error_pixels,
+                        reason,
+                        node_z: if chunk.footprint {
+                            self.resources
+                                .get(key)
+                                .and_then(|r| parse_key(&r.spec.node).ok())
+                                .map_or(0, |node| node.0)
+                        } else {
+                            0
+                        },
                     });
                 }
             }
@@ -1110,45 +1329,104 @@ impl KoreaRuntime {
         for cell in &mut cells {
             cell.sort_by(rank_cmp);
         }
-        let quota = capacity / 64;
-        let mut admitted = Vec::with_capacity(capacity.min(cells.iter().map(Vec::len).sum()));
+        let count = cells.iter().map(Vec::len).sum::<usize>();
+        let mut admitted = Vec::with_capacity(count.min((remaining / 3) as usize));
         let mut remainder = Vec::new();
-        for cell in cells {
-            let take = quota.min(cell.len());
-            for (index, candidate) in cell.into_iter().enumerate() {
-                if index < take {
-                    admitted.push(candidate);
+        let mut unique = BTreeSet::new();
+        let mut work = 0u64;
+        // A selected canonical object is admitted first at full geometry. It
+        // never silently degrades to a roof to make a quota fit.
+        let mut selected = cells
+            .iter()
+            .flat_map(|cell| cell.iter())
+            .filter(|ranked| ranked.selected)
+            .collect::<Vec<_>>();
+        selected.sort_by(|a, b| rank_cmp(a, b));
+        for ranked in selected {
+            if work.saturating_add(ranked.work) <= remaining
+                && unique.insert(ranked.candidate.meta.global_id.as_str())
+            {
+                work += ranked.work;
+                admitted.push(ranked);
+            }
+        }
+        let quota = remaining.saturating_sub(work) / 64;
+        for cell in &cells {
+            let mut cell_work = 0u64;
+            for ranked in cell {
+                if ranked.selected || unique.contains(ranked.candidate.meta.global_id.as_str()) {
+                    continue;
+                }
+                if cell_work.saturating_add(ranked.work) <= quota
+                    && work.saturating_add(ranked.work) <= remaining
+                {
+                    unique.insert(ranked.candidate.meta.global_id.as_str());
+                    cell_work += ranked.work;
+                    work += ranked.work;
+                    admitted.push(ranked);
                 } else {
-                    remainder.push(candidate);
+                    remainder.push(ranked);
                 }
             }
         }
         // Empty cells give their unused quota to occupied cells. The global ID
         // tie-breaker makes repeated pans/frames and hash iteration stable.
-        remainder.sort_by(rank_cmp);
-        admitted.extend(
-            remainder
-                .into_iter()
-                .take(capacity.saturating_sub(admitted.len())),
-        );
-        let mut chunks: BTreeMap<String, Vec<(u32, String)>> = BTreeMap::new();
-        let mut unique = BTreeSet::new();
-        for ranked in admitted {
-            if unique.insert(ranked.candidate.meta.global_id.clone()) {
-                chunks.entry(ranked.chunk.to_owned()).or_default().push((
-                    ranked.candidate.index,
-                    ranked.candidate.meta.global_id.clone(),
-                ));
+        remainder.sort_by(|a, b| rank_cmp(a, b));
+        for ranked in remainder {
+            if work.saturating_add(ranked.work) <= remaining
+                && unique.insert(ranked.candidate.meta.global_id.as_str())
+            {
+                work += ranked.work;
+                admitted.push(ranked);
             }
         }
         let count = unique.len() as u64;
+        let mut chunks: BTreeMap<String, Vec<(u32, String, FootprintLod)>> = BTreeMap::new();
+        let mut transitions = Vec::new();
+        let mut transition_count = 0u64;
+        for ranked in admitted {
+            if self.candidates[ranked.chunk].footprint {
+                if ranked.candidate.previous_lod != Some(ranked.lod) {
+                    transition_count += 1;
+                }
+                if transitions.len() < LOD_DIAGNOSTIC_LIMIT {
+                    transitions.push(LodDiagnostic {
+                        global_id: ranked.candidate.meta.global_id.clone(),
+                        lod: ranked.lod,
+                        reason: ranked.reason,
+                        error_pixels: ranked.error_pixels,
+                    });
+                }
+            }
+            chunks.entry(ranked.chunk.to_owned()).or_default().push((
+                ranked.candidate.index,
+                ranked.candidate.meta.global_id.clone(),
+                ranked.lod,
+            ));
+        }
+        // The footprint LOD bit is part of the already accounted Candidate
+        // allocation. Retain history only for this frame's canonical objects.
+        drop(unique);
+        for chunk in self.candidates.values_mut() {
+            for candidate in &mut chunk.candidates {
+                candidate.previous_lod = None;
+            }
+        }
         let chunks = chunks
             .into_iter()
             .map(|(key, mut entries)| {
                 entries.sort_by_key(|e| e.0);
+                if let Some(chunk) = self.candidates.get_mut(&key) {
+                    for entry in &entries {
+                        if chunk.footprint {
+                            chunk.candidates[entry.0 as usize].previous_lod = Some(entry.2);
+                        }
+                    }
+                }
                 AdmissionChunk {
                     key,
                     indices: entries.iter().map(|e| e.0).collect(),
+                    roof_only: entries.iter().map(|e| e.2 == FootprintLod::Roof).collect(),
                     global_ids: entries.into_iter().map(|e| e.1).collect(),
                 }
             })
@@ -1156,8 +1434,10 @@ impl KoreaRuntime {
         let result = Admission {
             chunks,
             count,
-            submitted_work: other_work.saturating_add(count * 36),
+            submitted_work: other_work.saturating_add(work),
             selected_ids: self.selected.iter().cloned().collect(),
+            transitions,
+            transition_count,
         };
         serde_json::to_string(&result).map_err(json_error)
     }
@@ -1174,6 +1454,8 @@ impl KoreaRuntime {
         Self {
             limits,
             dataset_id: String::new(),
+            building_representation: String::new(),
+            footprint_workspace_bytes: 0,
             roots: Vec::new(),
             subway_keys: Vec::new(),
             stubs: BTreeMap::new(),
@@ -1204,11 +1486,16 @@ impl KoreaRuntime {
             .map(|id| id.capacity() as u64 + 96)
             .sum::<u64>();
         let mut usage = RuntimeUsage {
-            cpu_bytes: self.catalog_bytes + candidate_bytes + ground_bytes + selection_bytes,
+            cpu_bytes: self.catalog_bytes
+                + candidate_bytes
+                + ground_bytes
+                + selection_bytes
+                + self.footprint_workspace_bytes,
             catalog_bytes: self.catalog_bytes,
             candidate_bytes,
             ground_bytes,
             selection_bytes,
+            workspace_bytes: self.footprint_workspace_bytes,
             ..RuntimeUsage::default()
         };
         for r in self.resources.values() {
@@ -1443,6 +1730,146 @@ impl KoreaRuntime {
             );
         }
         Ok(page_key)
+    }
+
+    fn collect_footprint_resources(
+        &mut self,
+        render_nodes: &BTreeSet<String>,
+        view: &View,
+        render_resources: &mut BTreeSet<String>,
+        wanted: &mut BTreeSet<String>,
+    ) {
+        // Terrain coverage is independent of optional polygon chunks. A dense
+        // city leaf must not require all siblings' building geometry before a
+        // finer ground surface can replace its parent.
+        let mut nodes = render_nodes.clone();
+        for key in render_nodes {
+            if let Ok((z, x, y)) = parse_key(key) {
+                for ancestor_z in 7..z {
+                    nodes.insert(ancestor_key(z, x, y, ancestor_z));
+                }
+            }
+        }
+        let mut keys = Vec::new();
+        for node_key in nodes {
+            let Some(node) = self.nodes.get(&node_key) else {
+                continue;
+            };
+            for overview in &node.overview {
+                if !intersects(&overview.bounds, &view.bounds) {
+                    continue;
+                }
+                let state = self.resources[&overview.key].state;
+                // Ready ancestors retain actual polygon fallback during
+                // independent child downloads; no envelope box is submitted.
+                // Do not start loading unused intermediate ancestors anew.
+                if render_nodes.contains(&node_key)
+                    || matches!(state, State::Ready | State::CachedCpu | State::Reupload)
+                {
+                    keys.push(overview.key.clone());
+                }
+            }
+        }
+        // Ground LOD can coarsen under the work budget or a pitched camera.
+        // A ready finer polygon is still complete geometry: reanchor it to the
+        // newly active ground rather than tying its lifetime to that ground's
+        // z level. Pending chunks in the same area may also finish normally.
+        for resource in self.resources.values() {
+            if !is_footprint_spec(&resource.spec)
+                || matches!(resource.state, State::Dormant | State::Failed)
+                || !intersects(&resource.spec.bounds, &view.bounds)
+                || !render_nodes.iter().any(|key| {
+                    self.nodes
+                        .get(key)
+                        .is_some_and(|node| intersects(&node.bounds, &resource.spec.bounds))
+                })
+                || keys.contains(&resource.spec.key)
+            {
+                continue;
+            }
+            keys.push(resource.spec.key.clone());
+        }
+        keys.sort_by(|a, b| {
+            let selected = |key: &String| {
+                self.candidates.get(key).is_some_and(|chunk| {
+                    chunk
+                        .candidates
+                        .iter()
+                        .any(|candidate| self.selected.contains(&candidate.meta.global_id))
+                })
+            };
+            selected(b)
+                .cmp(&selected(a))
+                .then_with(|| self.rendering.contains(b).cmp(&self.rendering.contains(a)))
+                .then_with(|| self.resource_ready(b).cmp(&self.resource_ready(a)))
+                .then_with(|| {
+                    bounds_screen_distance(self.resources[a].spec.bounds, view)
+                        .total_cmp(&bounds_screen_distance(self.resources[b].spec.bounds, view))
+                })
+                .then_with(|| a.cmp(b))
+        });
+        // Release an ancestor only when every canonical object in its chunk
+        // already has a complete ready finer chunk. Partial child downloads
+        // cannot erase the remaining original-footprint fallback.
+        let redundant = {
+            let mut finest: BTreeMap<&str, u32> = BTreeMap::new();
+            for key in &keys {
+                if !self.resource_ready(key) {
+                    continue;
+                }
+                let z = parse_key(&self.resources[key].spec.node).map_or(0, |v| v.0);
+                if let Some(chunk) = self.candidates.get(key) {
+                    for candidate in &chunk.candidates {
+                        finest
+                            .entry(candidate.meta.global_id.as_str())
+                            .and_modify(|old| *old = (*old).max(z))
+                            .or_insert(z);
+                    }
+                }
+            }
+            keys.iter()
+                .filter(|key| {
+                    let z = parse_key(&self.resources[*key].spec.node).map_or(0, |v| v.0);
+                    self.candidates.get(*key).is_some_and(|chunk| {
+                        !chunk.candidates.is_empty()
+                            && chunk.candidates.iter().all(|c| {
+                                finest
+                                    .get(c.meta.global_id.as_str())
+                                    .is_some_and(|fine| *fine > z)
+                            })
+                    })
+                })
+                .cloned()
+                .collect::<BTreeSet<_>>()
+        };
+        let max_pending = self
+            .limits
+            .network
+            .saturating_add(self.limits.decode)
+            .max(1);
+        let mut pending = self
+            .resources
+            .values()
+            .filter(|r| is_footprint_spec(&r.spec) && r.state.reserved())
+            .count();
+        for key in keys {
+            if redundant.contains(&key) {
+                continue;
+            }
+            let state = self.resources[&key].state;
+            if state == State::Ready {
+                render_resources.insert(key.clone());
+                wanted.insert(key);
+            } else if state.reserved() {
+                wanted.insert(key);
+            } else if state != State::Failed && pending < max_pending {
+                let branch = format!("footprint:{key}");
+                if self.reserve_group(std::slice::from_ref(&key), &branch) {
+                    pending += 1;
+                    wanted.insert(key);
+                }
+            }
+        }
     }
 
     fn collect_node(
@@ -1749,6 +2176,11 @@ impl KoreaRuntime {
                     .and_then(|key| self.resources.get(key).map(|r| &r.spec))
                 {
                     self.details_active && intersects(&spec.bounds, &view.bounds)
+                } else if let Some(spec) = branch
+                    .strip_prefix("footprint:")
+                    .and_then(|key| self.resources.get(key).map(|r| &r.spec))
+                {
+                    view.buildings && intersects(&spec.bounds, &view.bounds)
                 } else {
                     self.stubs
                         .get(branch)
@@ -2033,6 +2465,9 @@ fn valid_origin(origin: &[f64; 3]) -> bool {
         && (0. ..=1.).contains(&origin[0])
         && (0. ..=1.).contains(&origin[2])
 }
+fn valid_representation(representation: &str) -> bool {
+    representation.is_empty() || representation == FOOTPRINT_REPRESENTATION
+}
 fn valid_bounds(b: &[f64; 4]) -> bool {
     b.iter().all(|v| v.is_finite())
         && b[0] >= 0.
@@ -2078,6 +2513,7 @@ fn validate_stub(stub: &NodeStub) -> Result<(), String> {
 }
 fn validate_node(node: &NodePage) -> Result<(), String> {
     if node.format_version != 2
+        || !valid_representation(&node.building_representation)
         || parse_key(&node.key)? != (node.z, node.x, node.y)
         || !valid_bounds(&node.bounds)
         || !valid_origin(&node.origin)
@@ -2107,10 +2543,31 @@ fn validate_node(node: &NodePage) -> Result<(), String> {
             || !valid_bounds(&o.bounds)
             || o.instances.byte_length > PAGE_LIMIT as u64
             || o.instances.byte_length != o.instance_count as u64 * INSTANCE_STRIDE as u64
-            || o.work != o.instance_count as u64 * 36
         {
             return Err("Invalid bounded overview payload contract".into());
         }
+        match (&o.mesh, &o.indices) {
+            (None, None)
+                if node.building_representation.is_empty()
+                    && o.work == o.instance_count as u64 * 36 => {}
+            (Some(mesh), Some(indices))
+                if node.building_representation == FOOTPRINT_REPRESENTATION
+                    && mesh.byte_length <= PAGE_LIMIT as u64
+                    && indices.byte_length <= PAGE_LIMIT as u64
+                    && o.vertex_count >= 3
+                    && o.index_count > 0
+                    && o.index_count.is_multiple_of(3)
+                    && mesh.byte_length == o.vertex_count as u64 * 28
+                    && indices.byte_length == o.index_count as u64 * 4
+                    && o.work == o.index_count as u64
+                    && o.gpu_bytes >= mesh.byte_length + indices.byte_length
+                    && o.cpu_bytes
+                        >= mesh.byte_length + indices.byte_length + o.instances.byte_length => {}
+            _ => return Err("Invalid complete indexed footprint payload contract".into()),
+        }
+    }
+    if node.building_representation == FOOTPRINT_REPRESENTATION && !node.details.is_empty() {
+        return Err("Footprint pages cannot use terrain-dependent legacy detail pieces".into());
     }
     for d in &node.details {
         if !valid_origin(&d.origin)
@@ -2172,16 +2629,23 @@ fn node_specs(node: &NodePage) -> Vec<ResourceSpec> {
         });
     }
     for o in &node.overview {
+        let mut payloads = vec![
+            payload("instances", &o.instances),
+            payload("metadata", &o.metadata),
+        ];
+        if let Some(mesh) = &o.mesh {
+            payloads.push(payload("mesh", mesh));
+        }
+        if let Some(indices) = &o.indices {
+            payloads.push(payload("indices", indices));
+        }
         result.push(ResourceSpec {
             key: o.key.clone(),
             kind: Kind::Overview,
             node: node.key.clone(),
             origin: o.origin,
             bounds: o.bounds,
-            payloads: vec![
-                payload("instances", &o.instances),
-                payload("metadata", &o.metadata),
-            ],
+            payloads,
             terrain_keys: Vec::new(),
             cpu: o.cpu_bytes,
             gpu: o.gpu_bytes,
@@ -2237,8 +2701,16 @@ fn node_resources(node: &NodePage) -> Vec<String> {
     node.terrain
         .iter()
         .map(|t| t.key.clone())
-        .chain(node.overview.iter().map(|o| o.key.clone()))
+        .chain(
+            node.overview
+                .iter()
+                .filter(|_| node.building_representation.is_empty())
+                .map(|o| o.key.clone()),
+        )
         .collect()
+}
+fn is_footprint_spec(spec: &ResourceSpec) -> bool {
+    spec.kind == Kind::Overview && spec.payloads.iter().any(|p| p.role == "mesh")
 }
 fn ancestor_key(z: u32, x: u32, y: u32, target: u32) -> String {
     format!("{}/{}/{}", target, x >> (z - target), y >> (z - target))
@@ -2290,6 +2762,7 @@ fn node_bytes(node: &NodePage) -> u64 {
     std::mem::size_of::<NodePage>() as u64
         + node.key.capacity() as u64
         + node.dataset_id.capacity() as u64
+        + node.building_representation.capacity() as u64
         + 128
         + node.children.capacity() as u64 * std::mem::size_of::<NodeStub>() as u64
         + node.children.iter().map(stub_bytes).sum::<u64>()
@@ -2300,22 +2773,45 @@ fn candidate_string_bytes(candidate: &Candidate) -> u64 {
         + string_vec_bytes(&candidate.meta.detail_piece_keys)
         + string_vec_bytes(&candidate.meta.terrain_keys)
 }
-fn projected_priority(
+struct ProjectedCandidate {
+    size: f64,
+    cell: usize,
+    error_pixels: Option<f64>,
+}
+fn project_candidate(
     candidate: &Candidate,
     origin: [f64; 3],
     view: &View,
-) -> Option<(f64, usize)> {
+    ground: &[&GroundChunk],
+) -> Option<ProjectedCandidate> {
     let b = candidate.bounds;
     let corners = [[b[0], b[1]], [b[0], b[3]], [b[2], b[1]], [b[2], b[3]]];
     let mut min = [f64::INFINITY; 2];
     let mut max = [f64::NEG_INFINITY; 2];
     let mut visible = false;
+    let mut error_pixels = 0f64;
+    let mut uncertain_error = candidate.meta.geometric_error_meters.is_some() && ground.is_empty();
     for (i, corner) in corners.iter().enumerate() {
+        let ground_height = if ground.is_empty() {
+            0.
+        } else {
+            match ground_height_at(
+                [origin[0] + corner[0] as f64, origin[2] + corner[1] as f64],
+                ground,
+            ) {
+                Some(height) => height,
+                None => {
+                    uncertain_error = true;
+                    0.
+                }
+            }
+        };
+        let mut floor_screen = None;
         for h in [candidate.floor[i], candidate.roof[i]] {
             let position = [
                 origin[0] + corner[0] as f64,
                 origin[2] + corner[1] as f64,
-                origin[1] + h as f64,
+                origin[1] + h as f64 + ground_height,
                 1.,
             ];
             let clip: [f64; 4] = std::array::from_fn(|row| {
@@ -2324,6 +2820,11 @@ fn projected_priority(
                     .sum()
             });
             if clip[3] <= 1e-10 || clip.iter().any(|v| !v.is_finite()) {
+                uncertain_error = true;
+                continue;
+            }
+            if clip[2] <= -clip[3] + 1e-10 {
+                uncertain_error = true;
                 continue;
             }
             visible = true;
@@ -2334,6 +2835,12 @@ fn projected_priority(
             for j in 0..2 {
                 min[j] = min[j].min(p[j]);
                 max[j] = max[j].max(p[j]);
+            }
+            if let Some(floor) = floor_screen {
+                let floor: [f64; 2] = floor;
+                error_pixels = error_pixels.max((p[0] - floor[0]).hypot(p[1] - floor[1]));
+            } else {
+                floor_screen = Some(p);
             }
         }
     }
@@ -2348,10 +2855,65 @@ fn projected_priority(
         ((min[0] + max[0]) * 0.5 / view.width).clamp(0., 1. - f64::EPSILON),
         ((min[1] + max[1]) * 0.5 / view.height).clamp(0., 1. - f64::EPSILON),
     ];
-    Some((
+    Some(ProjectedCandidate {
         size,
-        ((center[1] * 8.).floor() as usize) * 8 + (center[0] * 8.).floor() as usize,
-    ))
+        cell: ((center[1] * 8.).floor() as usize) * 8 + (center[0] * 8.).floor() as usize,
+        error_pixels: (!uncertain_error).then_some(error_pixels),
+    })
+}
+fn ground_height_at(p: [f64; 2], grounds: &[&GroundChunk]) -> Option<f64> {
+    for ground in grounds {
+        if p[0] < ground.bounds[0]
+            || p[0] > ground.bounds[2]
+            || p[1] < ground.bounds[1]
+            || p[1] > ground.bounds[3]
+        {
+            continue;
+        }
+        let column = (p[0] - ground.origin[0]) / (ground.bounds[2] - ground.bounds[0]) * 128.;
+        let row = (p[1] - ground.origin[2]) / (ground.bounds[3] - ground.bounds[1]) * 128.;
+        let x = (column.floor() as usize).min(127);
+        let y = (row.floor() as usize).min(127);
+        let fx = column - x as f64;
+        let fz = row - y as f64;
+        let nw = y * 129 + x;
+        let sw = nw + 129;
+        let ne = nw + 1;
+        let se = sw + 1;
+        let (indices, weights) = if fx + fz <= 1. {
+            ([nw, sw, ne], [1. - fx - fz, fz, fx])
+        } else {
+            ([ne, sw, se], [1. - fz, 1. - fx, fx + fz - 1.])
+        };
+        if indices.iter().any(|i| ground.validity[*i] == 0) {
+            continue;
+        }
+        return Some(
+            (0..3)
+                .map(|i| ground.values[indices[i]] as f64 * weights[i])
+                .sum(),
+        );
+    }
+    None
+}
+fn choose_footprint_lod(
+    previous: Option<FootprintLod>,
+    error_pixels: Option<f64>,
+    selected: bool,
+) -> (FootprintLod, &'static str) {
+    if selected {
+        return (FootprintLod::Full, "selected");
+    }
+    let Some(error) = error_pixels else {
+        return (FootprintLod::Full, "near-plane-or-missing-ground");
+    };
+    if error < ROOF_EXIT_PIXELS {
+        (FootprintLod::Roof, "subpixel-wall-error")
+    } else if error > FULL_ENTER_PIXELS {
+        (FootprintLod::Full, "wall-error-above-threshold")
+    } else {
+        (previous.unwrap_or(FootprintLod::Full), "hysteresis")
+    }
 }
 fn candidate_area(candidate: &Candidate) -> f64 {
     if candidate.meta.area_meters2 > 0. {
@@ -2361,19 +2923,24 @@ fn candidate_area(candidate: &Candidate) -> f64 {
     (b[2] - b[0]) as f64 * (b[3] - b[1]) as f64 * EARTH_CIRCUMFERENCE * EARTH_CIRCUMFERENCE
 }
 fn rank_cmp(a: &Ranked<'_>, b: &Ranked<'_>) -> std::cmp::Ordering {
-    b.size
-        .total_cmp(&a.size)
+    b.selected
+        .cmp(&a.selected)
+        .then_with(|| b.node_z.cmp(&a.node_z))
         .then_with(|| {
-            b.candidate
-                .meta
-                .render_height
-                .total_cmp(&a.candidate.meta.render_height)
+            b.size
+                .total_cmp(&a.size)
+                .then_with(|| {
+                    b.candidate
+                        .meta
+                        .render_height
+                        .total_cmp(&a.candidate.meta.render_height)
+                })
+                .then_with(|| candidate_area(b.candidate).total_cmp(&candidate_area(a.candidate)))
+                .then_with(|| a.candidate.meta.global_id.cmp(&b.candidate.meta.global_id))
+                .then_with(|| a.cell.cmp(&b.cell))
+                .then_with(|| a.chunk.cmp(b.chunk))
+                .then_with(|| a.candidate.index.cmp(&b.candidate.index))
         })
-        .then_with(|| candidate_area(b.candidate).total_cmp(&candidate_area(a.candidate)))
-        .then_with(|| a.candidate.meta.global_id.cmp(&b.candidate.meta.global_id))
-        .then_with(|| a.cell.cmp(&b.cell))
-        .then_with(|| a.chunk.cmp(b.chunk))
-        .then_with(|| a.candidate.index.cmp(&b.candidate.index))
 }
 
 #[cfg(test)]
@@ -2716,6 +3283,371 @@ mod tests {
         )
     }
 
+    fn footprint_page(z: u32, x: u32, y: u32, children: bool, costs: &[u32]) -> Value {
+        let mut n = node(z, x, y, children, costs.len() as u32);
+        n["buildingRepresentation"] = json!(FOOTPRINT_REPRESENTATION);
+        if !costs.is_empty() {
+            let mesh = costs.len() as u64 * 20 * 28;
+            let indices = costs.iter().map(|cost| *cost as u64).sum::<u64>() * 4;
+            let overview = &mut n["overview"][0];
+            overview["mesh"] = payload_value("/footprint", mesh);
+            overview["indices"] = payload_value("/footprint-indices", indices);
+            overview["vertexCount"] = json!(costs.len() * 20);
+            overview["indexCount"] = json!(indices / 4);
+            overview["work"] = json!(indices / 4);
+            overview["gpuBytes"] = json!(mesh + indices);
+            overview["cpuBytes"] = json!(mesh * 4 + indices * 3 + costs.len() as u64 * 1024);
+            overview["transientBytes"] = json!((mesh + indices + costs.len() as u64 * 56) * 4);
+        }
+        n
+    }
+
+    fn footprint_setup(costs: &[u32]) -> (KoreaRuntime, Value, String) {
+        let mut runtime = KoreaRuntime::new();
+        let s = stub(7, 112, 50);
+        let mut root: Value = serde_json::from_str(&manifest(vec![s.clone()])).unwrap();
+        root["buildingRepresentation"] = json!(FOOTPRINT_REPRESENTATION);
+        runtime.register_manifest_json(&root.to_string()).unwrap();
+        let n = footprint_page(7, 112, 50, false, costs);
+        runtime.register_node_json(&n.to_string()).unwrap();
+        ready_node(&mut runtime, "7/112/50");
+        let key = "overview:7/112/50:0";
+        assert!(runtime.reserve_group(&[key.into()], "test-footprint"));
+        let spec = runtime.resources[key].spec.clone();
+        runtime
+            .mark_resource_ready(key, spec.cpu as f64, spec.gpu as f64)
+            .unwrap();
+        let (mut metadata, packed) = {
+            let (json, packed) = candidates(&mut runtime, costs.len(), false);
+            (serde_json::from_str::<Value>(&json).unwrap(), packed)
+        };
+        let mut offset = 0;
+        for (i, cost) in costs.iter().enumerate() {
+            let meta = &mut metadata["buildings"][i];
+            meta["terrainKeys"] = json!([]);
+            meta["vertexRange"] = json!([i * 20, 20]);
+            meta["indexRange"] = json!([offset, cost]);
+            meta["fullWork"] = json!(cost);
+            meta["roofWork"] = json!(6);
+            meta["roofIndexCount"] = json!(6);
+            meta["geometricErrorMeters"] = meta["renderHeight"].clone();
+            meta["sourceSlot"] = json!(i + 1);
+            offset += cost;
+        }
+        runtime
+            .register_candidates_json(&metadata.to_string(), &packed)
+            .unwrap();
+        let spec = runtime.resources["terrain:7/112/50"].spec.clone();
+        runtime
+            .register_ground(
+                &spec.key,
+                &spec.origin,
+                &spec.bounds,
+                vec![0.; 129 * 129],
+                vec![1; 129 * 129],
+            )
+            .unwrap();
+        let v = view(s["bounds"].clone(), 7.);
+        plan(&mut runtime, &v);
+        (runtime, n, v)
+    }
+
+    fn wall_error_view(v: &str, pixels: f64) -> String {
+        let mut v: Value = serde_json::from_str(v).unwrap();
+        // way/00000 has 10 m * 1e-8 Mercator units in this controlled fixture.
+        v["matrix"][9] = json!(pixels / (10. * 1e-8 * 400.));
+        v.to_string()
+    }
+
+    #[test]
+    fn footprint_admission_charges_real_index_work_and_selection_keeps_full_geometry() {
+        let (mut runtime, _, v) = footprint_setup(&[30, 60]);
+        runtime.limits.submitted_work = 6 + 12;
+        let a: Value = serde_json::from_str(&runtime.admit_overview_json(&v, 6.).unwrap()).unwrap();
+        assert_eq!(a["count"], 2);
+        assert_eq!(a["submittedWork"], 18);
+        assert_eq!(a["chunks"][0]["roofOnly"], json!([true, true]));
+        assert!(
+            a["transitions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|d| d["lod"] == "roof")
+        );
+        runtime.toggle_selection("way/00000").unwrap();
+        runtime.limits.submitted_work = 6 + 30 + 6;
+        let a: Value = serde_json::from_str(&runtime.admit_overview_json(&v, 6.).unwrap()).unwrap();
+        assert_eq!(a["count"], 2);
+        assert_eq!(a["submittedWork"], 42);
+        assert_eq!(a["chunks"][0]["roofOnly"], json!([false, true]));
+        assert_eq!(a["transitions"][0]["reason"], "selected");
+        assert_eq!(
+            runtime.candidate_cpu_bytes("overview:7/112/50:0") as u64,
+            runtime.candidates["overview:7/112/50:0"].cpu_bytes
+        );
+    }
+
+    #[test]
+    fn footprint_screen_error_changes_lod_at_fixed_zoom_with_per_building_hysteresis() {
+        let (mut runtime, _, v) = footprint_setup(&[30]);
+        for (error, roof, reason) in [
+            (0.6, true, "subpixel-wall-error"),
+            (1., true, "hysteresis"),
+            (1.3, false, "wall-error-above-threshold"),
+            (1., false, "hysteresis"),
+            (0.7, true, "subpixel-wall-error"),
+        ] {
+            let a: Value = serde_json::from_str(
+                &runtime
+                    .admit_overview_json(&wall_error_view(&v, error), 6.)
+                    .unwrap(),
+            )
+            .unwrap();
+            assert_eq!(a["chunks"][0]["roofOnly"], json!([roof]));
+            assert_eq!(a["transitions"][0]["reason"], reason);
+            assert!((a["transitions"][0]["errorPixels"].as_f64().unwrap() - error).abs() < 1e-5);
+        }
+        let again = runtime
+            .admit_overview_json(&wall_error_view(&v, 0.7), 6.)
+            .unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&again).unwrap()["transitionCount"],
+            0
+        );
+    }
+
+    #[test]
+    fn footprint_near_plane_and_missing_active_ground_keep_full_lod() {
+        let (mut runtime, _, v) = footprint_setup(&[30]);
+        let mut near: Value = serde_json::from_str(&v).unwrap();
+        near["matrix"][14] = json!(-2.);
+        near["matrix"][10] = json!(2. / 1e-7);
+        let a: Value =
+            serde_json::from_str(&runtime.admit_overview_json(&near.to_string(), 6.).unwrap())
+                .unwrap();
+        assert_eq!(a["chunks"][0]["roofOnly"], json!([false]));
+        assert_eq!(a["transitions"][0]["errorPixels"], Value::Null);
+        runtime.grounds.clear();
+        let a: Value = serde_json::from_str(&runtime.admit_overview_json(&v, 6.).unwrap()).unwrap();
+        assert_eq!(a["chunks"][0]["roofOnly"], json!([false]));
+        assert_eq!(
+            a["transitions"][0]["reason"],
+            "near-plane-or-missing-ground"
+        );
+    }
+
+    #[test]
+    fn footprint_payload_and_complete_feature_ranges_are_required() {
+        let (mut runtime, n, _) = footprint_setup(&[30, 60]);
+        for field in ["mesh", "indices"] {
+            let mut incomplete = n.clone();
+            incomplete["overview"][0]
+                .as_object_mut()
+                .unwrap()
+                .remove(field);
+            assert!(validate_node(&serde_json::from_value(incomplete).unwrap()).is_err());
+        }
+        let mut underreserved = n.clone();
+        underreserved["overview"][0]["gpuBytes"] = json!(1);
+        assert!(validate_node(&serde_json::from_value(underreserved).unwrap()).is_err());
+        let mut wrong_work = n.clone();
+        wrong_work["overview"][0]["work"] = json!(2 * 36);
+        assert!(validate_node(&serde_json::from_value(wrong_work).unwrap()).is_err());
+        let (raw, bytes) = candidates(&mut runtime, 2, false);
+        assert!(runtime.register_candidates_json(&raw, &bytes).is_err());
+        let mut metadata: Value = serde_json::from_str(&raw).unwrap();
+        for i in 0..2 {
+            let meta = &mut metadata["buildings"][i];
+            meta["terrainKeys"] = json!([]);
+            meta["vertexRange"] = json!([i * 20, 20]);
+            meta["indexRange"] = json!([if i == 0 { 0 } else { 29 }, if i == 0 { 30 } else { 60 }]);
+            meta["fullWork"] = json!(if i == 0 { 30 } else { 60 });
+            meta["roofWork"] = json!(6);
+            meta["geometricErrorMeters"] = meta["renderHeight"].clone();
+        }
+        assert!(
+            runtime
+                .register_candidates_json(&metadata.to_string(), &bytes)
+                .unwrap_err()
+                .contains("per-building")
+        );
+    }
+
+    #[test]
+    fn dense_footprint_children_refine_ground_without_reserving_every_building_chunk() {
+        let mut runtime = KoreaRuntime::with_limits(RuntimeLimits {
+            cpu_bytes: 8 * MIB,
+            ..RuntimeLimits::default()
+        });
+        let s = stub(7, 112, 50);
+        let mut root: Value = serde_json::from_str(&manifest(vec![s.clone()])).unwrap();
+        root["buildingRepresentation"] = json!(FOOTPRINT_REPRESENTATION);
+        runtime.register_manifest_json(&root.to_string()).unwrap();
+        let parent = footprint_page(7, 112, 50, true, &[30]);
+        runtime.register_node_json(&parent.to_string()).unwrap();
+        ready_node(&mut runtime, "7/112/50");
+        for child in parent["children"].as_array().unwrap() {
+            let (z, x, y) = parse_key(child["key"].as_str().unwrap()).unwrap();
+            let mut n = footprint_page(z, x, y, false, &[30]);
+            n["overview"][0]["cpuBytes"] = json!(6 * MIB);
+            runtime.register_node_json(&n.to_string()).unwrap();
+        }
+        let v = view(s["bounds"].clone(), 8.5);
+        let p = plan(&mut runtime, &v);
+        assert_eq!(p["renderNodes"], json!(["7/112/50"]));
+        for child in parent["children"].as_array().unwrap() {
+            let key = child["key"].as_str().unwrap();
+            ready_node(&mut runtime, key);
+        }
+        let p = plan(&mut runtime, &v);
+        assert_eq!(p["renderNodes"].as_array().unwrap().len(), 4);
+        assert!(
+            runtime.usage().cpu_bytes + runtime.usage().reserved_cpu_bytes
+                <= runtime.limits.cpu_bytes
+        );
+        assert!(
+            runtime
+                .resources
+                .values()
+                .filter(|r| is_footprint_spec(&r.spec)
+                    && r.state.reserved()
+                    && r.spec.node.starts_with("8/"))
+                .count()
+                <= 1
+        );
+    }
+
+    #[test]
+    fn a_failed_footprint_chunk_does_not_block_the_terrain_branch() {
+        let (mut runtime, _, v) = footprint_setup(&[30]);
+        runtime
+            .mark_resource_failed("overview:7/112/50:0", "test")
+            .unwrap();
+        assert!(!runtime.blocked.contains_key("7/112/50"));
+        let p = plan(&mut runtime, &v);
+        assert_eq!(p["renderNodes"], json!(["7/112/50"]));
+        assert!(
+            !p["renderResources"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("overview:7/112/50:0"))
+        );
+    }
+
+    #[test]
+    fn canonical_lod_moves_to_a_finer_complete_chunk_without_duplicate_submission() {
+        let (mut runtime, _, v) = footprint_setup(&[30]);
+        let first: Value = serde_json::from_str(
+            &runtime
+                .admit_overview_json(&wall_error_view(&v, 0.6), 6.)
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(first["chunks"][0]["roofOnly"], json!([true]));
+        let child = stub(8, 224, 100);
+        runtime
+            .stubs
+            .insert("8/224/100".into(), serde_json::from_value(child).unwrap());
+        let n = footprint_page(8, 224, 100, false, &[30]);
+        runtime.register_node_json(&n.to_string()).unwrap();
+        let child_key = "overview:8/224/100:0";
+        assert!(runtime.reserve_group(&[child_key.into()], "test-child"));
+        let spec = runtime.resources[child_key].spec.clone();
+        runtime
+            .mark_resource_ready(child_key, spec.cpu as f64, spec.gpu as f64)
+            .unwrap();
+        let (metadata, packed) = candidates(&mut runtime, 1, false);
+        let mut metadata: Value = serde_json::from_str(&metadata).unwrap();
+        metadata["key"] = json!(child_key);
+        metadata["origin"] = n["origin"].clone();
+        let meta = &mut metadata["buildings"][0];
+        meta["terrainKeys"] = json!([]);
+        meta["vertexRange"] = json!([0, 20]);
+        meta["indexRange"] = json!([0, 30]);
+        meta["fullWork"] = json!(30);
+        meta["roofWork"] = json!(6);
+        meta["geometricErrorMeters"] = json!(10.);
+        runtime
+            .register_candidates_json(&metadata.to_string(), &packed)
+            .unwrap();
+        assert_eq!(
+            runtime.candidates[child_key].candidates[0].previous_lod,
+            Some(FootprintLod::Roof)
+        );
+        // The child terrain is deliberately not ready and zoom stays at z7.
+        // Complete finer geometry survives on the active coarser terrain.
+        let coarse = plan(&mut runtime, &v);
+        assert_eq!(coarse["renderNodes"], json!(["7/112/50"]));
+        assert!(
+            coarse["renderResources"]
+                .as_array()
+                .unwrap()
+                .contains(&json!(child_key))
+        );
+        assert!(
+            !coarse["renderResources"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("overview:7/112/50:0"))
+        );
+        let admitted: Value = serde_json::from_str(
+            &runtime
+                .admit_overview_json(&wall_error_view(&v, 1.), 6.)
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(admitted["count"], 1);
+        assert_eq!(admitted["chunks"].as_array().unwrap().len(), 1);
+        assert_eq!(admitted["chunks"][0]["key"], child_key);
+        assert_eq!(admitted["chunks"][0]["roofOnly"], json!([true]));
+        assert_eq!(admitted["transitions"][0]["reason"], "hysteresis");
+    }
+
+    #[test]
+    fn footprint_diagnostics_are_bounded_without_losing_exact_admitted_work() {
+        let costs = vec![30; 160];
+        let (mut runtime, n, _) = footprint_setup(&costs);
+        let bounds = n["bounds"].as_array().unwrap();
+        let x = bounds[0].as_f64().unwrap();
+        let y = bounds[1].as_f64().unwrap();
+        let v = view(json!([x, y, x + 2. / 128., y + 2. / 128.]), 7.);
+        let a: Value = serde_json::from_str(&runtime.admit_overview_json(&v, 6.).unwrap()).unwrap();
+        assert_eq!(a["count"], 160);
+        assert_eq!(
+            a["transitions"].as_array().unwrap().len(),
+            LOD_DIAGNOSTIC_LIMIT
+        );
+        assert_eq!(a["transitionCount"], 160);
+        assert_eq!(a["submittedWork"], 6 + 128 * 6 + 32 * 30);
+    }
+
+    #[test]
+    fn footprint_shared_workspace_is_reserved_once_within_the_owned_cpu_limit() {
+        let mut root: Value = serde_json::from_str(&manifest(vec![stub(7, 112, 50)])).unwrap();
+        root["buildingRepresentation"] = json!(FOOTPRINT_REPRESENTATION);
+        root["footprintWorkspaceBytes"] = json!(8 * MIB);
+        let mut runtime = KoreaRuntime::new();
+        runtime.register_manifest_json(&root.to_string()).unwrap();
+        let initial = runtime.usage();
+        assert_eq!(initial.workspace_bytes, 8 * MIB);
+        assert_eq!(initial.cpu_bytes, initial.catalog_bytes + 8 * MIB);
+        let n = footprint_page(7, 112, 50, false, &[30]);
+        runtime.register_node_json(&n.to_string()).unwrap();
+        assert_eq!(runtime.usage().workspace_bytes, 8 * MIB);
+        let mut tight = KoreaRuntime::with_limits(RuntimeLimits {
+            cpu_bytes: 8 * MIB,
+            ..RuntimeLimits::default()
+        });
+        assert!(tight.register_manifest_json(&root.to_string()).is_err());
+        assert_eq!(tight.usage().workspace_bytes, 0);
+        root["buildingRepresentation"] = json!("");
+        assert!(
+            KoreaRuntime::new()
+                .register_manifest_json(&root.to_string())
+                .is_err()
+        );
+    }
+
     #[test]
     fn deterministic_8x8_quota_preserves_screen_coverage() {
         let (mut runtime, _, v) = setup(false, 128);
@@ -2772,28 +3704,28 @@ mod tests {
                 },
             );
         }
-        let count = |r: &KoreaRuntime| {
+        let count = |r: &mut KoreaRuntime| {
             serde_json::from_str::<Value>(&r.admit_overview_json(&v, 6.).unwrap()).unwrap()["count"]
                 .as_u64()
                 .unwrap()
         };
-        assert_eq!(count(&runtime), 1);
+        assert_eq!(count(&mut runtime), 1);
         runtime
             .resources
             .get_mut("detail:7/112/50:a")
             .unwrap()
             .state = State::Ready;
         runtime.rendering.insert("detail:7/112/50:a".into());
-        assert_eq!(count(&runtime), 1);
+        assert_eq!(count(&mut runtime), 1);
         runtime
             .resources
             .get_mut("detail:7/112/50:b")
             .unwrap()
             .state = State::Ready;
         runtime.rendering.insert("detail:7/112/50:b".into());
-        assert_eq!(count(&runtime), 0);
+        assert_eq!(count(&mut runtime), 0);
         runtime.rendering.remove("terrain:7/112/50");
-        assert_eq!(count(&runtime), 1);
+        assert_eq!(count(&mut runtime), 1);
     }
 
     #[test]
