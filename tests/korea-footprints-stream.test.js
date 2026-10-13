@@ -1,0 +1,245 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {gzipSync} from 'node:zlib';
+import {createHash,webcrypto} from 'node:crypto';
+import init,* as native from '../dist/pkg/korea_map.js';
+import {createNationalStream} from '../dist/beta_3/stream.js';
+import {decodePayload,validateDescriptor} from '../dist/beta_3/resources.js';
+
+globalThis.crypto??=webcrypto;
+await init({module_or_path:readFileSync(new URL('../dist/pkg/korea_map_bg.wasm',import.meta.url))});
+const MIB=1048576,hash=bytes=>createHash('sha256').update(bytes).digest('hex');
+const flush=()=>new Promise(resolve=>setImmediate(resolve));
+const scaleAt=y=>2*Math.PI*6371008.8/Math.cosh(Math.PI*(1-2*y));
+
+// The fixture is an L-shaped original footprint. Its missing southeast quarter
+// detects any accidental bbox render/pick fallback, including the roof LOD.
+function fixture({overlap=false,noData=false}={}) {
+  const key='7/110/50',side=1/128,origin=[110/128,0,50/128];
+  const bounds=[origin[0],origin[2],origin[0]+side,origin[2]+side];
+  const terrainKey=`terrain:${key}`,overviewKey=`overview:${key}:0`,files=new Map();
+  const payload=(url,source)=>{
+    const raw=Uint8Array.from(source),compressed=Uint8Array.from(gzipSync(raw));
+    const descriptor={url,byteLength:raw.byteLength,compressedByteLength:compressed.byteLength,
+      sha256:hash(compressed),uncompressedSha256:hash(raw)};
+    files.set(url,{raw,compressed});return descriptor;
+  };
+  const packed=points=>{
+    const bytes=new Uint8Array(points.length*28),view=new DataView(bytes.buffer);
+    for(const [i,point] of points.entries()){
+      [...point.slice(0,3),.7,.8,.9].forEach((value,j)=>view.setFloat32(i*28+j*4,value,true));
+      view.setUint32(i*28+24,point[3]??0,true);
+    }
+    return bytes;
+  };
+  const terrainPoints=Array.from({length:129*129},(_,i)=>[(i%129)*side/128,1e-6,Math.floor(i/129)*side/128]);
+  const terrainFaces=[];
+  for(let z=0;z<128;z++)for(let x=0;x<128;x++){
+    const nw=z*129+x,sw=nw+129,ne=nw+1,se=sw+1;
+    terrainFaces.push(nw,sw,ne,ne,sw,se);
+  }
+  const vertices=payload('terrain/vertices.gz',packed(terrainPoints));
+  const indices=payload('terrain/indices.gz',new Uint8Array(new Uint32Array(terrainFaces).buffer));
+  const ground=payload('terrain/ground.gz',new Uint8Array(new Float32Array(129*129).fill(1e-6).buffer));
+  const validity=payload('terrain/validity.gz',new Uint8Array(129*129).fill(noData?0:1));
+  const peak=items=>items.reduce((sum,d)=>sum+d.byteLength*4+d.compressedByteLength*2,0);
+  const terrain={key:terrainKey,origin,bounds,vertices,indices,ground,validity,gridSize:129,
+    cpuBytes:2*MIB,gpuBytes:vertices.byteLength+indices.byteLength,
+    transientBytes:peak([vertices,indices,ground,validity]),work:terrainFaces.length};
+  const ring=[[.45,.45],[.55,.45],[.55,.5],[.5,.5],[.5,.55],[.45,.55]].map(p=>p.map(v=>v*side));
+  const points=[],faces=[],buildings=[],instanceBytes=new Uint8Array((overlap?2:1)*56),instance=new DataView(instanceBytes.buffer);
+  for(let number=0;number<(overlap?2:1);number++) {
+    const id=number+1,height=25+number*5,vstart=points.length,istart=faces.length;
+    const roof=(x,z)=>[x,height/scaleAt(origin[2]+z),z,id];
+    points.push(...ring.map(([x,z])=>roof(x,z)));
+    faces.push(...[0,1,3,1,2,3,0,3,5,3,4,5].map(i=>vstart+i));
+    const roofWork=faces.length-istart;
+    for(let edge=0;edge<ring.length;edge++) {
+      const [a,b]=[ring[edge],ring[(edge+1)%ring.length]],start=points.length;
+      points.push([a[0],0,a[1],id],[b[0],0,b[1],id],roof(...b),roof(...a));
+      faces.push(start,start+1,start+2,start,start+2,start+3);
+    }
+    const b=[side*.45,side*.45,side*.55,side*.55];
+    const roofCorners=[b[1],b[3],b[1],b[3]].map(z=>height/scaleAt(origin[2]+z));
+    [...b,...Array(4).fill(0),...roofCorners].forEach((v,j)=>instance.setFloat32(number*56+j*4,v,true));
+    instanceBytes.set([180,200,220,255],number*56+48);instance.setUint32(number*56+52,id,true);
+    buildings.push({id,globalId:`way/${12345+number}`,name:`L footprint ${id}`,source:'OSM height',
+      sourceSlot:id,sourceKey:`way/${12345+number}`,minHeight:0,renderHeight:height,areaMeters2:100,
+      terrainKeys:[],detailPieceKeys:[],vertexRange:[vstart,points.length-vstart],indexRange:[istart,faces.length-istart],
+      roofIndexCount:roofWork,fullWork:faces.length-istart,roofWork,geometricErrorMeters:height});
+  }
+  const mesh=payload('overview/mesh.gz',packed(points));
+  const footprintIndices=payload('overview/indices.gz',new Uint8Array(new Uint32Array(faces).buffer));
+  const instances=payload('overview/instances.gz',instanceBytes);
+  const metadata=payload('overview/metadata.gz',Buffer.from(JSON.stringify({key:overviewKey,origin,buildings})));
+  const overview={key:overviewKey,origin,bounds,buildingRepresentation:'footprint-v3',mesh,indices:footprintIndices,instances,metadata,
+    instanceStride:56,instanceCount:buildings.length,vertexStride:28,vertexCount:points.length,indexCount:faces.length,
+    cpuBytes:65536,gpuBytes:mesh.byteLength+footprintIndices.byteLength,
+    transientBytes:peak([mesh,footprintIndices,instances,metadata])+65536,work:faces.length};
+  const page={formatVersion:2,datasetId:'footprint-stream-test',buildingRepresentation:'footprint-v3',key,z:7,x:110,y:50,
+    origin,bounds,children:[],terrain,overview:[overview],details:[]};
+  const pageRaw=Uint8Array.from(Buffer.from(JSON.stringify(page))),url=`nodes/${key}.json`;
+  files.set(url,{raw:pageRaw});
+  const manifest={formatVersion:2,datasetId:page.datasetId,buildingRepresentation:'footprint-v3',bounds,
+    roots:[{key,origin,bounds,url,pageBytes:pageRaw.byteLength,pageSha256:hash(pageRaw)}]};
+  const matrix=[2/side,0,0,0,0,-2/side,0,0,0,0,-50000,0,
+    -1-2*origin[0]/side,1+2*origin[2]/side,0,1];
+  const view={bounds,zoom:15,matrix,width:800,height:800,buildings:true,ground:true,subway:false};
+  return {files,manifest,page,view,origin,side,terrainKey,overviewKey,buildings,meshBytes:mesh.byteLength,indexBytes:footprintIndices.byteLength};
+}
+
+// Recorder only for GPU calls. CpuMesh import, indexing, ground anchoring,
+// pixel error decisions, ownership and triangle picking are the shipped WASM.
+function fakeRenderer() {
+  const events=[],layers=new Map();let view;
+  const has=id=>assert.ok(layers.has(id),`Layer ${id} must exist before configuration`);
+  return {
+    events,layers,setView(next){view=next;},
+    upload_cpu_layer(id,owner){events.push(['terrain',id,owner.index_count()]);layers.set(id,{owner});},
+    update_cpu_footprints(id,owner,_opacity,maxVertices,maxIndices){
+      events.push(['footprint',id,owner.vertex_count(),owner.index_count(),owner.cpu_bytes()]);
+      assert.ok(owner.byte_length()<=maxVertices+maxIndices,'admitted geometry is bounded by its immutable source');
+      if(owner.vertex_count())layers.set(id,{owner});else layers.delete(id);
+    },
+    update_cpu_instances_v2(){assert.fail('original polygon mode must never render a bounding box');},
+    remove_layer(id){events.push(['remove',id]);layers.delete(id);},
+    set_layer_origin(id,x,z){has(id);layers.get(id).origin=[x,z];},
+    set_layer_group(id){has(id);},set_layer_visible(id,value){has(id);layers.get(id).visible=value;},
+    set_layer_opacity(id){has(id);},set_layer_occluder(id){has(id);},set_layer_surface_style(id){has(id);},
+    set_layer_selected_features(id,ids){has(id);events.push(['selected',id,Array.from(ids)]);},
+    pick_layer_cpu(id,owner,x,y,width,height){
+      const layer=layers.get(id);if(!layer?.visible)return new Float64Array();
+      const m=view.matrix,[ox,oz]=layer.origin,result=new Float32Array(16);
+      for(let row=0;row<4;row++){
+        result[row]=m[row];result[4+row]=m[8+row];result[8+row]=m[4+row];
+        result[12+row]=m[row]*ox+m[4+row]*oz+m[12+row];
+      }
+      // The SDK matrix is OpenGL clip space; native CpuMesh uses WebGPU depth.
+      for(let col=0;col<4;col++)result[col*4+2]=(result[col*4+2]+result[col*4+3])*.5;
+      return owner.pick(result,x,y,width,height);
+    }
+  };
+}
+
+function harness(t,options={}) {
+  const data=fixture(options),owners=[],compacts=[],downloads=[],errors=[],calls=[];
+  const runtimeOwner=new native.KoreaRuntime(),atlasOwner=new native.GroundAtlas();
+  runtimeOwner.register_manifest_json(JSON.stringify(data.manifest));
+  const runtime=new Proxy(runtimeOwner,{get(target,key){const value=target[key];return typeof value==='function'?
+    (...args)=>{calls.push([key,...args]);return value.apply(target,args);}:value;}});
+  const track=(owner,kind,list=owners)=>{
+    const record={owner,kind,freed:0};list.push(record);const release=owner.free.bind(owner);
+    owner.free=()=>{assert.equal(++record.freed,1,`${kind} must be freed exactly once`);release();};return owner;
+  };
+  const module={...native,FootprintMesh:{from_packed(...args){return track(native.FootprintMesh.from_packed(...args),'original footprint');}},CpuMesh:{
+    from_indexed_surface(...args){return track(native.CpuMesh.from_indexed_surface(...args),'terrain');},
+    from_indexed_packed(...args){return track(native.CpuMesh.from_indexed_packed(...args),'terrain');}
+  }};
+  const atlas={insert(...args){return atlasOwner.insert(...args);},remove(...args){return atlasOwner.remove(...args);},
+    set_active(...args){return atlasOwner.set_active(...args);},generation(){return atlasOwner.generation();},
+    anchor_footprints(...args){return track(atlasOwner.anchor_footprints(...args),'anchored footprint',compacts);}};
+  const transport={async fetchPageBytes(_base,path,signal){signal.throwIfAborted();downloads.push(path);return data.files.get(path).raw.slice();},
+    async fetchCompressed(_base,descriptor,signal){signal.throwIfAborted();validateDescriptor(descriptor);downloads.push(descriptor.url);return data.files.get(descriptor.url).compressed.slice();},decodePayload};
+  let renderer=fakeRenderer();renderer.setView(data.view);
+  const stream=createNationalStream({module,runtime,atlas,base:'http://localhost/data/korea/footprint-stream-test/',footprints:true,
+    transport,onError:(error,request)=>errors.push({error,request})});
+  stream.install(renderer);
+  t.after(()=>{stream.dispose();atlasOwner.free();runtimeOwner.free();});
+  async function until(predicate,label) {
+    const end=Date.now()+8000;
+    while(!predicate()){
+      if(errors.length)assert.fail(`${label}: ${String(errors[0].error)}`);
+      if(Date.now()>end)assert.fail(`${label}: ${JSON.stringify(stream.stats)}`);
+      await flush();
+    }
+  }
+  const update=view=>{renderer.setView(view);stream.update(view);};
+  async function load(){update(data.view);await until(()=>stream.stats.pending===0&&
+    stream.stats.plan?.renderResources.includes(data.overviewKey)&&stream.stats.overviewCount+stream.stats.detailCount===(options.noData?0:data.buildings.length),'original footprint load');}
+  function recover(){const previous=renderer;stream.forget(previous);renderer=fakeRenderer();renderer.setView(data.view);stream.install(renderer);return renderer;}
+  function assertBudget(){
+    const usage=JSON.parse(runtimeOwner.usage_json());
+    const actual=[...owners,...compacts].filter(o=>o.freed===0).reduce((bytes,o)=>bytes+o.owner.cpu_bytes(),0)+atlasOwner.cpu_bytes();
+    assert.ok(actual<=usage.cpuBytes,'charged ownership includes cached originals, compact picking owners and ground grids');
+    assert.ok(usage.cpuBytes+usage.reservedCpuBytes<=128*MIB);assert.ok(usage.gpuBytes+usage.reservedGpuBytes<=96*MIB);
+    assert.ok(usage.transientBytes<=32*MIB);return usage;
+  }
+  return {data,stream,runtime:runtimeOwner,atlas:atlasOwner,owners,compacts,downloads,errors,calls,until,load,update,recover,assertBudget,get renderer(){return renderer;}};
+}
+
+test('roof and full LOD retain the original L silhouette and never issue instance-box rendering',async t=>{
+  const h=harness(t);await h.load();
+  assert.equal(h.stream.stats.overviewCount,1);assert.equal(h.stream.stats.detailCount,0);
+  assert.equal(h.renderer.events.filter(e=>e[0]==='footprint').at(-1)[3],12,'roof submits original polygon triangles');
+  assert.equal(h.stream.pick(380,420,800,800)[0]?.globalId,'way/12345');
+  assert.deepEqual(h.stream.pick(420,420,800,800),[],'the missing L quarter must remain empty');
+  const usage=h.assertBudget();assert.ok(usage.groundBytes>0,'runtime SSE owns actual active terrain grids');
+  assert.equal(h.errors.length,0);
+});
+
+test('selection changes an unchanged camera from roof to complete extrusion and back',async t=>{
+  const h=harness(t);await h.load();const downloads=h.downloads.length;
+  h.runtime.toggle_selection('way/12345');h.stream.syncSelection();
+  assert.equal(h.stream.stats.overviewCount,0);assert.equal(h.stream.stats.detailCount,1);
+  assert.equal(h.renderer.events.filter(e=>e[0]==='footprint').at(-1)[3],48);
+  h.assertBudget();
+  assert.deepEqual(h.stream.pick(420,420,800,800),[],'full geometry preserves the concave silhouette');
+  assert.ok(h.renderer.events.some(e=>e[0]==='selected'&&e[2].includes(1)));
+  h.runtime.toggle_selection('way/12345');h.stream.syncSelection();
+  assert.equal(h.stream.stats.overviewCount,1);assert.equal(h.stream.stats.detailCount,0);
+  assert.equal(h.renderer.events.filter(e=>e[0]==='footprint').at(-1)[3],12);
+  assert.equal(h.downloads.length,downloads,'per-feature LOD shares its cached source');
+  h.assertBudget();
+  assert.equal(h.errors.length,0);
+});
+
+test('fixed zoom orbit follows projected wall error while preserving polygon picking',async t=>{
+  const h=harness(t);await h.load();const downloads=h.downloads.length;
+  const orbit={...h.data.view,matrix:[...h.data.view.matrix]};orbit.matrix[9]=10000;
+  h.update(orbit);assert.equal(h.stream.stats.detailCount,1);assert.equal(h.stream.stats.overviewCount,0);
+  assert.equal(h.stream.stats.admission.transitions[0].lod,'full');
+  h.update(h.data.view);assert.equal(h.stream.stats.overviewCount,1);
+  assert.equal(h.stream.stats.admission.transitions[0].lod,'roof');
+  assert.deepEqual(h.stream.pick(420,420,800,800),[]);
+  assert.equal(h.downloads.length,downloads);assert.equal(h.errors.length,0);
+});
+
+test('a camera near plane crossing selects the complete polygon conservatively at the same zoom',async t=>{
+  const h=harness(t);await h.load();const downloads=h.downloads.length;
+  const near={...h.data.view,matrix:[...h.data.view.matrix]};
+  near.matrix[10]=1000000;near.matrix[14]=-2.1;
+  h.update(near);
+  assert.equal(h.stream.stats.detailCount,1);assert.equal(h.stream.stats.overviewCount,0);
+  assert.equal(h.stream.stats.admission.transitions[0].lod,'full');
+  assert.equal(h.stream.stats.admission.transitions[0].errorPixels,null,'near-plane error is not assigned a falsely finite bound');
+  assert.equal(h.renderer.events.filter(e=>e[0]==='footprint').at(-1)[3],48);
+  h.update(h.data.view);assert.equal(h.stream.stats.overviewCount,1);
+  assert.deepEqual(h.stream.pick(420,420,800,800),[]);
+  assert.equal(h.downloads.length,downloads);h.assertBudget();assert.equal(h.errors.length,0);
+});
+
+test('indexed original polygons preserve overlapping selections and GPU recovery without downloads',async t=>{
+  const h=harness(t,{overlap:true});await h.load();
+  const hits=h.stream.pick(380,420,800,800);
+  assert.deepEqual(new Set(hits.map(b=>b.globalId)),new Set(['way/12345','way/12346']));
+  assert.deepEqual(h.stream.pick(420,420,800,800),[]);
+  for(const b of hits)h.runtime.toggle_selection(b.globalId);h.stream.syncSelection();
+  const downloads=h.downloads.length,owners=h.owners.length;h.recover();
+  await h.until(()=>h.stream.stats.pending===0&&h.stream.stats.detailCount===2,'cached polygon recovery');
+  assert.equal(h.downloads.length,downloads);assert.equal(h.owners.length,owners);
+  assert.deepEqual(JSON.parse(h.runtime.selection_json()),['way/12345','way/12346']);
+  assert.equal(h.stream.pick(380,420,800,800).length,2);
+  h.assertBudget();
+  h.stream.dispose();h.stream.dispose();
+  assert.ok(h.owners.every(o=>o.freed===1));assert.ok(h.compacts.every(o=>o.freed===1));
+  assert.equal(JSON.parse(h.runtime.usage_json()).candidateBytes,0);assert.equal(h.errors.length,0);
+});
+
+test('missing active ground omits a complete canonical polygon instead of drawing a partial shape or box',async t=>{
+  const h=harness(t,{noData:true});await h.load();
+  assert.equal(h.stream.stats.overviewCount,0);assert.equal(h.stream.stats.detailCount,0);
+  assert.ok(h.renderer.events.some(e=>e[0]==='footprint'&&e[2]===0&&e[3]===0));
+  h.assertBudget();
+  assert.deepEqual(h.stream.pick(380,420,800,800),[]);assert.equal(h.errors.length,0);
+});

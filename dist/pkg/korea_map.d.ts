@@ -29,6 +29,7 @@ export class CpuMesh {
     [Symbol.dispose](): void;
     byte_length(): number;
     cpu_bytes(): number;
+    feature_ids(): Uint32Array;
     static from_indexed_packed(bytes: Uint8Array, expected_bytes: number, expected_vertices: number, max_bytes: number, ids: Uint32Array, indices: Uint32Array): CpuMesh;
     /**
      * Indexed terrain keeps its first grid vertices visible and its appended
@@ -57,9 +58,20 @@ export class CpuMesh {
     vertex_count(): number;
 }
 
+export class FootprintMesh {
+    private constructor();
+    free(): void;
+    [Symbol.dispose](): void;
+    byte_length(): number;
+    count(): number;
+    cpu_bytes(): number;
+    static from_packed(bytes: Uint8Array, indices: Uint32Array, metadata: string, max_bytes: number): FootprintMesh;
+}
+
 export class GroundAtlas {
     free(): void;
     [Symbol.dispose](): void;
+    anchor_footprints(owner: FootprintMesh, admitted: Uint32Array, roof_only: Uint8Array, origin_x: number, origin_z: number): CpuMesh;
     /**
      * Height arrays remain physical metres. All four corners use the visible
      * terrain's converted Y before adding latitude-correct physical offsets.
@@ -90,6 +102,12 @@ export class KoreaRuntime {
     admit_overview_json(json: string, other_work: number): string;
     begin_decode(key: string): boolean;
     cancel_resource(key: string): void;
+    /**
+     * The adapter charges its owners separately from native candidate state.
+     * Return the exact accounted bytes so a full-resource reservation is not
+     * charged twice when footprint geometry and its compact cache are ready.
+     */
+    candidate_cpu_bytes(key: string): number;
     clear_selection(): void;
     /**
      * Call only after the adapter has destroyed the GPU layer and CPU owner.
@@ -163,6 +181,11 @@ export class MapRenderer {
     set_selected_features(ids: Uint32Array): void;
     stats(): Uint32Array;
     /**
+     * Keep one vertex/index allocation per admitted polygon chunk. Capacity
+     * is bounded by its original full mesh reservation, including roof-only LOD.
+     */
+    update_cpu_footprints(id: number, mesh: CpuMesh, opacity: number, max_vertex_bytes: number, max_index_bytes: number): void;
+    /**
      * Admission changes reuse existing GPU storage. The original source chunk
      * limit constrains geometric growth, matching the runtime's reservation.
      */
@@ -221,6 +244,7 @@ export interface InitOutput {
     readonly __wbg_cpuinstances_free: (a: number, b: number) => void;
     readonly __wbg_cpuinstancesv2_free: (a: number, b: number) => void;
     readonly __wbg_cpumesh_free: (a: number, b: number) => void;
+    readonly __wbg_footprintmesh_free: (a: number, b: number) => void;
     readonly __wbg_groundatlas_free: (a: number, b: number) => void;
     readonly __wbg_groundfield_free: (a: number, b: number) => void;
     readonly __wbg_korearuntime_free: (a: number, b: number) => void;
@@ -241,6 +265,7 @@ export interface InitOutput {
     readonly cpuinstancesv2_select_indices: (a: number, b: number, c: number) => [number, number, number];
     readonly cpumesh_byte_length: (a: number) => number;
     readonly cpumesh_cpu_bytes: (a: number) => number;
+    readonly cpumesh_feature_ids: (a: number) => [number, number];
     readonly cpumesh_from_indexed_packed: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => [number, number, number];
     readonly cpumesh_from_indexed_surface: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => [number, number, number];
     readonly cpumesh_from_packed: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number, number];
@@ -251,6 +276,11 @@ export interface InitOutput {
     readonly cpumesh_pick_stats: (a: number) => [number, number];
     readonly cpumesh_scale_mercator: (a: number, b: number) => [number, number];
     readonly cpumesh_vertex_count: (a: number) => number;
+    readonly footprintmesh_byte_length: (a: number) => number;
+    readonly footprintmesh_count: (a: number) => number;
+    readonly footprintmesh_cpu_bytes: (a: number) => number;
+    readonly footprintmesh_from_packed: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number, number];
+    readonly groundatlas_anchor_footprints: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number, number];
     readonly groundatlas_anchor_selected: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => [number, number, number];
     readonly groundatlas_cpu_bytes: (a: number) => number;
     readonly groundatlas_generation: (a: number) => number;
@@ -267,6 +297,7 @@ export interface InitOutput {
     readonly korearuntime_admit_overview_json: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly korearuntime_begin_decode: (a: number, b: number, c: number) => [number, number, number];
     readonly korearuntime_cancel_resource: (a: number, b: number, c: number) => [number, number];
+    readonly korearuntime_candidate_cpu_bytes: (a: number, b: number, c: number) => number;
     readonly korearuntime_clear_selection: (a: number) => void;
     readonly korearuntime_evict_resource: (a: number, b: number, c: number) => [number, number];
     readonly korearuntime_gpu_reset: (a: number) => void;
@@ -310,6 +341,7 @@ export interface InitOutput {
     readonly maprenderer_set_sample_count: (a: number, b: number) => [number, number];
     readonly maprenderer_set_selected_features: (a: number, b: number, c: number) => [number, number];
     readonly maprenderer_stats: (a: number) => [number, number];
+    readonly maprenderer_update_cpu_footprints: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number];
     readonly maprenderer_update_cpu_instances_v2: (a: number, b: number, c: number, d: number, e: number) => [number, number];
     readonly maprenderer_update_layer: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number];
     readonly maprenderer_upload_cpu_instances: (a: number, b: number, c: number, d: number) => [number, number];
@@ -324,8 +356,8 @@ export interface InitOutput {
     readonly wasm_memory_bytes: () => number;
     readonly wasm_bindgen__convert__closures_____invoke__h0c2763978005ce60: (a: number, b: number, c: any, d: any) => void;
     readonly wasm_bindgen__convert__closures_____invoke__h42ce7dfe5b11e720: (a: number, b: number, c: any) => [number, number];
-    readonly wasm_bindgen__convert__closures_____invoke__h42ce7dfe5b11e720_100: (a: number, b: number, c: any) => [number, number];
-    readonly wasm_bindgen__convert__closures_____invoke__h42ce7dfe5b11e720_101: (a: number, b: number, c: any) => [number, number];
+    readonly wasm_bindgen__convert__closures_____invoke__h42ce7dfe5b11e720_108: (a: number, b: number, c: any) => [number, number];
+    readonly wasm_bindgen__convert__closures_____invoke__h42ce7dfe5b11e720_109: (a: number, b: number, c: any) => [number, number];
     readonly wasm_bindgen__convert__closures_____invoke__hd23dfb0583d52efd: (a: number, b: number, c: any) => [number, number];
     readonly wasm_bindgen__convert__closures_____invoke__h00ade1c8e5931b54: (a: number, b: number, c: any) => void;
     readonly __wbindgen_malloc: (a: number, b: number) => number;

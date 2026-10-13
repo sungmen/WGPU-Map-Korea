@@ -13,39 +13,42 @@ import {resolve} from 'node:path';
 import {createHash,webcrypto} from 'node:crypto';
 import init,* as native from '../dist/pkg/korea_map.js';
 import {createNationalStream} from '../dist/beta_3/stream.js';
-import {decodePayload,validateDescriptor} from '../dist/beta_3/resources.js';
+import {decodePayload,validateDescriptor,fetchPageBytes,fetchCompressed} from '../dist/beta_3/resources.js';
 
 globalThis.crypto??=webcrypto;
 await init({module_or_path:readFileSync(new URL('../dist/pkg/korea_map_bg.wasm',import.meta.url))});
-const arguments_=process.argv.slice(2),fixturePitch=arguments_.includes('--pitch');
-const positional=arguments_.filter(argument=>argument!=='--pitch');
+const arguments_=process.argv.slice(2),fixturePitch=arguments_.includes('--pitch'),http=arguments_.includes('--http');
+const positional=arguments_.filter(argument=>argument!=='--pitch'&&argument!=='--http');
 const pitchMode=fixturePitch||process.env.KOREA_SMOKE_PITCH==='1';
 assert.ok(!fixturePitch||positional.length<=1,'--pitch accepts only an optional dataset directory');
-const base=resolve(positional[0]??'../data/south-korea/derived/beta_3/korea-261009-v2');
+const base=resolve(positional[0]??'../data/south-korea/derived/beta_3/korea-261009-footprint-v3');
 const manifest=JSON.parse(await readFile(resolve(base,'manifest.json'),'utf8'));
+const transportBase=http?`http://127.0.0.1:8091/data/korea/${manifest.datasetId}/`:'http://localhost/data/';
+if(http){const response=await fetch(new URL('manifest.json',transportBase));assert.ok(response.ok);assert.deepEqual(await response.json(),manifest,'local server mounts the same immutable dataset');}
 const runtime=new native.KoreaRuntime(),atlas=new native.GroundAtlas(),errors=[],downloads=[];
 runtime.register_manifest_json(JSON.stringify(manifest));
 const layers=new Map(),noop=()=>{};
 const renderer={
   upload_cpu_layer(id,owner){layers.set(id,owner.byte_length());},
-  update_cpu_instances_v2(id,owner){layers.set(id,owner.count()*56);},
+  update_cpu_instances_v2(id,owner){assert.notEqual(manifest.buildingRepresentation,'footprint-v3','original polygon dataset must never render a cube');layers.set(id,owner.count()*56);},
+  update_cpu_footprints(id,owner,_opacity,vertices,indices){assert.ok(owner.vertex_count()*28<=vertices);assert.ok(owner.index_count()*4<=indices);assert.ok(owner.byte_length()<=4*1048576);layers.set(id,owner.byte_length());},
   remove_layer(id){layers.delete(id);},set_layer_origin:noop,set_layer_group:noop,set_layer_visible:noop,
   set_layer_opacity:noop,set_layer_occluder:noop,set_layer_surface_style:noop,set_layer_selected_features:noop,
   pick_layer_cpu(){return new Float64Array();}
 };
 const transport={
   async fetchPageBytes(_base,path,signal,maxBytes){
-    signal.throwIfAborted();const bytes=await readFile(resolve(base,path));signal.throwIfAborted();
+    signal.throwIfAborted();const bytes=http?await fetchPageBytes(transportBase,path,signal,maxBytes):await readFile(resolve(base,path));signal.throwIfAborted();
     assert.ok(bytes.byteLength<=maxBytes);downloads.push(path);return Uint8Array.from(bytes);
   },
   async fetchCompressed(_base,d,signal){
-    validateDescriptor(d);signal.throwIfAborted();const bytes=await readFile(resolve(base,d.url));signal.throwIfAborted();
+    validateDescriptor(d);signal.throwIfAborted();const bytes=http?await fetchCompressed(transportBase,d,signal):await readFile(resolve(base,d.url));signal.throwIfAborted();
     assert.equal(bytes.byteLength,d.compressedByteLength);
     assert.equal(createHash('sha256').update(bytes).digest('hex'),d.sha256);
     downloads.push(d.url);return Uint8Array.from(bytes);
   },decodePayload
 };
-const stream=createNationalStream({module:native,runtime,atlas,base:'http://localhost/data/',transport,
+const stream=createNationalStream({module:native,runtime,atlas,base:transportBase,transport,footprints:manifest.buildingRepresentation==='footprint-v3',
   onChange:()=>{if(stream.hasPlan)assertState();},
   onError:(error,request)=>errors.push({message:String(error),key:request?.key})});
 function view(bounds,zoom){
@@ -60,7 +63,7 @@ function assertState(){
   assert.ok(u.gpuBytes+u.reservedGpuBytes<=96*1048576,'GPU reservations remain bounded');
   assert.ok(u.transientBytes<=32*1048576,'decode/transfer peak remains bounded');
   assert.ok(u.network<=4&&u.decode<=1,'network and decode concurrency remain bounded');
-  assert.ok(stream.stats.plan.baseWork+stream.stats.overviewCount*36<=2_000_000,'submitted geometry work remains bounded');
+  assert.ok(stream.stats.admission?.submittedWork<=2_000_000,'actual vertex/index work remains bounded');
   // Tile arithmetic here independently verifies the Rust selector output.
   const nodes=stream.stats.plan.renderNodes.map(key=>{
     const [z,x,y]=key.split('/').map(Number),scale=2**(-z);
@@ -86,7 +89,7 @@ async function settle(next,label,predicate){
   assertState();
   console.log(JSON.stringify({label,elapsedMs:Math.round(performance.now()-started),downloads:downloads.length,
     terrain:stream.stats.plan.renderNodes,detailCount:stream.stats.detailCount,overviewCount:stream.stats.overviewCount,
-    usage:JSON.parse(runtime.usage_json()),gpuRecordedBytes:[...layers.values()].reduce((a,b)=>a+b,0)}));
+    usage:JSON.parse(runtime.usage_json()),footprintCpuOwnedBytes:stream.stats.footprintCpuOwnedBytes,submittedWork:stream.stats.admission?.submittedWork,gpuRecordedBytes:[...layers.values()].reduce((a,b)=>a+b,0)}));
 }
 try{
   stream.install(renderer);
@@ -119,10 +122,13 @@ try{
         usage:JSON.parse(runtime.usage_json()),blocked:stream.stats.plan.blocked}));
     }
   }
-  await settle(city,'seoul',s=>s.detailCount>0&&s.plan.renderNodes.some(key=>key.startsWith('13/')));
+  const polygon=manifest.buildingRepresentation==='footprint-v3';
+  await settle(city,'seoul',s=>s.detailCount+s.overviewCount>0&&s.plan.renderNodes.some(key=>key.startsWith('13/')));
   const before=downloads.length,details=stream.stats.detailCount;
-  const installedDetailKeys=stream.stats.plan.renderResources.filter(key=>key.startsWith('detail:'));
+  const installedDetailKeys=stream.stats.plan.renderResources.filter(key=>key.startsWith(polygon?'overview:':'detail:'));
   assert.ok(installedDetailKeys.length>0,'60 degree view submits detailed mesh resources');
+  const pinned=polygon?stream.stats.admission.chunks.flatMap(c=>c.globalIds)[0]:null;
+  if(pinned){runtime.toggle_selection(pinned);stream.syncSelection();}
   const orbits=finalIndex>=0?trace.slice(finalIndex+1):[-.01,.015,-.02,.01].map(shift=>{
     const next={...city,bounds:city.bounds.map((v,i)=>v+(i%2===0?side*shift:0)),matrix:[...city.matrix]};
     next.matrix[8]=shift*2;return next;
@@ -133,15 +139,17 @@ try{
     stream.update(orbit);
     if(pitchMode){
       assert.ok(stream.stats.detailCount>0,'a widened horizon keeps nearby detailed meshes visible immediately');
-      for(const key of installedDetailKeys)assert.ok(stream.stats.plan.renderResources.includes(key),`80 degree view immediately retains ${key}`);
+      if(!polygon)for(const key of installedDetailKeys)assert.ok(stream.stats.plan.renderResources.includes(key),`80 degree view immediately retains ${key}`);
+      if(pinned)assert.ok(stream.stats.admission.chunks.some(c=>c.globalIds.includes(pinned)),'selected canonical original footprint remains admitted');
       assertState();
       console.log(JSON.stringify({label:'pitch-immediate',detailCount:stream.stats.detailCount,retainedDetailKeys:installedDetailKeys.length}));
       await settle(orbit,'pitch-horizon',s=>s.detailCount>0);
     }else{
-      assert.ok(stream.stats.detailCount>=details,'small orbit retains the installed detailed shape');
+      if(polygon)assert.ok(stream.stats.admission.chunks.some(c=>c.globalIds.includes(pinned)),'small orbit retains selected canonical footprint');
+      else assert.ok(stream.stats.detailCount>=details,'small orbit retains the installed detailed shape');
     }
   }
-  if(!pitchMode)assert.equal(downloads.length,before,'a fixed-zoom orbit does not fetch again');
+  if(!pitchMode&&!polygon)assert.equal(downloads.length,before,'a fixed-zoom orbit does not fetch again');
   assertState();
   console.log(JSON.stringify({label:'orbit',downloads:downloads.length,detailCount:stream.stats.detailCount,errors}));
 }finally{stream.dispose();atlas.free();runtime.free();}

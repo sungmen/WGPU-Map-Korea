@@ -1,7 +1,7 @@
 import {MIB,fetchPageBytes,fetchCompressed,decodePayload,sha256,createSerialDecoder,importMesh} from './resources.js';
 // The native runtime makes coverage, LOD, admission and budget decisions. This
 // bridge owns asynchronous browser requests and the corresponding WASM handles.
-export function createNationalStream({module,runtime,atlas,base,onChange=()=>{},onError=()=>{},metrics,
+export function createNationalStream({module,runtime,atlas,base,onChange=()=>{},onError=()=>{},metrics,footprints=false,
   transport={fetchPageBytes,fetchCompressed,decodePayload}}) {
   const resources=new Map(),pending=new Map(),decoder=createSerialDecoder();
   const nextId={terrain:100,overview:1000000,detail:2000000,subway:3000000};
@@ -9,7 +9,7 @@ export function createNationalStream({module,runtime,atlas,base,onChange=()=>{},
   const selected=()=>new Set(JSON.parse(runtime.selection_json()));
   function release(resource) {
     try{if(resource.installedRenderer===renderer)renderer?.remove_layer(resource.gpuId);}catch{}
-    try{atlas.remove(resource.key);}finally{try{resource.owner.free();}finally{runtime.unregister_candidates(resource.key);}}
+    try{atlas.remove(resource.key);}finally{try{resource.compact?.free();resource.owner.free();}finally{runtime.unregister_candidates(resource.key);}}
   }
   function flags(resource) {const ids=selected();return new Uint32Array((resource.metadata?.buildings??[]).filter(b=>ids.has(b.globalId)).map(b=>b.id));}
   function install(resource) {
@@ -63,23 +63,34 @@ export function createNationalStream({module,runtime,atlas,base,onChange=()=>{},
         const metadataText=decoded.metadata?new TextDecoder('utf-8',{fatal:true}).decode(decoded.metadata):null;
         const metadata=metadataText?JSON.parse(metadataText):null;
         let groundBytes=0;
+        const footprint=request.kind==='overview'&&!!decoded.mesh;
         if(request.kind==='overview') {
           const bytes=decoded.instances;
-          owner=new module.CpuInstancesV2(bytes,bytes.byteLength,bytes.byteLength/56,4*MIB);
+          if(footprint)owner=module.FootprintMesh.from_packed(decoded.mesh,new Uint32Array(decoded.indices.buffer,decoded.indices.byteOffset,decoded.indices.byteLength/4),metadataText,4*MIB);
+          else owner=new module.CpuInstancesV2(bytes,bytes.byteLength,bytes.byteLength/56,4*MIB);
           runtime.register_candidates_json(metadataText,bytes);
         } else {
           const bytes=decoded.vertices??decoded.mesh;
           owner=importMesh(module,bytes,decoded.indices,metadata,{byteLength:bytes.byteLength,vertexCount:bytes.byteLength/28,surfaceVertexCount:request.kind==='terrain'?129*129:undefined});
-          if(request.kind==='terrain')groundBytes=atlas.insert(request.key,new Float32Array(decoded.ground.buffer),decoded.validity,request.origin[0],request.origin[2],request.bounds[2]-request.bounds[0]);
+          if(request.kind==='terrain'){
+            const values=new Float32Array(decoded.ground.buffer,decoded.ground.byteOffset,decoded.ground.byteLength/4);
+            groundBytes=atlas.insert(request.key,values,decoded.validity,request.origin[0],request.origin[2],request.bounds[2]-request.bounds[0]);
+            if(footprints)runtime.register_ground(request.key,request.origin,request.bounds,values,decoded.validity);
+          }
         }
-        resource={key:request.key,kind:request.kind,gpuId:nextId[request.kind]++,origin:request.origin,bounds:request.bounds,owner,metadata,
+        resource={key:request.key,kind:request.kind,gpuId:nextId[request.kind]++,origin:request.origin,bounds:request.bounds,owner,metadata,footprint,compact:null,
           // Native candidate strings/catalogs are charged separately by Rust.
           cpuBytes:owner.cpu_bytes()+groundBytes+(decoded.metadata?.byteLength??0)*2,
           gpuBytes:request.gpuBytes,work:request.work,maxInstanceBytes:decoded.instances?.byteLength??0,
-          minHeights:request.kind==='overview'?new Float64Array(metadata.buildings.map(b=>b.minHeight??0)):null,
-          roofHeights:request.kind==='overview'?new Float64Array(metadata.buildings.map(b=>b.renderHeight)):null,
-          admissionKey:null,visibleCount:0,installedRenderer:null};
+          maxVertexBytes:decoded.mesh?.byteLength??0,maxIndexBytes:decoded.indices?.byteLength??0,
+          minHeights:request.kind==='overview'&&!footprint?new Float64Array(metadata.buildings.map(b=>b.minHeight??0)):null,
+          roofHeights:request.kind==='overview'&&!footprint?new Float64Array(metadata.buildings.map(b=>b.renderHeight)):null,
+          admissionKey:null,visibleCount:0,roofCount:0,installedRenderer:null};
         resource.cpuBytes+=(resource.minHeights?.byteLength??0)+(resource.roofHeights?.byteLength??0);
+        // Source + worst-case compact picking mesh stay resident. One shared
+        // workspace in the manifest covers serial anchor scratch, rather than
+        // reserving that temporary peak again for every cached chunk.
+        if(footprint)resource.cpuBytes=owner.cpu_bytes()+owner.byte_length()+(decoded.metadata?.byteLength??0)*3+metadata.buildings.length*512;
         install(resource);
         runtime.mark_resource_ready(request.key,resource.cpuBytes,resource.gpuBytes);
         resources.set(request.key,resource);owner=null;
@@ -97,7 +108,7 @@ export function createNationalStream({module,runtime,atlas,base,onChange=()=>{},
     // actual frame. Reuse the native admission until projection or submitted
     // resource coverage changes; opacity/selection never change this ranking.
     const signature=JSON.stringify([currentView.bounds,currentView.zoom,currentView.matrix,
-      currentView.width,currentView.height,currentView.buildings,plan.baseWork,plan.renderResources]);
+      currentView.width,currentView.height,currentView.buildings,plan.baseWork,plan.renderResources,runtime.selection_json()]);
     const admission=signature===admissionSignature&&lastAdmission?lastAdmission:
       JSON.parse(runtime.admit_overview_json(JSON.stringify(currentView),plan.baseWork));
     admissionSignature=signature;
@@ -109,18 +120,30 @@ export function createNationalStream({module,runtime,atlas,base,onChange=()=>{},
         const indices=byChunk.get(resource.key)?.indices??[];
         if(!visible||!indices.length) {
           if(resource.installedRenderer===renderer)renderer.set_layer_visible(resource.gpuId,false);
-          resource.visibleCount=0;resource.admissionKey='empty';
+          resource.visibleCount=0;resource.roofCount=0;resource.admissionKey='empty';
           continue;
         }
-        const admissionKey=groundGeneration+':'+indices.join(',');
+        const roofOnly=byChunk.get(resource.key)?.roofOnly??indices.map(()=>false);
+        const admissionKey=groundGeneration+':'+indices.join(',')+':'+roofOnly.map(Number).join('');
         if(resource.admissionKey!==admissionKey) {
-          const compact=atlas.anchor_selected(resource.owner,new Uint32Array(indices),resource.minHeights,resource.roofHeights,resource.origin[0],resource.origin[2]);
+          resource.compact?.free();resource.compact=null;
+          const compact=resource.footprint?
+            atlas.anchor_footprints(resource.owner,new Uint32Array(indices),new Uint8Array(roofOnly.map(Number)),resource.origin[0],resource.origin[2]):
+            atlas.anchor_selected(resource.owner,new Uint32Array(indices),resource.minHeights,resource.roofHeights,resource.origin[0],resource.origin[2]);
           try {
-            renderer.update_cpu_instances_v2(resource.gpuId,compact,currentView.buildingOpacity??.92,resource.maxInstanceBytes);
-            resource.visibleCount=compact.count();
-          }finally{compact.free();}
+            if(resource.footprint){
+              renderer.update_cpu_footprints(resource.gpuId,compact,currentView.buildingOpacity??.92,resource.maxVertexBytes,resource.maxIndexBytes);
+              const shown=new Set(compact.feature_ids());
+              resource.visibleCount=shown.size;
+              resource.roofCount=indices.reduce((n,index,i)=>n+(roofOnly[i]&&shown.has(resource.metadata.buildings[index].id)?1:0),0);
+              resource.compact=compact;
+            }else{
+              renderer.update_cpu_instances_v2(resource.gpuId,compact,currentView.buildingOpacity??.92,resource.maxInstanceBytes);
+              resource.visibleCount=compact.count();
+            }
+          }finally{if(resource.compact!==compact)compact.free();}
           resource.installedRenderer=resource.visibleCount?renderer:null;
-          if(resource.visibleCount){renderer.set_layer_origin(resource.gpuId,resource.origin[0],resource.origin[2]);renderer.set_layer_group(resource.gpuId,0);}
+          if(resource.visibleCount){renderer.set_layer_origin(resource.gpuId,resource.origin[0],resource.origin[2]);renderer.set_layer_group(resource.gpuId,0);if(resource.footprint)renderer.set_layer_selected_features(resource.gpuId,flags(resource));}
           resource.admissionKey=admissionKey;
         }
         if(resource.visibleCount){renderer.set_layer_visible(resource.gpuId,visible&&currentView.buildings);renderer.set_layer_opacity(resource.gpuId,currentView.buildingOpacity??.92);}
@@ -172,19 +195,21 @@ export function createNationalStream({module,runtime,atlas,base,onChange=()=>{},
     install(next){renderer=next;admissionSignature=null;runtime.gpu_reset();for(const resource of resources.values()){resource.admissionKey=null;resource.visibleCount=0;}update(view);},
     forget(old){if(renderer===old)renderer=null;},
     retry(){runtime.retry_failed();update(view);},
-    syncSelection(){for(const resource of resources.values())if(resource.kind==='detail'&&resource.installedRenderer===renderer)renderer?.set_layer_selected_features(resource.gpuId,flags(resource));onChange();},
+    syncSelection(){for(const resource of resources.values())if((resource.kind==='detail'||resource.footprint)&&resource.installedRenderer===renderer)renderer?.set_layer_selected_features(resource.gpuId,flags(resource));update(view);onChange();},
     pick(x,y,width,height){
       const hits=[];if(!renderer||!lastPlan)return hits;
-      for(const key of lastPlan.renderResources){const r=resources.get(key);if(r?.kind!=='detail'||r.installedRenderer!==renderer)continue;
-        const pairs=renderer.pick_layer_cpu(r.gpuId,r.owner,x,y,width,height),byId=new Map(r.metadata.buildings.map(b=>[b.id,b]));
+      for(const key of lastPlan.renderResources){const r=resources.get(key);if((r?.kind!=='detail'&&!r?.footprint)||r.installedRenderer!==renderer||!r.visibleCount&&r.footprint)continue;
+        const pairs=renderer.pick_layer_cpu(r.gpuId,r.compact??r.owner,x,y,width,height),byId=new Map(r.metadata.buildings.map(b=>[b.id,b]));
         for(let i=0;i<pairs.length;i+=2)if(byId.has(pairs[i]))hits.push({building:byId.get(pairs[i]),depth:pairs[i+1]});
       }
       hits.sort((a,b)=>a.depth-b.depth);return [...new Map(hits.map(h=>[h.building.globalId,h.building])).values()];
     },
     get hasPlan(){return lastPlan!==null;},
     get stats(){return {plan:lastPlan,admission:lastAdmission,pending:pending.size,resourceCount:resources.size,
-      overviewCount:Array.from(resources.values()).reduce((n,r)=>n+(lastPlan?.renderResources.includes(r.key)?r.visibleCount:0),0),
-      detailCount:Array.from(new Set(lastPlan?.renderResources.flatMap(key=>resources.get(key)?.kind==='detail'?resources.get(key).metadata.buildings.map(b=>b.globalId):[])??[])).length};},
+      footprintCpuOwnedBytes:Array.from(resources.values()).reduce((n,r)=>n+(r.footprint?r.owner.cpu_bytes()+(r.compact?.cpu_bytes()??0):0),0),
+      overviewCount:Array.from(resources.values()).reduce((n,r)=>n+(lastPlan?.renderResources.includes(r.key)?r.footprint?r.roofCount:r.visibleCount:0),0),
+      detailCount:Array.from(new Set(lastPlan?.renderResources.flatMap(key=>resources.get(key)?.kind==='detail'?resources.get(key).metadata.buildings.map(b=>b.globalId):[])??[])).length+
+        Array.from(resources.values()).reduce((n,r)=>n+(lastPlan?.renderResources.includes(r.key)&&r.footprint?r.visibleCount-r.roofCount:0),0)};},
     dispose(){if(closed)return;closed=true;decoder.close();for(const item of pending.values()){item.controller.abort();item.compressed=null;}pending.clear();for(const resource of resources.values())try{release(resource);}catch{}resources.clear();renderer=null;}
   };
 }
