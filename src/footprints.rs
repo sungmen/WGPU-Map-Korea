@@ -138,6 +138,7 @@ impl FootprintMesh {
         origin: [f64; 2],
     ) -> Result<CpuMesh, String> {
         if admitted.len() != roof_only.len()
+            || admitted.len() > self.features.len()
             || origin.iter().any(|v| !v.is_finite())
             || roof_only.iter().any(|v| *v > 1)
         {
@@ -151,7 +152,23 @@ impl FootprintMesh {
                 .features
                 .get(*candidate as usize)
                 .ok_or("Footprint admission index outside catalog")?;
-            vertex_capacity += f.vertex_range[1];
+            if !seen.insert(*candidate) {
+                return Err("Duplicate footprint admission".into());
+            }
+            // Roof indices address the existing roof vertex prefix. Reserving
+            // every unused wall vertex here kept roof CPU caches nearly as
+            // large as full extrusion caches despite their smaller GPU mesh.
+            vertex_capacity += if *roof == 1 {
+                self.indices[f.index_range[0]..f.index_range[0] + f.roof_index_count]
+                    .iter()
+                    .copied()
+                    .max()
+                    .unwrap() as usize
+                    + 1
+                    - f.vertex_range[0]
+            } else {
+                f.vertex_range[1]
+            };
             index_capacity += if *roof == 1 {
                 f.roof_index_count
             } else {
@@ -166,9 +183,6 @@ impl FootprintMesh {
                 .features
                 .get(candidate as usize)
                 .ok_or("Footprint admission index outside catalog")?;
-            if !seen.insert(candidate) {
-                return Err("Duplicate footprint admission".into());
-            }
             let [first, count] = f.vertex_range;
             // Sampling a shared horizontal position once avoids redoing terrain
             // lookup for its roof, base and adjoining hard-normal wall vertices.
@@ -277,6 +291,7 @@ mod tests {
         assert_eq!(roof.index_count(), 6);
         assert_eq!(full.feature_ids(), [7]);
         assert_eq!(roof.feature_ids(), [7]);
+        assert!(roof.cpu_bytes() < full.cpu_bytes());
         for v in roof.vertices() {
             assert!(full.vertices().iter().any(|a| a.position == v.position));
         }
