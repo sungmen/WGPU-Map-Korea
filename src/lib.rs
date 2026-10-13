@@ -7,6 +7,8 @@ pub use geo_core::{
 pub mod cpu_mesh;
 pub mod vertex;
 pub use cpu_mesh::CpuMesh;
+pub mod footprints;
+pub use footprints::FootprintMesh;
 pub mod instances;
 pub use instances::{CpuInstances, CpuInstancesV2};
 pub mod korea_runtime;

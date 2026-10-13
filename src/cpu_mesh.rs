@@ -42,7 +42,7 @@ impl CpuMesh {
         let picker = if ids.is_empty() {
             None
         } else {
-            Some(Picker::new(&vertices, &ids)?)
+            Some(Picker::new(&vertices, &[], &ids)?)
         };
         let bounds = Bounds::from_mesh(&values);
         Ok(Self {
@@ -149,9 +149,6 @@ impl CpuMesh {
         {
             return Err("Invalid packed mesh, triangle indices or memory limit".into());
         }
-        if !indices.is_empty() && !ids.is_empty() {
-            return Err("Indexed terrain cannot contain selectable feature metadata".into());
-        }
         let mut vertices = Vec::with_capacity(expected_vertices);
         for raw in bytes.chunks_exact(28) {
             let value = |i: usize| f32::from_le_bytes(raw[i * 4..i * 4 + 4].try_into().unwrap());
@@ -178,15 +175,36 @@ impl CpuMesh {
                 feature_id: if feature == 0 { -1. } else { feature as f32 },
             });
         }
-        if !indices.is_empty() && vertices.iter().any(|v| v.feature_id != -1.) {
+        if surface_vertex_count.is_some() && !ids.is_empty() {
+            return Err(
+                "Indexed terrain surface cannot contain selectable feature metadata".into(),
+            );
+        }
+        if ids.is_empty() && !indices.is_empty() && vertices.iter().any(|v| v.feature_id != -1.) {
             return Err("Indexed terrain must use feature ID zero".into());
         }
+        Self::from_vertices(vertices, indices, &ids, surface_vertex_count)
+    }
+}
+impl CpuMesh {
+    pub(crate) fn from_vertices(
+        mut vertices: Vec<GpuVertex>,
+        indices: Vec<u32>,
+        ids: &[u32],
+        surface_vertex_count: Option<usize>,
+    ) -> Result<Self, String> {
         if indices.is_empty()
             && vertices.chunks_exact(3).any(|face| {
                 face[0].feature_id != face[1].feature_id || face[0].feature_id != face[2].feature_id
             })
         {
             return Err("Packed triangle feature IDs differ".into());
+        }
+        if indices.chunks_exact(3).any(|face| {
+            let a = vertices[face[0] as usize].feature_id;
+            a != vertices[face[1] as usize].feature_id || a != vertices[face[2] as usize].feature_id
+        }) {
+            return Err("Indexed triangle feature IDs differ".into());
         }
         let mut normals = vec![[0f64; 3]; vertices.len()];
         let mut triangle = |triangle: [usize; 3]| {
@@ -244,7 +262,7 @@ impl CpuMesh {
         let picker = if ids.is_empty() {
             None
         } else {
-            Some(Picker::new(&vertices, &ids)?)
+            Some(Picker::new(&vertices, &indices, ids)?)
         };
         let mut minimum = [f32::INFINITY; 3];
         let mut maximum = [f32::NEG_INFINITY; 3];
@@ -262,11 +280,19 @@ impl CpuMesh {
             resource: resource_id(),
         })
     }
+}
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
+impl CpuMesh {
     pub fn vertex_count(&self) -> usize {
         self.vertices.len()
     }
     pub fn index_count(&self) -> usize {
         self.indices.len()
+    }
+    pub fn feature_ids(&self) -> Vec<u32> {
+        self.picker
+            .as_ref()
+            .map_or_else(Vec::new, |p| p.features.iter().map(|f| f.id).collect())
     }
     /// Uniform unit conversion for legacy Seoul geometry such as subway tubes.
     /// Native Rust owns the coordinate update and all picking-bound invalidation.
@@ -317,7 +343,13 @@ impl CpuMesh {
     /// Result pairs are [ID, nearest WebGPU depth]. All overlapping IDs remain.
     pub fn pick(&mut self, matrix: &[f32], x: f64, y: f64, width: f64, height: f64) -> Vec<f64> {
         self.picker.as_mut().map_or_else(Vec::new, |p| {
-            p.pick(&self.vertices, matrix, [x, y], [width, height])
+            p.pick(
+                &self.vertices,
+                &self.indices,
+                matrix,
+                [x, y],
+                [width, height],
+            )
         })
     }
     pub fn pick_stats(&self) -> Vec<u32> {
@@ -326,7 +358,11 @@ impl CpuMesh {
             |p| {
                 vec![
                     p.features.len() as u32,
-                    (self.vertices.len() / 3) as u32,
+                    (if self.indices.is_empty() {
+                        self.vertices.len()
+                    } else {
+                        self.indices.len()
+                    } / 3) as u32,
                     p.heap_bytes() as u32,
                     p.projection_builds,
                     p.candidates,
@@ -429,7 +465,7 @@ struct Picker {
     tested: u32,
 }
 impl Picker {
-    fn new(mesh: &[GpuVertex], ids: &[u32]) -> Result<Self, String> {
+    fn new(mesh: &[GpuVertex], indices: &[u32], ids: &[u32]) -> Result<Self, String> {
         let mut allowed = [false; 1024];
         for id in ids {
             if *id == 0 || *id >= 1024 || allowed[*id as usize] {
@@ -439,7 +475,13 @@ impl Picker {
         }
         let mut slots = [usize::MAX; 1024];
         let mut features: Vec<Feature> = Vec::with_capacity(ids.len());
-        for (i, triangle) in mesh.chunks_exact(3).enumerate() {
+        let count = if indices.is_empty() {
+            mesh.len()
+        } else {
+            indices.len()
+        };
+        for offset in (0..count).step_by(3) {
+            let triangle = triangle_at(mesh, indices, offset);
             let id = triangle[0].feature_id;
             if !(1. ..1024.).contains(&id)
                 || id.fract() != 0.
@@ -449,7 +491,6 @@ impl Picker {
             {
                 return Err("Building triangle and metadata IDs differ".into());
             }
-            let offset = i * 3;
             let slot = &mut slots[id as usize];
             if *slot == usize::MAX {
                 *slot = features.len();
@@ -469,7 +510,7 @@ impl Picker {
                     scattered: Vec::new(),
                 });
             }
-            features[*slot].add(offset, triangle);
+            features[*slot].add(offset, &triangle);
         }
         if features.len() != ids.len() {
             return Err("Building metadata has no geometry".into());
@@ -494,6 +535,7 @@ impl Picker {
     fn pick(
         &mut self,
         mesh: &[GpuVertex],
+        indices: &[u32],
         matrix: &[f32],
         point: [f64; 2],
         viewport: [f64; 2],
@@ -531,7 +573,7 @@ impl Picker {
             let mut test = |offset: usize| {
                 self.tested += 1;
                 if let Some(depth) =
-                    triangle_hit(&mesh[offset..offset + 3], matrix, point, viewport)
+                    triangle_hit(&triangle_at(mesh, indices, offset), matrix, point, viewport)
                 {
                     nearest = nearest.min(depth);
                 }
@@ -554,6 +596,15 @@ impl Picker {
             .flat_map(|(id, depth)| [id as f64, depth])
             .collect()
     }
+}
+fn triangle_at(mesh: &[GpuVertex], indices: &[u32], offset: usize) -> [GpuVertex; 3] {
+    std::array::from_fn(|i| {
+        mesh[if indices.is_empty() {
+            offset + i
+        } else {
+            indices[offset + i] as usize
+        }]
+    })
 }
 fn transform(p: [f64; 3], m: &[f32]) -> Clip {
     std::array::from_fn(|r| {
@@ -742,6 +793,29 @@ mod tests {
         corrupt[24..28].copy_from_slice(&8u32.to_le_bytes());
         assert!(CpuMesh::from_packed(corrupt, 84, 3, 84, vec![]).is_err());
         assert!(CpuMesh::from_packed(bytes, 84, 3, 83, vec![7]).is_err());
+    }
+    #[test]
+    fn indexed_selectable_mesh_preserves_overlap_and_scattered_triangle_picking() {
+        let points = [[-0.2, 0.2, 0.7], [-0.2, -0.2, 0.7], [0.2, -0.2, 0.7]];
+        let mut bytes = packed(&points, 9);
+        bytes.extend(packed(&points.map(|p| [p[0], p[1], 0.2]), 3));
+        // Return to feature9 after the near feature, exercising index offsets.
+        let mut mesh = CpuMesh::from_indexed_packed(
+            bytes.clone(),
+            168,
+            6,
+            204,
+            vec![9, 3],
+            vec![0, 1, 2, 3, 4, 5, 0, 1, 2],
+        )
+        .unwrap();
+        let hit = mesh.pick(&CAMERA, 45., 55., 100., 100.);
+        assert_eq!(hit.len(), 4);
+        assert_eq!([hit[0], hit[2]], [3., 9.]);
+        assert_eq!(mesh.pick_stats()[1], 3);
+        assert!(
+            CpuMesh::from_indexed_packed(bytes, 168, 6, 204, vec![9, 3], vec![0, 1, 3]).is_err()
+        );
     }
     #[test]
     fn indexed_surface_memory_counts_indices_and_rejects_incomplete_or_out_of_range_faces() {

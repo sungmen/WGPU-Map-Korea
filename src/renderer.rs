@@ -388,14 +388,82 @@ impl MapRenderer {
         if !indices.is_empty() {
             layer.indices = Some(self.device.create_buffer_init(
                 &wgpu::util::BufferInitDescriptor {
-                    label: Some("Indexed terrain triangles and skirts"),
+                    label: Some("Indexed terrain or footprint triangles"),
                     contents: bytemuck::cast_slice(indices),
-                    usage: wgpu::BufferUsages::INDEX,
+                    usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
                 },
             ));
             layer.vertex_count = indices.len() as u32;
             layer.draw_vertex_count = layer.vertex_count;
         }
+        Ok(())
+    }
+
+    /// Keep one vertex/index allocation per admitted polygon chunk. Capacity
+    /// is bounded by its original full mesh reservation, including roof-only LOD.
+    pub fn update_cpu_footprints(
+        &mut self,
+        id: u32,
+        mesh: &crate::CpuMesh,
+        opacity: f32,
+        max_vertex_bytes: usize,
+        max_index_bytes: usize,
+    ) -> Result<(), JsValue> {
+        self.ensure_device()?;
+        if mesh.vertex_count() == 0 {
+            return self.remove_layer(id);
+        }
+        let vertex_bytes = bytemuck::cast_slice(mesh.vertices());
+        let index_bytes = bytemuck::cast_slice(mesh.indices());
+        if !opacity.is_finite()
+            || mesh.index_count() == 0
+            || vertex_bytes.len() > max_vertex_bytes
+            || index_bytes.len() > max_index_bytes
+            || max_vertex_bytes.saturating_add(max_index_bytes) > 4 * 1024 * 1024
+            || max_vertex_bytes as u64 > self.device.limits().max_buffer_size
+            || max_index_bytes as u64 > self.device.limits().max_buffer_size
+        {
+            return Err(error("Footprint update exceeds reserved source capacity"));
+        }
+        let Some(layer) = self.layers.iter_mut().find(|l| {
+            l.id == id && l.indices.is_some() && l.instances.is_none() && l.v2_instances.is_none()
+        }) else {
+            return self.upload_cpu_layer(id, mesh, opacity, false);
+        };
+        if vertex_bytes.len() as u64 <= layer.vertices.size() {
+            self.queue.write_buffer(&layer.vertices, 0, vertex_bytes);
+            self.reused_writes = self.reused_writes.saturating_add(1);
+        } else {
+            layer.vertices.destroy();
+            layer.vertices = self
+                .device
+                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("Admitted footprint vertices"),
+                    contents: vertex_bytes,
+                    usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                });
+            self.vertex_allocations = self.vertex_allocations.saturating_add(1);
+        }
+        let old = layer.indices.as_mut().unwrap();
+        if index_bytes.len() as u64 <= old.size() {
+            self.queue.write_buffer(old, 0, index_bytes);
+            self.reused_writes = self.reused_writes.saturating_add(1);
+        } else {
+            old.destroy();
+            *old = self
+                .device
+                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("Admitted footprint indices"),
+                    contents: index_bytes,
+                    usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
+                });
+        }
+        layer.vertex_count = mesh.index_count() as u32;
+        layer.draw_vertex_count = layer.vertex_count;
+        layer.bounds = mesh.bounds();
+        layer.resource = mesh.resource_id();
+        layer.opacity = opacity.clamp(0., 1.);
+        layer.generation = layer.generation.wrapping_add(1);
         Ok(())
     }
 

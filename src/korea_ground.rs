@@ -70,6 +70,16 @@ impl Default for GroundAtlas {
 }
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
 impl GroundAtlas {
+    pub fn anchor_footprints(
+        &self,
+        owner: &crate::FootprintMesh,
+        admitted: Vec<u32>,
+        roof_only: Vec<u8>,
+        origin_x: f64,
+        origin_z: f64,
+    ) -> Result<crate::CpuMesh, String> {
+        owner.anchor(self, admitted, roof_only, [origin_x, origin_z])
+    }
     #[cfg_attr(target_arch = "wasm32", wasm_bindgen(constructor))]
     pub fn new() -> Self {
         Self {
