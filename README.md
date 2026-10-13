@@ -4,7 +4,7 @@
 
 서울 전역 버전 **beta_2**는 `/beta_2/`에 제공한다. 건물 166,110개와 도시 지형을 타일로 나눠 화면별로 불러오며, 기존 기준 지역 베타는 `/`에 유지한다. 구현·자료·검증 범위는 [BETA_2.md](BETA_2.md)에 정리했다.
 
-대한민국 버전 **beta_3**는 `/beta_3/`에 제공한다. 공개 원자료에서 건물 1,360,400개와 전국 지형을 Rust로 생성하고, 카메라에 필요한 계층 자료만 불러온다. 전국 계획은 [KOREA_BETA_3_PLAN.md](KOREA_BETA_3_PLAN.md), 실제 자료·성능 검증은 [KOREA_BETA_3_VERIFICATION.md](KOREA_BETA_3_VERIFICATION.md), 회전 중 상세 건물 형상 유지 기술과 코드는 [KOREA_3D_SHAPE_STABILITY.md](KOREA_3D_SHAPE_STABILITY.md)에 정리했다. beta_3 배경은 평면 래스터 지도이며, 영상이 지형 메시 표면에 입혀지는 기능은 후속 범위다.
+대한민국 버전 **beta_3**는 `/beta_3/`에 제공한다. 기본 자료 `korea-261009-footprint-v3`는 건물 1,360,400개의 원본 외곽선·안뜰·여러 동을 Rust/wgpu indexed 메시로 표현한다. 카메라에 따라 원본 지붕/입체를 고르고, 선택한 건물은 입체를 우선하며 상자로 대체하지 않는다. 지형과 건물 스트리밍을 분리하고 활성 지면에 연결한다. 적용 코드·메모리·테스트는 [원본 외곽선 적용 결과](KOREA_FOOTPRINT_IMPLEMENTATION.md), 최초 전국 계획과 v2 검증은 [KOREA_BETA_3_PLAN.md](KOREA_BETA_3_PLAN.md), [KOREA_BETA_3_VERIFICATION.md](KOREA_BETA_3_VERIFICATION.md)에 정리했다. beta_3 배경은 평면 래스터 지도이며, 영상이 지형 메시 표면에 입혀지는 기능은 후속 범위다.
 
 ## 사용
 
@@ -122,7 +122,7 @@ WebGPU 지원 브라우저로 http://127.0.0.1:8091/ 를 연다. HTTPS 또는 lo
 생성한 전국 자료를 연결해 beta_3를 실행하려면 다음 명령을 사용한다. 약 12GB의 파생 자료는 Git 밖 `../data/`에 보관하며, 전국 전체를 브라우저 메모리에 올리지 않는다. 자료 생성·검증 명령은 [데이터 도구 설명](tools/data-prep/README.md)에 있다.
 
 ```sh
-cargo run --release --manifest-path tools/data-prep/Cargo.toml -- serve --dir dist --port 8091 --data-root ../data/south-korea/derived/beta_3/korea-261009-v2
+cargo run --release --manifest-path tools/data-prep/Cargo.toml -- serve --dir dist --port 8091 --data-root ../data/south-korea/derived/beta_3/korea-261009-footprint-v3
 ```
 
 전국 지도: http://127.0.0.1:8091/beta_3/ · 기준역 상세 시점: http://127.0.0.1:8091/beta_3/?place=local
@@ -137,7 +137,7 @@ cargo run --release --manifest-path tools/data-prep/Cargo.toml -- serve --dir di
 npm test
 ```
 
-2026-10-13 최신 전체 Node 검사 **214개(실제 WASM 포함)**, Rust 핵심 단위 검사 **67개**, 실제 Metal GPU 회귀 검사 **4개(54가지 조건)**, Rust 데이터 단위 검사 **34개**를 통과했다. 기존 Rust 재생성 서울 자료는 실제 자료 검사 **8개**를 통과했다. 전국 runtime의 원자적 계층 전환, 예약·실제 소유량 상한, GPU 복원·캐시 퇴거, 고정 zoom 회전·경사 확장, 선택한 다중 조각 유지도 검사한다. 좌표·깊이 변환, 시간별 하늘, 네 레이어 선택의 16개 조합, 공식 역 자료, 지형 범위·보간·법선, 도시 지면과 건물 바닥 연결·평면 복귀를 확인한다. GPU 업로드 재사용, 겹친 건물의 화면 클릭·동차 클리핑·깊이 정렬, 자료 형식·건물 ID·경계 검증과 실패 후 재시도도 검사한다. 추가로 경사 색상·draw 범위, 품질 해상도 제한, 복구 동시 실행·재시도 상한·프레임 확인, 수평 거리·리본 입력/분할 상한, 실제 삼각형 높이·도시 경계 연결을 검사한다. 실제 전국 파일·SDK 카메라 재생과 브라우저 계측의 범위 및 남은 검사는 [전국 검증 기록](KOREA_BETA_3_VERIFICATION.md)에 구분했다.
+2026-10-13 최신 전체 Node 검사 **225개(실제 WASM 포함)**, Rust 핵심 단위 검사 **80개**, 실제 Metal GPU 회귀 검사 **5개(기존54조건과 원본 L자 외곽18조건)**, Rust 데이터 단위 검사 **38개**를 통과했다. 기존 Rust 재생성 서울 자료는 실제 자료 검사 **8개**를 통과했다. 전국 runtime의 원자적 계층 전환, 예약·실제 소유량 상한, GPU 복원·캐시 퇴거, 고정 zoom 회전·경사 확장, 선택한 다중 조각 유지도 검사한다. 좌표·깊이 변환, 시간별 하늘, 네 레이어 선택의 16개 조합, 공식 역 자료, 지형 범위·보간·법선, 도시 지면과 건물 바닥 연결·평면 복귀를 확인한다. GPU 업로드 재사용, 겹친 건물의 화면 클릭·동차 클리핑·깊이 정렬, 자료 형식·건물 ID·경계 검증과 실패 후 재시도도 검사한다. 추가로 경사 색상·draw 범위, 품질 해상도 제한, 복구 동시 실행·재시도 상한·프레임 확인, 수평 거리·리본 입력/분할 상한, 실제 삼각형 높이·도시 경계 연결을 검사한다. 실제 전국 파일·SDK 카메라 재생과 브라우저 계측의 범위 및 남은 검사는 [전국 검증 기록](KOREA_BETA_3_VERIFICATION.md)에 구분했다.
 
 이번 회귀는 비동기 생성·설치·자료 요청 중 종료, 늦은 native 자원 해제, 형제 요청 취소와 실제 종료 대기, 지도 source 부분 설치 재시도, BFCache 계측 유지와 지면 바이트 계약을 포함한다. 공유 카메라 64B·레이어 설정 16B의 변경 추적, 숨긴 지하철 GPU 퇴거·CPU 재사용, 마지막 실제 그룹의 MSAA resolve·깊이 discard·빈 프레임 clear도 검사한다. 로딩·복구 소유권 검사는 모의 응답/장치를 사용한다. `tests/gpu_occlusion.rs`, `tests/gpu_passes.rs`, `tests/gpu_instances.rs`, `tests/gpu_national.rs`는 앱과 같은 파이프라인·WGSL·패스 정책으로 실제 Metal GPU 픽셀을 읽는다. 이전 단계의 MSAA 전환·복구·선 수정/삭제·버퍼 재사용 브라우저 결과와 최신 검사 범위는 [단계별 최적화 목록](OPTIMIZATION_STEPS.md)에 구분한다. GPU 실행 시간이나 FPS 개선 배율을 측정한 것은 아니다.
 
