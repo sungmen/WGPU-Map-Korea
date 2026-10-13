@@ -123,3 +123,27 @@ tools/data-prep/target/release/wgpu-map-data serve --dir dist --port 8091 \
 `korea-261009-v2` 실제 전체 검증(2026-10-12)은 원본 32개, 페이지 29,869개, 압축 payload 137,798개를 통과했다. 원래 건물 1,360,400개 중 보유 DSM 밖의 `way/488802862` 한 개는 상세 형상을 만들지 않고 NoData 이유를 기록했다. 완료된 상세 객체 1,360,399개·정점 61,724,772개, 전체 LOD overview 인스턴스 3,267,088개다. 지형 인덱스 2,685,183,114개와 지면 접촉 74,793,124건을 확인했고 최대 오차는 2.455mm, 5mm 초과는 0건이었다.
 
 실제 압축 payload 합계는 7,162,768,426B, 디코딩 합계는 31,001,054,561B다. 원본에서 파생된 작업용 SQLite·공유 지면 파일을 포함한 디렉터리는 검증 보고 작성 직전 12,307,963,597B였다. 이는 다운로드 시작 시 브라우저에 전부 들어가는 양이 아니다. 검증 실행 225.58초·최대 RSS 89.69MiB, 데이터 생성 최대 RSS 249.30MiB를 실제 계측했다. 생성 실행 시간은 당시 저장하지 않았으므로 검증 보고에서 미확인(null)으로 표시한다. 서울·부산·대전·광주·제주·울릉도·독도·백령도 검사 범위에는 모두 상세 객체가 존재하며, 보고된 지역 개수는 지정한 사각 범위 기준으로 행정구역 통계와 구분한다.
+
+## 원본 외곽 indexed 건물 파생 자료
+
+```sh
+tools/data-prep/target/release/wgpu-map-data korea-footprints \
+  --source ../data/south-korea/derived/beta_3/korea-261009-v2 \
+  --out ../data/south-korea/derived/beta_3/korea-261009-footprint-v3
+tools/data-prep/target/release/wgpu-map-data verify-footprints \
+  --dataset ../data/south-korea/derived/beta_3/korea-261009-footprint-v3
+```
+
+`korea/footprints.rs`는 완료된 V2 SQLite를 읽기 전용으로 열고 정규화된 원래 MultiPolygon 좌표를 그대로 삼각분할한다. 추가 union·외곽 단순화·경계 상자 대체를 수행하지 않는다. 안뜰의 지붕 빈 공간과 내부 벽, 여러 동을 보존한다. 전국 원본을 다시 다운로드하거나 2.4GB SQLite를 복제하지 않는다. 지형·지면·지하철의 변경하지 않는 payload는 hardlink로 재사용하고, 지원되지 않는 파일 시스템에서만 복사한다. 기존 자료에 쓰지 않으며 새 overview·노드·quality를 완성한 후 새 manifest를 원자적으로 게시한다.
+
+노드와 manifest는 기존 `formatVersion:2`를 유지하고 `buildingRepresentation:"footprint-v3"`로 새 계약을 구분한다. overview descriptor에 28B 정점 `mesh`와 u32 `indices`, `vertexCount`, `indexCount`를 추가한다. 56B `instances`는 위치·높이·선택 후보 순위 계산용이며 GPU 상자 도형을 그리는 자료가 아니다. 건물 Y는 위도 보정된 상대 높이로 저장하고, Rust 런타임에서 활성 지형의 실제 삼각형 지면을 더한다.
+
+각 건물 메타데이터에는 `vertexRange`, `indexRange`, `roofIndexCount`, `fullWork`, `roofWork`, `geometricErrorMeters`, 원래 `globalId`와 정규화 외곽 원문의 SHA256을 기록한다. 전체 인덱스 범위의 앞부분이 해당 건물 모든 동의 지붕이며, 나머지가 외곽·안뜰의 벽이다. 지붕과 전체 형상은 정점 저장소를 공유한다. SSE 값은 외곽 단순화 오차가 아니라 지붕만 표시할 때 생략되는 물리적 extrusion 높이다. 경계는 두 LOD에서 동일하다. 이전 shard 전체의 `detailPieceKeys`·`terrainKeys` 의존성은 비운다.
+
+한 canonical 건물의 모든 component·hole은 한 chunk 안에서 완료된다. 보통 정점·인덱스 합계를 2MiB, 건물 수를 900개로 제한하고, 단일 건물의 절대 한도는 4MiB다. 초과하면 box나 부분 건물로 바꾸지 않고 생성 오류로 보고한다. z13에서는 모든 원래 건물을 보관하고 위치순으로 chunk를 구성하며, chunk bounds는 그 안에 포함된 실제 건물 bounds의 합집합이다. z7~12에서는 공간 구간 대표를 최대512개로 줄여 전국 화면과 지형·자식 전환의 메모리 여유를 확보한다.
+
+CPU 예약은 원래 자료·연결된 메시·교체 scratch, 메타데이터와 선택 구조를 보수적으로 포함한다. 새 지형 descriptor에는 런타임 SSE에 사용하는 두 번째 지면 샘플 캐시도 포함한다. transient 예약은32MiB 이하인지 생성 시 검사한다. 이 값은 실제 브라우저 RSS 측정과 구분되는 소유량 상한이다. `verify-footprints`는 모든 정점·인덱스·후보·메타데이터의 압축/원문 SHA, 건물별 완전한 범위, 실제 작업량, 상대 높이, 지붕 prefix와 선택 ID를 검사한다. 전국 중복 ID는 디스크 임시 SQLite로 확인하고 canonical leaf 개수를 manifest와 대조한다. 결과는 `footprint-validation-report.json`에 저장한다. 실제 활성 지형 연결·카메라·GPU 깊이와 선택은 렌더러 통합 시험에서 검증한다.
+
+실제 `korea-261009-footprint-v3` 전국 생성은140.88초, 최대RSS101.20MiB였다. 원래1,360,400개 모든 건물과 LOD 전체1,707,988개 표현을8527개 chunk에 저장했다. 지형·지면·지하철170,209개 파일을 재사용했고, 추가 footprint payload 압축 합계는640,196,003B, 정점·인덱스 원문 합계는2,057,538,408B였다. 이는 상주시킬 메모리가 아니라 전국 저장 자료 합계다. 최대 chunk 정점·인덱스는2,096,760B, 최대 transient 예약은18,406,503B이며, 가장 복잡한 한 건물은3578정점이다. 2026-10-13 전체 footprint 검증은 모든 payload와 canonical 중복·범위를 통과했다.
+
+manifest의 `footprintWorkspaceBytes:8388608`은 여러 chunk의 지면 연결·법선 재생성을 순차적으로 수행하는 공용8MiB CPU 여유다. descriptor의 큰 decode CPU 상한과 구분하여, 가져온 뒤에는 실제 원본·한 개의 compact 선택 캐시 소유량과 공용 workspace를 런타임에서 기록한다. 전국 저장 자료나 node 전체를 한꺼번에 올리지 않고 지형과 건물 chunk를 독립적으로 준비한다. 가장 밀집한 leaf의 모든 descriptor CPU 상한 합계만127.40MiB이므로 node의 모든 건물을 원자적 다운로드 완료 조건으로 삼으면128MiB 예산에서 진행이 막힐 수 있다.

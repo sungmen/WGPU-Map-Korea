@@ -1,0 +1,1038 @@
+//! Original normalized footprints, shared indexed full/roof LOD, relative Y.
+//! Every canonical feature is complete inside one bounded resource. The old
+//! index and terrain remain immutable; a manifest is published only at the end.
+use super::*;
+use geo::Geometry;
+use rusqlite::OpenFlags;
+
+const REPRESENTATION: &str = "footprint-v3";
+const MAX_FEATURES: usize = 900;
+// Indexed originals cost much more than shared boxes. Preserve spatial quotas
+// while leaving room for sibling transitions and terrain under 128/96 MiB.
+const COARSE_REPRESENTATIVES: usize = 512;
+const TARGET_CHUNK_GEOMETRY: usize = 2 * 1024 * 1024;
+
+#[derive(Default)]
+struct Mesh {
+    vertices: Vec<u8>,
+    indices: Vec<u32>,
+    roof: usize,
+}
+
+fn original_geometry(bytes: &[u8]) -> Result<MultiPolygon<f64>> {
+    let source: geojson::Geometry = serde_json::from_slice(bytes)?;
+    // The index already stores repaired/normalized geometry. Repeating a union
+    // here could reorder or alter its rings; retain precisely these coordinates.
+    Ok(match Geometry::try_from(&source)? {
+        Geometry::Polygon(p) => MultiPolygon(vec![p]),
+        Geometry::MultiPolygon(p) => p,
+        _ => bail!("Normalized building is not a polygon"),
+    })
+}
+
+fn footprint_mesh(building: &Building, key: Key, feature: u32) -> Result<Mesh> {
+    let geometry = original_geometry(&building.geometry)?;
+    let [ox, _, oy] = key.origin();
+    let roof = building.properties["renderHeight"]
+        .as_f64()
+        .context("Roof")?;
+    let floor = building.properties["minHeight"].as_f64().context("Floor")?;
+    ensure!(
+        floor.is_finite() && roof.is_finite() && floor >= 0. && roof > floor,
+        "Invalid extrusion height"
+    );
+    let color = if building.properties["source"] == "unknown" {
+        [0.72, 0.77, 0.79]
+    } else {
+        [0.88, 0.90, 0.91]
+    };
+    let mut mesh = Mesh::default();
+    let vertex = |mesh: &mut Mesh, p: Coord<f64>, height: f64| -> Result<u32> {
+        let position = [
+            (p.x - ox) as f32,
+            (height * meter_scale(p.y)) as f32,
+            (p.y - oy) as f32,
+        ];
+        ensure!(
+            position.iter().all(|v| v.is_finite()),
+            "Footprint position overflows Float32"
+        );
+        let index = u32::try_from(mesh.vertices.len() / 28)?;
+        packed_vertex(&mut mesh.vertices, position, color, feature);
+        Ok(index)
+    };
+    // Roof indices are a contiguous prefix for each feature, across all parts.
+    // Independent roof triangle vertices retain flat normals after grounding;
+    // adjacent roofs may become non-planar on a different active terrain LOD.
+    for polygon in &geometry.0 {
+        for triangle in polygon.earcut_triangles() {
+            for p in [triangle.v1(), triangle.v2(), triangle.v3()] {
+                let index = vertex(&mut mesh, p, roof)?;
+                mesh.indices.push(index);
+            }
+        }
+    }
+    mesh.roof = mesh.indices.len();
+    for polygon in &geometry.0 {
+        for ring in std::iter::once(polygon.exterior()).chain(polygon.interiors()) {
+            for edge in ring.0.windows(2) {
+                let [a, b] = [edge[0], edge[1]];
+                if (a.x - b.x).hypot(a.y - b.y) < 1e-12 {
+                    continue;
+                }
+                // Share only within one wall face; never merge wall/roof or
+                // different-edge vertices and accidentally smooth a corner.
+                let a0 = vertex(&mut mesh, a, floor)?;
+                let b0 = vertex(&mut mesh, b, floor)?;
+                let b1 = vertex(&mut mesh, b, roof)?;
+                let a1 = vertex(&mut mesh, a, roof)?;
+                mesh.indices.extend([a0, b0, b1, a0, b1, a1]);
+            }
+        }
+    }
+    ensure!(
+        mesh.roof > 0 && mesh.indices.len().is_multiple_of(3),
+        "Empty/incomplete footprint"
+    );
+    ensure!(
+        mesh.vertices.len() + mesh.indices.len() * 4 <= MAX_CHUNK,
+        "A complete original footprint exceeds the 4 MiB resource limit; refusing to split or replace it with a box: {}",
+        building.gid
+    );
+    Ok(mesh)
+}
+
+#[derive(Default)]
+struct Chunk {
+    mesh: Mesh,
+    instances: Vec<u8>,
+    records: Vec<Value>,
+    metadata_size: usize,
+}
+
+fn save_chunk(out: &Path, key: Key, number: usize, chunk: &mut Chunk) -> Result<Value> {
+    let resource = format!("overview:{}:{number}", key.name());
+    let stem = format!("overview/{}-{number}", key.name());
+    let slots: BTreeMap<String, u32> = chunk
+        .records
+        .iter()
+        .map(|v| {
+            (
+                v["globalId"].as_str().unwrap().to_owned(),
+                v["sourceSlot"].as_u64().unwrap() as u32,
+            )
+        })
+        .collect();
+    let document = json!({"formatVersion":2,"buildingRepresentation":REPRESENTATION,"key":resource,"origin":key.origin(),"buildings":chunk.records,"sourceSlots":slots});
+    let meta_bytes = serde_json::to_vec(&document)?;
+    ensure!(
+        meta_bytes.len() <= MAX_CHUNK,
+        "Footprint metadata exceeds 4 MiB"
+    );
+    let mesh = payload(
+        out,
+        &format!("{stem}.vertices.bin.gz"),
+        &chunk.mesh.vertices,
+    )?;
+    let index_bytes: Vec<u8> = chunk
+        .mesh
+        .indices
+        .iter()
+        .flat_map(|v| v.to_le_bytes())
+        .collect();
+    let indices = payload(out, &format!("{stem}.indices.bin.gz"), &index_bytes)?;
+    let instances = payload(out, &format!("{stem}.bin.gz"), &chunk.instances)?;
+    let metadata = payload(out, &format!("{stem}.json.gz"), &meta_bytes)?;
+    let geometry = chunk.mesh.vertices.len() + index_bytes.len();
+    // Owners include original + anchored GPU-layout vertices/indices, candidate
+    // records, parsed metadata, and selectable per-triangle/BVH ranges. Decode
+    // reservations cover wire + temporary f64 normal accumulation as well.
+    let cpu =
+        geometry * 4 + chunk.instances.len() + meta_bytes.len() * 4 + chunk.records.len() * 512;
+    let compressed: u64 = [&mesh, &indices, &instances, &metadata]
+        .iter()
+        .map(|v| v["compressedByteLength"].as_u64().unwrap())
+        .sum();
+    let transient = cpu
+        + geometry * 2
+        + meta_bytes.len() * 3
+        + chunk.instances.len() * 2
+        + compressed as usize * 2;
+    let max_feature = chunk
+        .records
+        .iter()
+        .filter_map(|v| v["vertexRange"][1].as_u64())
+        .max()
+        .unwrap_or(0);
+    let [ox, _, oy] = key.origin();
+    let bounds = [
+        chunk
+            .records
+            .iter()
+            .map(|v| v["bounds"][0].as_f64().unwrap() + ox)
+            .fold(f64::INFINITY, f64::min),
+        chunk
+            .records
+            .iter()
+            .map(|v| v["bounds"][1].as_f64().unwrap() + oy)
+            .fold(f64::INFINITY, f64::min),
+        chunk
+            .records
+            .iter()
+            .map(|v| v["bounds"][2].as_f64().unwrap() + ox)
+            .fold(f64::NEG_INFINITY, f64::max),
+        chunk
+            .records
+            .iter()
+            .map(|v| v["bounds"][3].as_f64().unwrap() + oy)
+            .fold(f64::NEG_INFINITY, f64::max),
+    ];
+    ensure!(
+        transient <= 32 * 1024 * 1024,
+        "Complete original footprint chunk exceeds transient budget"
+    );
+    Ok(
+        json!({"key":resource,"origin":key.origin(),"bounds":bounds,"buildingRepresentation":REPRESENTATION,"instances":instances,"metadata":metadata,"mesh":mesh,"indices":indices,"instanceStride":56,"instanceCount":chunk.records.len(),"vertexStride":28,"vertexCount":chunk.mesh.vertices.len()/28,"indexCount":chunk.mesh.indices.len(),"cpuBytes":cpu,"gpuBytes":geometry,"transientBytes":transient,"work":chunk.mesh.indices.len(),"maxFeatureVertexCount":max_feature}),
+    )
+}
+
+fn overview(db: &Connection, out: &Path, key: Key) -> Result<Vec<Value>> {
+    let shift = LEAF_Z - key.z;
+    let minx = key.x << shift;
+    let miny = key.y << shift;
+    let bins = (1u32 << shift).min(8);
+    let span = (1u32 << shift) / bins;
+    let order = if key.z == LEAF_Z {
+        "(west+east)/2,(north+south)/2,gid"
+    } else {
+        "height DESC,area DESC,gid"
+    };
+    let sql = format!(
+        "SELECT {BUILDING_COLUMNS} FROM buildings WHERE x>=?1 AND x<?2 AND y>=?3 AND y<?4 ORDER BY {order} LIMIT ?5"
+    );
+    let mut statement = db.prepare(&sql)?;
+    let mut chunk = Chunk::default();
+    let mut results = Vec::new();
+    for row in 0..bins {
+        for col in 0..bins {
+            let x = minx + col * span;
+            let y = miny + row * span;
+            let quota = if key.z == LEAF_Z {
+                100_000_000i64
+            } else {
+                (COARSE_REPRESENTATIVES / (bins * bins) as usize) as i64
+            };
+            for record in
+                statement.query_map(params![x, x + span, y, y + span, quota], row_building)?
+            {
+                let record = record?;
+                let estimated = serde_json::to_vec(&record.properties)?.len() + 768;
+                let mut geometry = footprint_mesh(&record, key, 1)?;
+                if !chunk.records.is_empty()
+                    && (chunk.records.len() >= MAX_FEATURES
+                        || chunk.mesh.vertices.len()
+                            + geometry.vertices.len()
+                            + (chunk.mesh.indices.len() + geometry.indices.len()) * 4
+                            > TARGET_CHUNK_GEOMETRY
+                        || chunk.metadata_size + estimated > MAX_CHUNK - 262144)
+                {
+                    results.push(save_chunk(out, key, results.len(), &mut chunk)?);
+                    chunk = Chunk::default();
+                }
+                let id = (chunk.records.len() + 1) as u32;
+                let vertex_start = chunk.mesh.vertices.len() / 28;
+                let index_start = chunk.mesh.indices.len();
+                let vertex_count = geometry.vertices.len() / 28;
+                let index_count = geometry.indices.len();
+                for v in geometry.vertices.chunks_exact_mut(28) {
+                    v[24..28].copy_from_slice(&id.to_le_bytes());
+                }
+                chunk.mesh.vertices.extend(geometry.vertices);
+                chunk.mesh.indices.extend(
+                    geometry
+                        .indices
+                        .into_iter()
+                        .map(|i| i + vertex_start as u32),
+                );
+                let [w, n, e, s] = record.bounds;
+                let [ox, _, oy] = key.origin();
+                let floor = record.properties["minHeight"].as_f64().context("Floor")?;
+                let roof = record.properties["renderHeight"].as_f64().context("Roof")?;
+                for v in [
+                    (w - ox) as f32,
+                    (n - oy) as f32,
+                    (e - ox) as f32,
+                    (s - oy) as f32,
+                ]
+                .into_iter()
+                .chain([
+                    (floor * meter_scale(n)) as f32,
+                    (floor * meter_scale(s)) as f32,
+                    (floor * meter_scale(n)) as f32,
+                    (floor * meter_scale(s)) as f32,
+                ])
+                .chain([
+                    (roof * meter_scale(n)) as f32,
+                    (roof * meter_scale(s)) as f32,
+                    (roof * meter_scale(n)) as f32,
+                    (roof * meter_scale(s)) as f32,
+                ]) {
+                    chunk.instances.extend(v.to_le_bytes());
+                }
+                chunk
+                    .instances
+                    .extend(if record.properties["source"] == "unknown" {
+                        [184, 196, 201, 255]
+                    } else {
+                        [224, 230, 232, 255]
+                    });
+                chunk.instances.extend(id.to_le_bytes());
+                let mut metadata = local_metadata(&record, key, id);
+                metadata["sourceSlot"] = json!(id);
+                metadata["sourceKey"] = json!(record.gid);
+                metadata["terrainKeys"] = json!([]);
+                metadata["detailPieceKeys"] = json!([]);
+                metadata["vertexRange"] = json!([vertex_start, vertex_count]);
+                metadata["indexRange"] = json!([index_start, index_count]);
+                metadata["roofIndexCount"] = json!(geometry.roof);
+                metadata["fullWork"] = json!(index_count);
+                metadata["roofWork"] = json!(geometry.roof);
+                metadata["geometricErrorMeters"] = json!(roof - floor);
+                metadata["footprintSha256"] = json!(sha(&record.geometry));
+                chunk.records.push(metadata);
+                chunk.metadata_size += estimated;
+            }
+        }
+    }
+    if !chunk.records.is_empty() {
+        results.push(save_chunk(out, key, results.len(), &mut chunk)?);
+    }
+    Ok(results)
+}
+
+fn immutable_links(source: &Path, out: &Path) -> Result<u64> {
+    let mut count = 0;
+    if !source.exists() {
+        return Ok(0);
+    }
+    fs::create_dir_all(out)?;
+    for entry in fs::read_dir(source)? {
+        let entry = entry?;
+        let target = out.join(entry.file_name());
+        let kind = entry.file_type()?;
+        ensure!(!kind.is_symlink(), "Dataset reuse refuses symlinks");
+        if kind.is_dir() {
+            count += immutable_links(&entry.path(), &target)?;
+        } else if kind.is_file() {
+            if !target.exists() && fs::hard_link(entry.path(), &target).is_err() {
+                fs::copy(entry.path(), &target)?;
+            }
+            ensure!(
+                fs::metadata(entry.path())?.len() == fs::metadata(target)?.len(),
+                "Reusable dataset file length changed"
+            );
+            count += 1;
+        }
+    }
+    Ok(count)
+}
+
+fn page_keys(root: &Path) -> Result<Vec<Key>> {
+    let mut keys = Vec::new();
+    for z in ROOT_Z..=LEAF_Z {
+        let directory = root.join(format!("nodes/{z}"));
+        for x in fs::read_dir(directory)? {
+            let x = x?;
+            let x_value: u32 = x.file_name().to_string_lossy().parse()?;
+            for y in fs::read_dir(x.path())? {
+                let y = y?;
+                let path = y.path();
+                if path.extension().is_some_and(|e| e == "json") {
+                    keys.push(Key {
+                        z,
+                        x: x_value,
+                        y: path
+                            .file_stem()
+                            .context("Page name")?
+                            .to_string_lossy()
+                            .parse()?,
+                    });
+                }
+            }
+        }
+    }
+    keys.sort_by_key(|k| (std::cmp::Reverse(k.z), k.x, k.y));
+    Ok(keys)
+}
+
+pub fn derive(source: &Path, out: &Path) -> Result<()> {
+    let source = source.canonicalize()?;
+    fs::create_dir_all(out)?;
+    let out = out.canonicalize()?;
+    ensure!(
+        source != out && !out.starts_with(&source) && !source.starts_with(&out),
+        "Footprint destination must be a separate dataset directory"
+    );
+    ensure!(
+        !out.join("manifest.json").exists(),
+        "A completed destination dataset already exists"
+    );
+    let dataset_id = out
+        .file_name()
+        .and_then(|v| v.to_str())
+        .context("Dataset ID")?;
+    ensure!(
+        dataset_id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'),
+        "Unsafe dataset ID"
+    );
+    let mut manifest = read_json(source.join("manifest.json"))?;
+    ensure!(
+        manifest["formatVersion"] == 2 && manifest["buildingRepresentation"].is_null(),
+        "Expected the existing V2 source dataset"
+    );
+    let db = Connection::open_with_flags(
+        source.join("index.sqlite"),
+        OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )?;
+    db.execute_batch("PRAGMA cache_size=-32768; PRAGMA temp_store=FILE;")?;
+    let count = db.query_row("SELECT count(*) FROM buildings", [], |r| r.get::<_, i64>(0))? as u64;
+    let mut reused = 0;
+    for directory in ["terrain", "ground", "subway"] {
+        reused += immutable_links(&source.join(directory), &out.join(directory))?;
+    }
+    fs::copy(source.join("sources.json"), out.join("sources.json"))?;
+    let keys = page_keys(&source)?;
+    let mut stubs = BTreeMap::new();
+    let mut total_features = 0u64;
+    let mut total_vertices = 0u64;
+    let mut total_indices = 0u64;
+    let mut geometry_bytes = 0u64;
+    let mut max_chunk_bytes = 0u64;
+    let mut max_feature_vertices = 0u64;
+    println!("Reused {reused} immutable terrain/ground/subway files; {count} canonical footprints");
+    for (number, key) in keys.iter().enumerate() {
+        let mut page = read_json(source.join(format!("nodes/{}.json", key.name())))?;
+        let overview = overview(&db, &out, *key)
+            .with_context(|| format!("Original footprints in {}", key.name()))?;
+        for resource in &overview {
+            total_features += resource["instanceCount"].as_u64().unwrap();
+            total_vertices += resource["vertexCount"].as_u64().unwrap();
+            total_indices += resource["indexCount"].as_u64().unwrap();
+            let bytes = resource["gpuBytes"].as_u64().unwrap();
+            geometry_bytes += bytes;
+            max_chunk_bytes = max_chunk_bytes.max(bytes);
+            max_feature_vertices =
+                max_feature_vertices.max(resource["maxFeatureVertexCount"].as_u64().unwrap_or(0));
+        }
+        page["datasetId"] = json!(dataset_id);
+        page["buildingRepresentation"] = json!(REPRESENTATION);
+        page["overview"] = json!(overview);
+        page["details"] = json!([]);
+        if !page["terrain"].is_null() {
+            let sampler = page["terrain"]["ground"]["byteLength"]
+                .as_u64()
+                .unwrap_or(0)
+                + page["terrain"]["validity"]["byteLength"]
+                    .as_u64()
+                    .unwrap_or(0)
+                + 512;
+            page["terrain"]["cpuBytes"] = json!(
+                page["terrain"]["cpuBytes"]
+                    .as_u64()
+                    .context("Terrain CPU allowance")?
+                    + sampler
+            );
+        }
+        if let Some(children) = page["children"].as_array_mut() {
+            for child in children {
+                let parsed: Vec<u32> = child["key"]
+                    .as_str()
+                    .context("Child key")?
+                    .split('/')
+                    .map(str::parse)
+                    .collect::<std::result::Result<_, _>>()?;
+                ensure!(parsed.len() == 3, "Invalid child key");
+                *child = stubs
+                    .get(&Key {
+                        z: parsed[0],
+                        x: parsed[1],
+                        y: parsed[2],
+                    })
+                    .cloned()
+                    .context("Child footprint page not complete")?;
+            }
+        }
+        let bytes = serde_json::to_vec(&page)?;
+        ensure!(
+            bytes.len() <= MAX_CHUNK,
+            "Footprint node page exceeds 4 MiB"
+        );
+        write(out.join(format!("nodes/{}.json", key.name())), &bytes)?;
+        stubs.insert(*key, node_stub(&page, &bytes));
+        if (number + 1).is_multiple_of(500) {
+            println!("Footprint pages {}/{}", number + 1, keys.len());
+        }
+    }
+    let mut quality = read_json(source.join("quality.json"))?;
+    quality["buildingRepresentation"] = json!(REPRESENTATION);
+    quality["derivedFromDatasetId"] = manifest["datasetId"].clone();
+    quality["legacyV2DetailedCanonicalBuildings"] = quality["detailedCanonicalBuildings"].clone();
+    quality["detailedCanonicalBuildings"] = json!(count);
+    quality["sourceSkipReasons"] = quality["skipReasons"].clone();
+    quality["skipReasons"] = json!({});
+    quality["originalFootprintCanonicalBuildings"] = json!(count);
+    quality["overviewInstancesAllLevels"] = json!(total_features);
+    quality["overviewFootprintVerticesAllLevels"] = json!(total_vertices);
+    quality["overviewFootprintIndicesAllLevels"] = json!(total_indices);
+    quality["overviewFootprintGeometryBytesAllLevels"] = json!(geometry_bytes);
+    quality["maxFootprintResourceGeometryBytes"] = json!(max_chunk_bytes);
+    quality["maxCanonicalFootprintVertices"] = json!(max_feature_vertices);
+    quality["reusedImmutableFiles"] = json!(reused);
+    quality["preprocessingPeakResidentBytes"] = json!(peak_resident_bytes());
+    quality["footprintPolicy"] = json!(
+        "Unmodified normalized MultiPolygon boundary; exterior/interior walls; roof-only index prefix shares vertices with full extrusion; relative per-vertex altitude; one complete canonical per resource; no box fallback. Active terrain anchoring is performed in Rust at runtime."
+    );
+    write_json(out.join("quality.json"), &quality)?;
+    manifest["derivedFromDatasetId"] = manifest["datasetId"].clone();
+    manifest["datasetId"] = json!(dataset_id);
+    manifest["buildingRepresentation"] = json!(REPRESENTATION);
+    manifest["roots"] = json!(
+        stubs
+            .iter()
+            .filter(|(k, _)| k.z == ROOT_Z)
+            .map(|(_, v)| v.clone())
+            .collect::<Vec<_>>()
+    );
+    manifest["detailMinZoom"] = json!(0);
+    // Serial Rust grounding/normal rebuilding shares one workspace across all
+    // admitted chunks; actual persistent owner accounting replaces the larger
+    // descriptor decode allowance after each resource has been imported.
+    manifest["footprintWorkspaceBytes"] = json!(8 * 1024 * 1024);
+    manifest["footprints"] = json!({"vertexStride":28,"indices":"u32; each canonical roof prefix then exterior/interior wall faces","coordinates":"XYZ tile-relative normalized Web Mercator; Y is relative height times per-vertex latitude scale, active ground added at runtime","fullWork":"indexRange count","roofWork":"roofIndexCount prefix","geometricErrorMeters":"physical extrusion height (roof-only versus full); original boundary error is zero","maxGeometryBytes":MAX_CHUNK,"maxCanonicalPerResource":MAX_FEATURES});
+    write_json(out.join("manifest.pending.json"), &manifest)?;
+    fs::rename(out.join("manifest.pending.json"), out.join("manifest.json"))?;
+    println!(
+        "{count} canonical footprints; {total_features} appearances, {total_vertices} shared vertices, {total_indices} indices, {} peak bytes",
+        peak_resident_bytes().unwrap_or(0)
+    );
+    Ok(())
+}
+
+fn decoded(root: &Path, descriptor: &Value) -> Result<Vec<u8>> {
+    use flate2::read::GzDecoder;
+    let url = descriptor["url"].as_str().context("Payload URL")?;
+    ensure!(
+        Path::new(url)
+            .components()
+            .all(|c| matches!(c, std::path::Component::Normal(_))),
+        "Unsafe payload path"
+    );
+    let size = descriptor["byteLength"]
+        .as_u64()
+        .context("Decoded length")? as usize;
+    ensure!(size > 0 && size <= MAX_CHUNK, "Payload exceeds 4 MiB");
+    let path = root.join(url).canonicalize()?;
+    ensure!(
+        path.starts_with(root.canonicalize()?),
+        "Payload symlink escapes dataset"
+    );
+    let compressed_size = fs::metadata(&path)?.len();
+    ensure!(
+        compressed_size <= MAX_CHUNK as u64 + 65536
+            && descriptor["compressedByteLength"].as_u64() == Some(compressed_size),
+        "Compressed payload exceeds declared/bounded size"
+    );
+    let compressed = fs::read(path)?;
+    ensure!(
+        compressed.len() as u64
+            == descriptor["compressedByteLength"]
+                .as_u64()
+                .context("Compressed length")?
+            && sha(&compressed) == descriptor["sha256"],
+        "Compressed payload integrity failure"
+    );
+    let mut result = Vec::with_capacity(size);
+    GzDecoder::new(compressed.as_slice())
+        .take(size as u64 + 1)
+        .read_to_end(&mut result)?;
+    ensure!(
+        result.len() == size && sha(&result) == descriptor["uncompressedSha256"],
+        "Decoded payload integrity failure"
+    );
+    Ok(result)
+}
+
+fn validate_chunk(
+    resource: &Value,
+    mesh: &[u8],
+    indices: &[u8],
+    instances: &[u8],
+    document: &Value,
+) -> Result<usize> {
+    ensure!(
+        mesh.len().is_multiple_of(28)
+            && indices.len().is_multiple_of(12)
+            && instances.len().is_multiple_of(56),
+        "Unaligned footprint data"
+    );
+    ensure!(
+        mesh.len() + indices.len() <= MAX_CHUNK,
+        "Geometry exceeds bounded chunk"
+    );
+    ensure!(
+        resource["vertexCount"].as_u64() == Some((mesh.len() / 28) as u64)
+            && resource["indexCount"].as_u64() == Some((indices.len() / 4) as u64)
+            && resource["work"] == resource["indexCount"],
+        "Footprint work/count mismatch"
+    );
+    ensure!(
+        resource["gpuBytes"].as_u64() == Some((mesh.len() + indices.len()) as u64)
+            && resource["cpuBytes"]
+                .as_u64()
+                .is_some_and(|v| v >= (mesh.len() + indices.len()) as u64 * 4)
+            && resource["transientBytes"]
+                .as_u64()
+                .is_some_and(|v| v <= 32 * 1024 * 1024),
+        "Footprint memory reservation mismatch"
+    );
+    let buildings = document["buildings"]
+        .as_array()
+        .context("Metadata buildings")?;
+    ensure!(
+        buildings.len() * 56 == instances.len() && buildings.len() <= MAX_FEATURES,
+        "Footprint candidate count mismatch"
+    );
+    let mut vertex_cursor = 0usize;
+    let mut index_cursor = 0usize;
+    let origin = resource["origin"][2].as_f64().context("Origin Z")?;
+    for (number, b) in buildings.iter().enumerate() {
+        let id = (number + 1) as u32;
+        let range = |name: &str| -> Result<[usize; 2]> {
+            let a = b[name].as_array().context("Feature range")?;
+            ensure!(a.len() == 2, "Feature range length");
+            Ok([
+                a[0].as_u64().context("Feature range start")? as usize,
+                a[1].as_u64().context("Feature range count")? as usize,
+            ])
+        };
+        let [vstart, vcount] = range("vertexRange")?;
+        let [istart, icount] = range("indexRange")?;
+        let roof = b["roofIndexCount"].as_u64().context("Roof prefix")? as usize;
+        ensure!(
+            vstart == vertex_cursor
+                && istart == index_cursor
+                && vcount > 0
+                && icount > 0
+                && icount.is_multiple_of(3)
+                && roof > 0
+                && roof <= icount
+                && roof.is_multiple_of(3),
+            "Incomplete canonical ranges"
+        );
+        ensure!(
+            vstart + vcount <= mesh.len() / 28 && istart + icount <= indices.len() / 4,
+            "Canonical range overflow"
+        );
+        ensure!(
+            b["id"] == id
+                && b["sourceSlot"] == id
+                && b["fullWork"].as_u64() == Some(icount as u64)
+                && b["roofWork"].as_u64() == Some(roof as u64),
+            "Canonical ID/work mismatch"
+        );
+        let global = b["globalId"].as_str().context("Canonical globalId")?;
+        ensure!(
+            document["sourceSlots"][global] == id,
+            "Canonical source slot mapping mismatch"
+        );
+        let source_sha = b["footprintSha256"]
+            .as_str()
+            .context("Original footprint digest")?;
+        ensure!(
+            source_sha.len() == 64 && source_sha.bytes().all(|c| c.is_ascii_hexdigit()),
+            "Invalid original footprint digest"
+        );
+        ensure!(
+            b["terrainKeys"] == json!([]) && b["detailPieceKeys"] == json!([]),
+            "Footprints retain old shard dependencies"
+        );
+        let floor = b["minHeight"].as_f64().context("Physical floor")?;
+        let height = b["renderHeight"].as_f64().context("Physical roof")?;
+        ensure!(
+            (b["geometricErrorMeters"].as_f64().context("SSE error")? - (height - floor)).abs()
+                < 1e-9,
+            "LOD error mismatch"
+        );
+        for v in mesh[vstart * 28..(vstart + vcount) * 28].chunks_exact(28) {
+            let values: [f32; 6] = std::array::from_fn(|i| {
+                f32::from_le_bytes(v[i * 4..i * 4 + 4].try_into().unwrap())
+            });
+            let vertex_id = u32::from_le_bytes(v[24..28].try_into().unwrap());
+            ensure!(
+                vertex_id == id
+                    && values.iter().all(|v| v.is_finite())
+                    && values[3..].iter().all(|v| (0. ..=1.).contains(v)),
+                "Vertex ID/position mismatch"
+            );
+            let physical = values[1] as f64 / meter_scale(origin + values[2] as f64);
+            ensure!(
+                (physical - floor).abs() < 0.001 || (physical - height).abs() < 0.001,
+                "Relative vertex altitude changed"
+            );
+        }
+        for index in indices[istart * 4..(istart + icount) * 4].chunks_exact(4) {
+            let value = u32::from_le_bytes(index.try_into().unwrap()) as usize;
+            ensure!(
+                (vstart..vstart + vcount).contains(&value),
+                "Index crosses canonical footprint"
+            );
+        }
+        for index in indices[istart * 4..(istart + roof) * 4].chunks_exact(4) {
+            let value = u32::from_le_bytes(index.try_into().unwrap()) as usize;
+            let y =
+                f32::from_le_bytes(mesh[value * 28 + 4..value * 28 + 8].try_into().unwrap()) as f64;
+            let z = f32::from_le_bytes(mesh[value * 28 + 8..value * 28 + 12].try_into().unwrap())
+                as f64;
+            ensure!(
+                (y / meter_scale(origin + z) - height).abs() < 0.001,
+                "Roof-only index references floor"
+            );
+        }
+        ensure!(
+            u32::from_le_bytes(
+                instances[number * 56 + 52..number * 56 + 56]
+                    .try_into()
+                    .unwrap()
+            ) == id,
+            "Candidate source slot mismatch"
+        );
+        vertex_cursor += vcount;
+        index_cursor += icount;
+    }
+    ensure!(
+        vertex_cursor == mesh.len() / 28 && index_cursor == indices.len() / 4,
+        "Unused/unowned footprint geometry"
+    );
+    Ok(buildings.len())
+}
+
+pub fn verify(dataset: &Path) -> Result<()> {
+    let started = std::time::Instant::now();
+    let manifest = read_json(dataset.join("manifest.json"))?;
+    ensure!(
+        manifest["buildingRepresentation"] == REPRESENTATION,
+        "Expected footprint dataset"
+    );
+    let mut resources = 0u64;
+    let mut appearances = 0u64;
+    let mut leaves = 0u64;
+    let mut geometry = 0u64;
+    let mut leaf_vertices = 0u64;
+    let mut leaf_indices = 0u64;
+    let mut leaf_geometry = 0u64;
+    let mut compressed = 0u64;
+    let mut max_cpu = 0u64;
+    let mut max_gpu = 0u64;
+    let mut max_transient = 0u64;
+    let mut max_features = 0u64;
+    let mut max_node_cpu = 0u64;
+    let mut max_feature_vertices = 0u64;
+    let temporary = std::env::temp_dir().join(format!(
+        "wgpu-footprint-validation-{}-{}.sqlite",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_nanos()
+    ));
+    struct Remove(PathBuf);
+    impl Drop for Remove {
+        fn drop(&mut self) {
+            let _ = fs::remove_file(&self.0);
+        }
+    }
+    let _cleanup = Remove(temporary.clone());
+    let mut seen = Connection::open(&temporary)?;
+    seen.execute_batch("PRAGMA cache_size=-8192; PRAGMA journal_mode=OFF; PRAGMA synchronous=OFF; CREATE TABLE seen(gid TEXT PRIMARY KEY) WITHOUT ROWID;")?;
+    let transaction = seen.transaction()?;
+    for key in page_keys(dataset)? {
+        let page = read_json(dataset.join(format!("nodes/{}.json", key.name())))?;
+        ensure!(
+            page["buildingRepresentation"] == REPRESENTATION && page["details"] == json!([]),
+            "Mixed footprint/page contract"
+        );
+        let mut node_cpu = page["terrain"]["cpuBytes"].as_u64().unwrap_or(0);
+        for resource in page["overview"].as_array().context("Overview resources")? {
+            let mesh = decoded(dataset, &resource["mesh"])?;
+            let indices = decoded(dataset, &resource["indices"])?;
+            let instances = decoded(dataset, &resource["instances"])?;
+            let metadata: Value =
+                serde_json::from_slice(&decoded(dataset, &resource["metadata"])?)?;
+            let count = validate_chunk(resource, &mesh, &indices, &instances, &metadata)? as u64;
+            appearances += count;
+            if key.z == LEAF_Z {
+                leaves += count;
+                leaf_vertices += (mesh.len() / 28) as u64;
+                leaf_indices += (indices.len() / 4) as u64;
+                leaf_geometry += (mesh.len() + indices.len()) as u64;
+                for building in metadata["buildings"].as_array().unwrap() {
+                    transaction
+                        .execute(
+                            "INSERT INTO seen VALUES(?1)",
+                            params![
+                                building["globalId"]
+                                    .as_str()
+                                    .context("Canonical globalId")?
+                            ],
+                        )
+                        .context("Duplicate canonical across footprint leaf resources")?;
+                }
+            }
+            resources += 1;
+            geometry += (mesh.len() + indices.len()) as u64;
+            for field in ["mesh", "indices", "instances", "metadata"] {
+                compressed += resource[field]["compressedByteLength"].as_u64().unwrap();
+            }
+            let cpu = resource["cpuBytes"].as_u64().unwrap();
+            node_cpu += cpu;
+            max_cpu = max_cpu.max(cpu);
+            max_gpu = max_gpu.max(resource["gpuBytes"].as_u64().unwrap());
+            max_transient = max_transient.max(resource["transientBytes"].as_u64().unwrap());
+            max_features = max_features.max(count);
+            max_feature_vertices =
+                max_feature_vertices.max(resource["maxFeatureVertexCount"].as_u64().unwrap_or(0));
+        }
+        max_node_cpu = max_node_cpu.max(node_cpu);
+    }
+    transaction.commit()?;
+    ensure!(
+        manifest["canonicalBuildings"].as_u64() == Some(leaves),
+        "Canonical leaf coverage mismatch"
+    );
+    let report = json!({"buildingRepresentation":REPRESENTATION,"complete":true,"canonicalLeafBuildings":leaves,"canonicalLeafVertices":leaf_vertices,"canonicalLeafIndices":leaf_indices,"canonicalLeafGeometryBytes":leaf_geometry,"resourceChunks":resources,"buildingAppearances":appearances,"geometryBytes":geometry,"compressedFootprintPayloadBytes":compressed,"maxResourceCpuBytes":max_cpu,"maxResourceGpuBytes":max_gpu,"maxResourceTransientBytes":max_transient,"maxResourceBuildings":max_features,"maxNodeCpuBytes":max_node_cpu,"maxCanonicalFootprintVertices":max_feature_vertices,"elapsedSeconds":started.elapsed().as_secs_f64(),"peakResidentBytes":peak_resident_bytes()});
+    write_json(dataset.join("footprint-validation-report.json"), &report)?;
+    let mut quality = read_json(dataset.join("quality.json"))?;
+    // Keep source V2 grounding failures as provenance, not as a claim that the
+    // new relative-footprint generator discarded those canonical geometries.
+    if quality["legacyV2DetailedCanonicalBuildings"].is_null() {
+        quality["legacyV2DetailedCanonicalBuildings"] =
+            quality["detailedCanonicalBuildings"].clone();
+        quality["sourceSkipReasons"] = quality["skipReasons"].clone();
+    }
+    quality["detailedCanonicalBuildings"] = json!(leaves);
+    quality["skipReasons"] = json!({});
+    write_json(dataset.join("quality.json"), &quality)?;
+    println!(
+        "Verified {resources} resources, {leaves} complete canonical footprints, {appearances} appearances"
+    );
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    const KEY: Key = Key {
+        z: 13,
+        x: 7000,
+        y: 3000,
+    };
+
+    fn ring(points: &[[f64; 2]]) -> LineString<f64> {
+        let [ox, _, oy] = KEY.origin();
+        let scale = meter_scale(oy);
+        LineString(
+            points
+                .iter()
+                .map(|p| Coord {
+                    x: ox + p[0] * scale,
+                    y: oy + p[1] * scale,
+                })
+                .collect(),
+        )
+    }
+    fn fixture(polygons: Vec<Polygon<f64>>) -> Building {
+        let geometry = MultiPolygon(polygons);
+        let rect = geometry.bounding_rect().unwrap();
+        Building {
+            gid: "way/original".into(),
+            bounds: [rect.min().x, rect.min().y, rect.max().x, rect.max().y],
+            geometry: serde_json::to_vec(&geojson::Geometry::from(&geometry)).unwrap(),
+            properties: json!({"renderHeight":23.,"minHeight":3.,"source":"OSM height"}),
+            detail_keys: vec!["old-shard-whole".into()],
+            terrain_keys: vec!["old-terrain".into()],
+            source_key: "old-source".into(),
+            area: geometry.unsigned_area() / meter_scale(KEY.origin()[2]).powi(2),
+        }
+    }
+    fn assert_roof_area_and_boundary(building: &Building) {
+        let original = original_geometry(&building.geometry).unwrap();
+        let mesh = footprint_mesh(building, KEY, 17).unwrap();
+        let xyz = |i: usize| -> [f64; 3] {
+            std::array::from_fn(|axis| {
+                f32::from_le_bytes(
+                    mesh.vertices[i * 28 + axis * 4..i * 28 + axis * 4 + 4]
+                        .try_into()
+                        .unwrap(),
+                ) as f64
+            })
+        };
+        let area: f64 = mesh.indices[..mesh.roof]
+            .chunks_exact(3)
+            .map(|t| {
+                let [a, b, c] = [xyz(t[0] as usize), xyz(t[1] as usize), xyz(t[2] as usize)];
+                ((b[0] - a[0]) * (c[2] - a[2]) - (b[2] - a[2]) * (c[0] - a[0])).abs() / 2.
+            })
+            .sum();
+        assert!(
+            (area - original.unsigned_area()).abs() / original.unsigned_area() < 1e-5,
+            "Roof changed original polygon area"
+        );
+        for polygon in &original.0 {
+            for r in std::iter::once(polygon.exterior()).chain(polygon.interiors()) {
+                for p in &r.0 {
+                    let [ox, _, oy] = KEY.origin();
+                    assert!(
+                        (0..mesh.vertices.len() / 28).any(|i| {
+                            let v = xyz(i);
+                            ((v[0] + ox - p.x).hypot(v[2] + oy - p.y)) / meter_scale(p.y) < 0.001
+                        }),
+                        "Original ring vertex lost"
+                    );
+                }
+            }
+        }
+        for v in mesh.vertices.chunks_exact(28) {
+            assert_eq!(u32::from_le_bytes(v[24..28].try_into().unwrap()), 17);
+        }
+        assert!(
+            mesh.indices
+                .iter()
+                .all(|i| (*i as usize) < mesh.vertices.len() / 28)
+        );
+    }
+    #[test]
+    fn l_and_u_original_concave_outlines_remain() {
+        for points in [
+            vec![
+                [0., 0.],
+                [4., 0.],
+                [4., 1.],
+                [1., 1.],
+                [1., 4.],
+                [0., 4.],
+                [0., 0.],
+            ],
+            vec![
+                [0., 0.],
+                [4., 0.],
+                [4., 4.],
+                [3., 4.],
+                [3., 1.],
+                [1., 1.],
+                [1., 4.],
+                [0., 4.],
+                [0., 0.],
+            ],
+        ] {
+            assert_roof_area_and_boundary(&fixture(vec![Polygon::new(ring(&points), vec![])]));
+        }
+    }
+    #[test]
+    fn courtyard_hole_and_multipart_roof_prefix_are_complete() {
+        let exterior = ring(&[[0., 0.], [10., 0.], [10., 10.], [0., 10.], [0., 0.]]);
+        let hole = ring(&[[3., 3.], [3., 7.], [7., 7.], [7., 3.], [3., 3.]]);
+        let annex = ring(&[[20., 0.], [22., 0.], [22., 2.], [20., 2.], [20., 0.]]);
+        let building = fixture(vec![
+            Polygon::new(exterior, vec![hole]),
+            Polygon::new(annex, vec![]),
+        ]);
+        assert_roof_area_and_boundary(&building);
+        let mesh = footprint_mesh(&building, KEY, 1).unwrap();
+        // All 12 original ring edges retain independent exterior/interior walls.
+        assert_eq!(mesh.indices.len() - mesh.roof, 12 * 6);
+        for index in &mesh.indices[..mesh.roof] {
+            let v = &mesh.vertices[*index as usize * 28..(*index as usize + 1) * 28];
+            let height = f32::from_le_bytes(v[4..8].try_into().unwrap()) as f64;
+            let z = f32::from_le_bytes(v[8..12].try_into().unwrap()) as f64 + KEY.origin()[2];
+            assert!((height / meter_scale(z) - 23.).abs() < 0.001);
+        }
+    }
+    #[test]
+    fn complete_feature_chunks_keep_exact_ids_ranges_and_reject_corruption() {
+        let out =
+            std::env::temp_dir().join(format!("wgpu-footprint-chunks-{}", std::process::id()));
+        fs::create_dir_all(&out).unwrap();
+        let db = db_open(Path::new(":memory:")).unwrap();
+        let building = fixture(vec![Polygon::new(
+            ring(&[
+                [0., 0.],
+                [4., 0.],
+                [4., 1.],
+                [1., 1.],
+                [1., 4.],
+                [0., 4.],
+                [0., 0.],
+            ]),
+            vec![],
+        )]);
+        for i in 0..1030 {
+            let [w, n, e, s] = building.bounds;
+            db.execute("INSERT INTO buildings(gid,x,y,west,north,east,south,height,area,geometry,properties) VALUES(?1,?2,?3,?4,?5,?6,?7,23,7,?8,?9)",params![format!("way/{i:05}"),KEY.x,KEY.y,w,n,e,s,building.geometry,serde_json::to_vec(&building.properties).unwrap()]).unwrap();
+        }
+        let resources = overview(&db, &out, KEY).unwrap();
+        assert_eq!(resources.len(), 2);
+        assert_eq!(
+            resources
+                .iter()
+                .map(|r| r["instanceCount"].as_u64().unwrap())
+                .sum::<u64>(),
+            1030
+        );
+        for resource in resources {
+            let mesh = decoded(&out, &resource["mesh"]).unwrap();
+            let indices = decoded(&out, &resource["indices"]).unwrap();
+            let instances = decoded(&out, &resource["instances"]).unwrap();
+            let mut metadata: Value =
+                serde_json::from_slice(&decoded(&out, &resource["metadata"]).unwrap()).unwrap();
+            validate_chunk(&resource, &mesh, &indices, &instances, &metadata).unwrap();
+            let mut cross_feature = indices.clone();
+            let next_vertex = metadata["buildings"][1]["vertexRange"][0].as_u64().unwrap() as u32;
+            cross_feature[..4].copy_from_slice(&next_vertex.to_le_bytes());
+            assert!(
+                validate_chunk(&resource, &mesh, &cross_feature, &instances, &metadata).is_err()
+            );
+            let mut missing_range = metadata.clone();
+            missing_range["buildings"][0]["indexRange"][1] = json!(3);
+            assert!(
+                validate_chunk(&resource, &mesh, &indices, &instances, &missing_range).is_err()
+            );
+            metadata["buildings"][0]["roofIndexCount"] = json!(0);
+            assert!(validate_chunk(&resource, &mesh, &indices, &instances, &metadata).is_err());
+        }
+        fs::remove_dir_all(out).unwrap();
+    }
+    #[test]
+    fn relative_extrusion_is_independent_of_ground_lod() {
+        let building = fixture(vec![Polygon::new(
+            ring(&[[0., 0.], [4., 0.], [4., 4.], [0., 4.], [0., 0.]]),
+            vec![],
+        )]);
+        let mesh = footprint_mesh(&building, KEY, 1).unwrap();
+        let floor_vertices = mesh
+            .vertices
+            .chunks_exact(28)
+            .filter(|v| {
+                let y = f32::from_le_bytes(v[4..8].try_into().unwrap()) as f64;
+                let z = f32::from_le_bytes(v[8..12].try_into().unwrap()) as f64 + KEY.origin()[2];
+                (y / meter_scale(z) - 3.).abs() < 0.001
+            })
+            .count();
+        assert_eq!(floor_vertices, 8);
+        assert!(
+            mesh.vertices
+                .chunks_exact(28)
+                .all(|v| f32::from_le_bytes(v[4..8].try_into().unwrap()) < 1e-5)
+        );
+    }
+}

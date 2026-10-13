@@ -20,6 +20,18 @@ struct Cli {
 }
 #[derive(Subcommand)]
 enum Command {
+    /// Derive original-footprint indexed buildings from a completed V2 dataset.
+    KoreaFootprints {
+        #[arg(long)]
+        source: PathBuf,
+        #[arg(long)]
+        out: PathBuf,
+    },
+    /// Validate all indexed footprint payloads and per-building LOD ranges.
+    VerifyFootprints {
+        #[arg(long)]
+        dataset: PathBuf,
+    },
     VerifyKorea {
         #[arg(long)]
         dataset: PathBuf,
@@ -134,6 +146,8 @@ enum Command {
 fn main() -> Result<()> {
     let started = std::time::Instant::now();
     match Cli::parse().command {
+        Command::KoreaFootprints { source, out } => korea::footprints::derive(&source, &out)?,
+        Command::VerifyFootprints { dataset } => korea::footprints::verify(&dataset)?,
         Command::VerifyKorea { dataset, sources } => korea_verify::verify(&dataset, &sources)?,
         Command::Serve {
             dir,
