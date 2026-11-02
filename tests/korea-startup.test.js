@@ -1,0 +1,88 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {connectNationalStartup,createReadyFrameHandler} from '../dist/beta_3/startup.js';
+import {createRendererLifecycle} from '../dist/renderer-lifecycle.js';
+
+const deferred=()=>{let resolve,reject;const promise=new Promise((yes,no)=>{resolve=yes;reject=no;});return {promise,resolve,reject};};
+const flush=()=>new Promise(resolve=>setImmediate(resolve));
+function fakeMap() {
+  const events=new Map();
+  return {
+    rasterReady:false,
+    on(name,handler){if(!events.has(name))events.set(name,new Set());events.get(name).add(handler);},
+    off(name,handler){events.get(name)?.delete(handler);},
+    fire(name){for(const handler of events.get(name)??[])handler();}
+  };
+}
+
+test('national initialization starts from style readiness while raster sources never finish',async()=>{
+  const map=fakeMap(),calls=[];
+  const startup=connectNationalStartup({map,install:()=>calls.push('overlay'),
+    start:async()=>{calls.push('renderer');calls.push('manifest');},complete:()=>calls.push('repaint')});
+  map.fire('sourcedata');await flush();assert.deepEqual(calls,[]);
+  map.fire('style.load');await flush();
+  assert.equal(map.rasterReady,false);
+  assert.deepEqual(calls,['overlay','renderer','manifest','repaint']);
+  startup.dispose();
+});
+
+test('repeated style readiness reinstalls the overlay without restarting renderer or data',async()=>{
+  const map=fakeMap(),loading=deferred();let installs=0,starts=0,completed=0;
+  const startup=connectNationalStartup({map,install:()=>installs++,start:()=>{starts++;return loading.promise;},complete:()=>completed++});
+  map.fire('style.load');map.fire('style.load');await flush();
+  assert.equal(installs,2);assert.equal(starts,1);assert.equal(completed,0);
+  loading.resolve();await flush();map.fire('style.load');await flush();
+  assert.equal(installs,3);assert.equal(starts,1);assert.equal(completed,1);
+  startup.dispose();
+});
+
+test('rendering during delayed WASM initialization cannot call exported camera functions',async()=>{
+  const wasm=deferred(),module={mercator_from_lng_lat(){if(!initialized)throw new TypeError('WASM is not initialized');coordinates++;}};
+  let initialized=false,coordinates=0,draws=0;const errors=[];
+  const lifecycle=createRendererLifecycle({create:async()=>{await wasm.promise;initialized=true;return {};}});
+  const frame=createReadyFrameHandler({isClosed:()=>false,isReady:()=>lifecycle.state==='ready',
+    capture:()=>module.mercator_from_lng_lat(),draw:()=>draws++,onError:error=>errors.push(error)});
+  const starting=lifecycle.start();await flush();frame();frame();
+  assert.equal(typeof module.mercator_from_lng_lat,'function');
+  assert.equal(coordinates,0);assert.equal(draws,0);assert.deepEqual(errors,[]);
+  wasm.resolve();await starting;frame();assert.equal(coordinates,1);assert.equal(draws,1);
+  await lifecycle.dispose();
+});
+
+test('failed initialization does not run camera exports and manual recovery enables drawing',async()=>{
+  let broken=true,captures=0,draws=0;const failures=[];
+  const lifecycle=createRendererLifecycle({create:()=>{if(broken)throw new Error('WASM download failed');return {};}});
+  const frame=createReadyFrameHandler({isClosed:()=>false,isReady:()=>lifecycle.state==='ready',
+    capture:()=>captures++,draw:()=>draws++,onError:error=>failures.push(error)});
+  await assert.rejects(lifecycle.start(),/WASM download failed/);frame();assert.equal(captures,0);
+  broken=false;await lifecycle.restart();frame();assert.equal(captures,1);assert.equal(draws,1);assert.deepEqual(failures,[]);
+  await lifecycle.dispose();
+});
+
+test('camera or GPU errors enter the same recovery path without escaping the custom render callback',()=>{
+  const errors=[];let captureFails=true,draws=0;
+  const frame=createReadyFrameHandler({isClosed:()=>false,isReady:()=>true,
+    capture:()=>{if(captureFails)throw new Error('camera failed');},draw:()=>{draws++;throw new Error('GPU failed');},onError:error=>errors.push(error.message)});
+  assert.doesNotThrow(()=>frame());assert.equal(draws,0);
+  captureFails=false;assert.doesNotThrow(()=>frame());assert.equal(draws,1);
+  assert.deepEqual(errors,['camera failed','GPU failed']);
+});
+
+test('closing during deferred startup ignores completion and all later map and render events',async()=>{
+  const map=fakeMap(),loading=deferred();let closed=false,installs=0,starts=0,completed=0,captures=0;
+  const startup=connectNationalStartup({map,isClosed:()=>closed,install:()=>installs++,
+    start:()=>{starts++;return loading.promise;},complete:()=>completed++});
+  const frame=createReadyFrameHandler({isClosed:()=>closed,isReady:()=>true,capture:()=>captures++,draw:()=>{},onError:assert.fail});
+  map.fire('style.load');await flush();closed=true;startup.dispose();startup.dispose();
+  loading.resolve();await flush();map.fire('style.load');frame();
+  assert.equal(installs,1);assert.equal(starts,1);assert.equal(completed,0);assert.equal(captures,0);
+});
+
+test('closing before a scheduled startup prevents allocation and late failures are ignored',async()=>{
+  const map=fakeMap();let starts=0;const errors=[];
+  const startup=connectNationalStartup({map,install:()=>{},start:()=>starts++,onError:error=>errors.push(error)});
+  map.fire('style.load');startup.dispose();await flush();assert.equal(starts,0);
+  const failure=deferred(),second=connectNationalStartup({map,install:()=>{},start:()=>failure.promise,onError:error=>errors.push(error)});
+  map.fire('style.load');await flush();second.dispose();failure.reject(new Error('late shutdown error'));await flush();
+  assert.deepEqual(errors,[]);
+});

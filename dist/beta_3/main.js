@@ -6,6 +6,8 @@ import {createNationalStream} from './stream.js';
 import {fetchPage} from './resources.js';
 import {createNationalMetrics} from './performance.js';
 import {createFrameCamera} from './camera-frame.js';
+import {connectNationalStartup,createReadyFrameHandler} from './startup.js';
+import {createMapControlSync} from '../beta_2/control-sync.js';
 const $=s=>document.querySelector(s),scope=new AbortController(),listen=(target,type,fn)=>target.addEventListener(type,fn,{signal:scope.signal});
 const PLACES={
   korea:{center:[127.6,35.95],zoom:7.2,pitch:40,bearing:0},
@@ -24,7 +26,7 @@ const dataset=/^[a-zA-Z0-9_-]{1,80}$/.test(requestedDataset)?requestedDataset:'k
 const base=`/data/korea/${dataset}/`,canvas=$('#overlays'),metrics=createNationalMetrics(),selectedInfo=new Map();
 const opacity={ground:.18,buildings:.92,subway:1};
 let module,wasmReady,runtime,atlas,stream,renderer,manifest,loadPromise,dataError,quality='balanced',matrix=null,streamTimer,noticeTimer;
-let closed=false,mapReady=false,candidates=[],renderMisses=0;
+let closed=false,mapReady=false,candidates=[],renderMisses=0,background='normal';
 const viewTrace=[];
 const camera=createFrameCamera();
 const reduced=matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -121,29 +123,40 @@ function showSelection(){
   }
   $('#clear-selection').disabled=!selected.size;
 }
-map.on('load',()=>{
-  if(closed)return;mapReady=true;syncCameraControls();
-  for(const button of document.querySelectorAll('[data-place]'))button.classList.toggle('active',button.dataset.place===(params.get('place')??'korea'));
-  map.addLayer({id:'wgpu-overlays',type:'custom',renderingMode:'3d',render(_gl,args){
-    matrix=Array.from(args.defaultProjectionData.mainMatrix);captureCamera();if(!ready()||closed)return;
-    try{resize();const started=performance.now();if(renderer.render_view(matrix)){
+const renderFrame=createReadyFrameHandler({isClosed:()=>closed,isReady:ready,
+  capture(_gl,args){matrix=Array.from(args.defaultProjectionData.mainMatrix);captureCamera();},
+  draw(){resize();const started=performance.now();if(renderer.render_view(matrix)){
       metrics.frame(performance.now()-started,renderer.stats()[2]>0,map.isMoving());renderMisses=0;lifecycle.confirmFrame();
       if(stream&&(!stream.hasPlan||camera.needsPlan))scheduleStreams();
-    }else if(++renderMisses<4)map.triggerRepaint();}
-    catch(error){void lifecycle.recover(error).catch(()=>{});}
-  }});
-  void Promise.allSettled([lifecycle.start(),loadData()]).then(()=>{updateStreams();map.triggerRepaint();});
+    }else if(++renderMisses<4)map.triggerRepaint();},
+  onError(error){void lifecycle.recover(error).catch(()=>{});}
 });
+const startup=connectNationalStartup({map,isClosed:()=>closed,
+  install(){
+    if(!map.getLayer('wgpu-overlays'))map.addLayer({id:'wgpu-overlays',type:'custom',renderingMode:'3d',render:renderFrame});
+    mapReady=true;applyBackground(background);
+  },
+  start:()=>Promise.allSettled([lifecycle.start(),loadData()]),
+  complete(){updateStreams();map.triggerRepaint();},
+  onError(error){notice('입체 지도 레이어를 준비하지 못했습니다. 페이지를 다시 열어 주세요.');console.error('Korea startup:',error);}
+});
+for(const button of document.querySelectorAll('[data-place]'))button.classList.toggle('active',button.dataset.place===(params.get('place')??'korea'));
 function syncCameraControls(){const pitch=Math.round(map.getPitch());$('#pitch').value=String(pitch);$('#pitch-value').value=pitch+'°';for(const [id,active]of[['flat',pitch<1],['tilt',pitch>=1]]){$('#'+id).classList.toggle('active',active);$('#'+id).setAttribute('aria-pressed',String(active));}}
+syncCameraControls();
 map.on('move',()=>{if(closed)return;camera.invalidate();syncCameraControls();scheduleStreams();});
 map.on('moveend',()=>{metrics.resetMovement();camera.invalidate();scheduleStreams();});map.on('resize',()=>{camera.invalidate();resize();scheduleStreams();});
 map.on('click',event=>{if(!ready()||!stream||!$('#buildings').checked)return;candidates=stream.pick(event.point.x,event.point.y,map.getCanvas().clientWidth,map.getCanvas().clientHeight);if(!candidates.length){notice('입체 건물을 누르면 선택할 수 있습니다. 지붕 형태가 보이면 조금 더 확대해 주세요.');return;}const first=candidates[0];if(runtime.toggle_selection(first.globalId))selectedInfo.set(first.globalId,first);else selectedInfo.delete(first.globalId);stream.syncSelection();$('#selection').hidden=false;showSelection();map.triggerRepaint();});
 map.on('error',event=>{if(!closed)console.error('Korea map:',event.error);});
 for(const id of ['ground','buildings','subway']){
-  listen($('#'+id),'change',updateStreams);listen($('#'+id+'-opacity'),'input',event=>{const value=Number(event.target.value);opacity[id]=1-value/100;$('#'+id+'-opacity-value').value=value+'%';updateStreams();});
+  listen($('#'+id),'change',updateStreams);listen($('#'+id+'-opacity'),'input',event=>{setTransparency(id,Number(event.target.value));updateStreams();});
 }
+function setTransparency(id,value){opacity[id]=1-value/100;$('#'+id+'-opacity-value').value=value+'%';}
 listen($('#slope'),'change',()=>{$('#slope-legend').hidden=!$('#slope').checked;updateStreams();});
-for(const type of ['normal','satellite'])listen($('#'+type),'click',()=>{for(const id of ['normal','satellite']){const active=id===type;map.setLayoutProperty(id,'visibility',active?'visible':'none');$('#'+id).classList.toggle('active',active);$('#'+id).setAttribute('aria-pressed',String(active));}});
+function applyBackground(type){
+  background=type;
+  for(const id of ['normal','satellite']){const active=id===type;if(mapReady)map.setLayoutProperty(id,'visibility',active?'visible':'none');$('#'+id).classList.toggle('active',active);$('#'+id).setAttribute('aria-pressed',String(active));}
+}
+for(const type of ['normal','satellite'])listen($('#'+type),'click',()=>applyBackground(type));
 for(const button of document.querySelectorAll('[data-place]'))listen(button,'click',()=>{document.querySelectorAll('[data-place]').forEach(b=>b.classList.toggle('active',b===button));$('#selection').hidden=true;map.easeTo({...PLACES[button.dataset.place],duration:reduced?0:800});});
 listen($('#pitch'),'input',event=>map.setPitch(Number(event.target.value)));listen($('#flat'),'click',()=>map.easeTo({pitch:0,bearing:0,duration:reduced?0:400}));listen($('#tilt'),'click',()=>map.easeTo({pitch:60,duration:reduced?0:400}));
 listen($('#zoom-in'),'click',()=>map.zoomIn({duration:reduced?0:200}));listen($('#zoom-out'),'click',()=>map.zoomOut({duration:reduced?0:200}));listen($('#north'),'click',()=>map.easeTo({bearing:0,duration:reduced?0:400}));
@@ -151,10 +164,25 @@ listen($('#selection-close'),'click',()=>{$('#selection').hidden=true;});listen(
 listen($('#settings-toggle'),'click',()=>{const hidden=!$('#settings').hidden;$('#settings').hidden=hidden;$('#settings-toggle').setAttribute('aria-expanded',String(!hidden));updateStatus();});
 listen($('#diagnostics'),'toggle',updateStatus);
 listen($('#layers-toggle'),'click',()=>{const hidden=!$('#layer-controls').hidden;$('#layer-controls').hidden=hidden;$('#layers-toggle').textContent=hidden?'+':'−';$('#layers-toggle').setAttribute('aria-expanded',String(!hidden));});
-listen($('#quality'),'change',event=>{quality=event.target.value;if(ready()){renderer.set_sample_count(QUALITY_PRESETS[quality].samples);resize();map.triggerRepaint();}});
+function applyQuality(value){
+  if(!QUALITY_PRESETS[value])return;
+  quality=value;
+  try{if(ready()){renderer.set_sample_count(QUALITY_PRESETS[quality].samples);resize();}}
+  catch(error){void lifecycle.recover(error).catch(()=>{});}
+  updateStatus();map.triggerRepaint();
+}
+listen($('#quality'),'change',event=>applyQuality(event.target.value));
 listen($('#restart'),'click',()=>{void lifecycle.restart().then(()=>{if(!manifest)return loadData();updateStreams();}).catch(()=>{});});
 listen($('#retry'),'click',()=>{if(!manifest)void loadData().catch(()=>{});else{stream.retry();updateStreams();}});
 const statusTimer=setInterval(()=>{if(!closed&&!document.hidden){updateStatus();if(renderer?.is_device_lost())void lifecycle.recover().catch(()=>{});}},2000);
 const skyTimer=setInterval(()=>{if(mapReady&&!closed&&!document.hidden)map.setSky(skyAt());},60000);
+const controlSync=createMapControlSync({query:$,scope:{get disposed(){return closed;}},getState:()=>({
+  layers:Object.fromEntries(['ground','buildings','subway'].map(id=>[id,$('#'+id).checked])),opacity,
+  slope:$('#slope').checked,quality,pitch:map.getPitch(),background}),
+  apply(settings){
+    for(const [id,value]of Object.entries(settings.transparency))setTransparency(id,value);
+    applyQuality(settings.quality);map.setPitch(settings.pitch);$('#slope-legend').hidden=!$('#slope').checked;updateStreams();
+  }});
+listen(window,'pageshow',event=>controlSync.pageshow(event));
 listen(document,'visibilitychange',()=>{if(!document.hidden&&mapReady){map.setSky(skyAt());updateStreams();}});
-listen(window,'pagehide',event=>{if(event.persisted)return;closed=true;scope.abort();clearInterval(statusTimer);clearInterval(skyTimer);clearTimeout(streamTimer);clearTimeout(noticeTimer);stream?.dispose();runtime?.free();atlas?.free();void lifecycle.dispose();map.remove();});
+listen(window,'pagehide',event=>{if(event.persisted)return;closed=true;scope.abort();startup.dispose();controlSync.dispose();clearInterval(statusTimer);clearInterval(skyTimer);clearTimeout(streamTimer);clearTimeout(noticeTimer);stream?.dispose();runtime?.free();atlas?.free();void lifecycle.dispose();map.remove();});
