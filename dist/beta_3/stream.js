@@ -6,6 +6,7 @@ export function createNationalStream({module,runtime,atlas,base,onChange=()=>{},
   const resources=new Map(),pending=new Map(),decoder=createSerialDecoder();
   const nextId={terrain:100,overview:1000000,detail:2000000,subway:3000000};
   let renderer=null,closed=false,view=null,lastPlan=null,lastAdmission=null,admissionSignature=null,pumping=false,again=false;
+  const ownsRequest=item=>!closed&&pending.get(item.request.key)===item;
   const selected=()=>new Set(JSON.parse(runtime.selection_json()));
   function release(resource) {
     try{if(resource.installedRenderer===renderer)renderer?.remove_layer(resource.gpuId);}catch{}
@@ -26,40 +27,47 @@ export function createNationalStream({module,runtime,atlas,base,onChange=()=>{},
     try {
       if(request.kind==='page') {
         const d=request.payloads[0].payload;
-        item.compressed={page:await transport.fetchPageBytes(base,d.url,controller.signal,Math.min(4*MIB,d.byteLength))};
-        if(item.compressed.page.byteLength!==d.byteLength)throw new Error('목록 용량이 명세와 다릅니다.');
-        if(d.sha256&&await sha256(item.compressed.page)!==d.sha256)throw new Error('목록 해시가 명세와 다릅니다.');
-        metrics?.transfer(item.compressed.page.byteLength);
+        const bytes=await transport.fetchPageBytes(base,d.url,controller.signal,Math.min(4*MIB,d.byteLength));
+        if(!ownsRequest(item))return;
+        if(bytes.byteLength!==d.byteLength)throw new Error('목록 용량이 명세와 다릅니다.');
+        if(d.sha256&&await sha256(bytes)!==d.sha256)throw new Error('목록 해시가 명세와 다릅니다.');
+        if(!ownsRequest(item))return;
+        item.compressed={page:bytes};metrics?.transfer(bytes.byteLength);
       } else {
         item.compressed={};
         // Each bundle is one reserved runtime request; sequential payloads keep
         // four bundles from opening more than four network transfers at once.
         for(const {role,payload} of request.payloads){
-          item.compressed[role]=await transport.fetchCompressed(base,payload,controller.signal);metrics?.transfer(payload.compressedByteLength);
+          const bytes=await transport.fetchCompressed(base,payload,controller.signal);
+          if(!ownsRequest(item))return;
+          item.compressed[role]=bytes;metrics?.transfer(payload.compressedByteLength);
         }
       }
-      if(closed||pending.get(request.key)!==item)return;
+      if(!ownsRequest(item))return;
       runtime.mark_downloaded(request.key);update(view);
     }catch(error){fail(item,error);}
   }
   function fail(item,error) {
-    if(closed||pending.get(item.request.key)!==item)return;
+    if(!ownsRequest(item))return;
     pending.delete(item.request.key);item.controller.abort();item.compressed=null;
     try{runtime.mark_resource_failed(item.request.key,String(error?.message??error));}catch{}
-    onError(error,item.request);onChange();update(view);
+    update(view);onError(error,item.request);if(!closed)onChange();
   }
   async function decode(item) {
-    const {request,controller}=item;let owner=null,resource=null;
+    const {request,controller}=item;let owner=null,resource=null,groundInserted=false;
     try {
-      if(closed||pending.get(request.key)!==item)return;
+      if(!ownsRequest(item))return;
       if(!runtime.begin_decode(request.key))return;
       if(request.kind==='page') {
         const text=new TextDecoder('utf-8',{fatal:true}).decode(item.compressed.page);
         runtime.register_node_json(text);
       } else {
         const decoded={};
-        for(const {role,payload} of request.payloads)decoded[role]=await transport.decodePayload(item.compressed[role],payload,controller.signal);
-        controller.signal.throwIfAborted();if(closed||pending.get(request.key)!==item)return;
+        for(const {role,payload} of request.payloads){
+          decoded[role]=await transport.decodePayload(item.compressed[role],payload,controller.signal);
+          if(!ownsRequest(item))return;
+          controller.signal.throwIfAborted();
+        }
         const metadataText=decoded.metadata?new TextDecoder('utf-8',{fatal:true}).decode(decoded.metadata):null;
         const metadata=metadataText?JSON.parse(metadataText):null;
         let groundBytes=0;
@@ -75,6 +83,7 @@ export function createNationalStream({module,runtime,atlas,base,onChange=()=>{},
           if(request.kind==='terrain'){
             const values=new Float32Array(decoded.ground.buffer,decoded.ground.byteOffset,decoded.ground.byteLength/4);
             groundBytes=atlas.insert(request.key,values,decoded.validity,request.origin[0],request.origin[2],request.bounds[2]-request.bounds[0]);
+            groundInserted=true;
             if(footprints)runtime.register_ground(request.key,request.origin,request.bounds,values,decoded.validity);
           }
         }
@@ -95,10 +104,15 @@ export function createNationalStream({module,runtime,atlas,base,onChange=()=>{},
         runtime.mark_resource_ready(request.key,resource.cpuBytes,resource.gpuBytes);
         resources.set(request.key,resource);owner=null;
       }
-      pending.delete(request.key);item.compressed=null;onChange();update(view);
+      pending.delete(request.key);item.compressed=null;update(view);if(!closed)onChange();
     }catch(error){
-      if(resource){try{renderer?.remove_layer(resource.gpuId);}catch{}atlas.remove(request.key);}
-      if(owner)owner.free();runtime.unregister_candidates(request.key);fail(item,error);
+      // A rejected await may resume after disposal or eviction. Its local owner
+      // still belongs here, but runtime/atlas may already be freed or replaced.
+      if(owner)owner.free();
+      if(!ownsRequest(item))return;
+      if(resource)try{renderer?.remove_layer(resource.gpuId);}catch{}
+      if(groundInserted)atlas.remove(request.key);
+      runtime.unregister_candidates(request.key);fail(item,error);
     }finally{item.queued=false;}
   }
   function applyFrame(plan,currentView) {
@@ -111,7 +125,6 @@ export function createNationalStream({module,runtime,atlas,base,onChange=()=>{},
       currentView.width,currentView.height,currentView.buildings,plan.baseWork,plan.renderResources,runtime.selection_json()]);
     const admission=signature===admissionSignature&&lastAdmission?lastAdmission:
       JSON.parse(runtime.admit_overview_json(JSON.stringify(currentView),plan.baseWork));
-    admissionSignature=signature;
     const byChunk=new Map(admission.chunks.map(chunk=>[chunk.key,chunk]));
     const groundGeneration=atlas.generation();
     for(const resource of resources.values()) {
@@ -127,10 +140,12 @@ export function createNationalStream({module,runtime,atlas,base,onChange=()=>{},
         const admissionKey=groundGeneration+':'+indices.join(',')+':'+roofOnly.map(Number).join('');
         if(resource.admissionKey!==admissionKey) {
           resource.compact?.free();resource.compact=null;
-          const compact=resource.footprint?
-            atlas.anchor_footprints(resource.owner,new Uint32Array(indices),new Uint8Array(roofOnly.map(Number)),resource.origin[0],resource.origin[2]):
-            atlas.anchor_selected(resource.owner,new Uint32Array(indices),resource.minHeights,resource.roofHeights,resource.origin[0],resource.origin[2]);
+          resource.visibleCount=0;resource.roofCount=0;resource.admissionKey=null;
+          let compact=null;
           try {
+            compact=resource.footprint?
+              atlas.anchor_footprints(resource.owner,new Uint32Array(indices),new Uint8Array(roofOnly.map(Number)),resource.origin[0],resource.origin[2]):
+              atlas.anchor_selected(resource.owner,new Uint32Array(indices),resource.minHeights,resource.roofHeights,resource.origin[0],resource.origin[2]);
             if(resource.footprint){
               renderer.update_cpu_footprints(resource.gpuId,compact,currentView.buildingOpacity??.92,resource.maxVertexBytes,resource.maxIndexBytes);
               const shown=new Set(compact.feature_ids());
@@ -141,10 +156,16 @@ export function createNationalStream({module,runtime,atlas,base,onChange=()=>{},
               renderer.update_cpu_instances_v2(resource.gpuId,compact,currentView.buildingOpacity??.92,resource.maxInstanceBytes);
               resource.visibleCount=compact.count();
             }
-          }finally{if(resource.compact!==compact)compact.free();}
-          resource.installedRenderer=resource.visibleCount?renderer:null;
-          if(resource.visibleCount){renderer.set_layer_origin(resource.gpuId,resource.origin[0],resource.origin[2]);renderer.set_layer_group(resource.gpuId,0);if(resource.footprint)renderer.set_layer_selected_features(resource.gpuId,flags(resource));}
-          resource.admissionKey=admissionKey;
+            resource.installedRenderer=resource.visibleCount?renderer:null;
+            if(resource.visibleCount){renderer.set_layer_origin(resource.gpuId,resource.origin[0],resource.origin[2]);renderer.set_layer_group(resource.gpuId,0);if(resource.footprint)renderer.set_layer_selected_features(resource.gpuId,flags(resource));}
+            resource.admissionKey=admissionKey;
+          }catch(error){
+            // Do not retain a visible GPU layer with a freed picking owner.
+            // Drop the failed replacement instead of doubling cached meshes.
+            try{renderer.remove_layer(resource.gpuId);}catch{}
+            resource.installedRenderer=null;resource.visibleCount=0;resource.roofCount=0;resource.compact=null;
+            throw error;
+          }finally{if(compact&&resource.compact!==compact)compact.free();}
         }
         if(resource.visibleCount){renderer.set_layer_visible(resource.gpuId,visible&&currentView.buildings);renderer.set_layer_opacity(resource.gpuId,currentView.buildingOpacity??.92);}
       } else {
@@ -154,7 +175,7 @@ export function createNationalStream({module,runtime,atlas,base,onChange=()=>{},
         if(resource.kind==='terrain'){renderer.set_layer_occluder(resource.gpuId,visible&&currentView.buildings);renderer.set_layer_surface_style(resource.gpuId,resource.owner.index_count(),currentView.slope??false);}
       }
     }
-    lastAdmission=admission;
+    admissionSignature=signature;lastAdmission=admission;
   }
   function update(currentView) {
     if(closed||!currentView||!renderer)return;
@@ -198,7 +219,7 @@ export function createNationalStream({module,runtime,atlas,base,onChange=()=>{},
     syncSelection(){for(const resource of resources.values())if((resource.kind==='detail'||resource.footprint)&&resource.installedRenderer===renderer)renderer?.set_layer_selected_features(resource.gpuId,flags(resource));update(view);onChange();},
     pick(x,y,width,height){
       const hits=[];if(!renderer||!lastPlan)return hits;
-      for(const key of lastPlan.renderResources){const r=resources.get(key);if((r?.kind!=='detail'&&!r?.footprint)||r.installedRenderer!==renderer||!r.visibleCount&&r.footprint)continue;
+      for(const key of lastPlan.renderResources){const r=resources.get(key);if((r?.kind!=='detail'&&!r?.footprint)||r.installedRenderer!==renderer||r.footprint&&(!r.visibleCount||!r.compact))continue;
         const pairs=renderer.pick_layer_cpu(r.gpuId,r.compact??r.owner,x,y,width,height),byId=new Map(r.metadata.buildings.map(b=>[b.id,b]));
         for(let i=0;i<pairs.length;i+=2)if(byId.has(pairs[i]))hits.push({building:byId.get(pairs[i]),depth:pairs[i+1]});
       }

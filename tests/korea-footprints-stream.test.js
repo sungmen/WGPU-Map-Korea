@@ -205,6 +205,38 @@ test('fixed zoom orbit follows projected wall error while preserving polygon pic
   assert.equal(h.downloads.length,downloads);assert.equal(h.errors.length,0);
 });
 
+for(const stage of ['anchor','upload','configure'])test(`failed footprint ${stage} drops the unusable layer and retries with the current LOD`,async t=>{
+  const h=harness(t);await h.load();
+  const before=h.compacts.at(-1),downloads=h.downloads.length;
+  const orbit={...h.data.view,matrix:[...h.data.view.matrix]};orbit.matrix[9]=10000;
+  let restore;
+  if(stage==='anchor'){
+    const original=h.atlas.anchor_footprints;
+    h.atlas.anchor_footprints=()=>{throw new Error('Injected footprint anchor failure');};
+    restore=()=>{h.atlas.anchor_footprints=original;};
+  }else if(stage==='upload'){
+    const original=h.renderer.update_cpu_footprints;
+    h.renderer.update_cpu_footprints=()=>{throw new Error('Injected footprint upload failure');};
+    restore=()=>{h.renderer.update_cpu_footprints=original;};
+  }else{
+    const original=h.renderer.set_layer_origin;
+    h.renderer.set_layer_origin=(id,...args)=>{if(id>=1000000)throw new Error('Injected footprint configure failure');return original(id,...args);};
+    restore=()=>{h.renderer.set_layer_origin=original;};
+  }
+  h.update(orbit);
+  assert.match(String(h.errors.at(-1)?.error),new RegExp(`footprint ${stage} failure`));
+  assert.equal(before.freed,1,'old picking owner must be released without retaining two compacts');
+  assert.equal(h.stream.stats.overviewCount+h.stream.stats.detailCount,0);
+  assert.deepEqual(h.stream.pick(380,420,800,800),[],'a raw FootprintMesh must never be passed to the CpuMesh picker');
+  assert.ok(h.compacts.every(owner=>owner.freed===1),'failed replacement compacts are released exactly once');
+  assert.ok(![...h.renderer.layers.keys()].some(id=>id>=1000000),'failed geometry must not remain visible');
+  restore();h.errors.length=0;h.update(orbit);
+  assert.equal(h.stream.stats.detailCount,1,'retry must recalculate full LOD rather than reuse old roof admission');
+  assert.equal(h.stream.stats.overviewCount,0);
+  assert.equal(h.renderer.events.filter(e=>e[0]==='footprint').at(-1)[3],48);
+  assert.equal(h.downloads.length,downloads);assert.equal(h.errors.length,0);h.assertBudget();
+});
+
 test('a camera near plane crossing selects the complete polygon conservatively at the same zoom',async t=>{
   const h=harness(t);await h.load();const downloads=h.downloads.length;
   const near={...h.data.view,matrix:[...h.data.view.matrix]};

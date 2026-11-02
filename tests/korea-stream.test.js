@@ -92,10 +92,11 @@ function fakeRenderer({removeThrows=false}={}) {
 
 function harness(t,options={}) {
   const data=fixture(options),owners=[],compacts=[],runtimeCalls=[],atlasCalls=[],downloads=[],errors=[];
+  let nativeDisposed=false;
   const runtimeOwner=new native.KoreaRuntime(),atlasOwner=new native.GroundAtlas();
   runtimeOwner.register_manifest_json(JSON.stringify(data.manifest));
   const runtime=new Proxy(runtimeOwner,{get(target,key){const value=target[key];return typeof value==='function'?
-    (...args)=>{runtimeCalls.push([key,...args]);return value.apply(target,args);}:value;}});
+    (...args)=>{runtimeCalls.push([key,...args]);assert.equal(nativeDisposed,false,'freed runtime must not receive late async calls');options.runtimeCall?.(key,args);return value.apply(target,args);}:value;}});
   function track(owner,kind,list=owners) {
     const entry={owner,kind,freed:0};list.push(entry);const nativeFree=owner.free.bind(owner);
     owner.free=()=>{entry.freed++;assert.equal(entry.freed,1,'CPU ownership must be released exactly once');nativeFree();};return owner;
@@ -128,13 +129,14 @@ function harness(t,options={}) {
       if(options.payloadDownload)return options.payloadDownload({base,descriptor:d,signal,bytes:file.compressed,downloads});
       return file.compressed.slice();
     },
-    decodePayload
+    decodePayload:options.decodePayload??decodePayload
   };
   const renderer=options.renderer??fakeRenderer();
-  const stream=createNationalStream({module,runtime,atlas,base:'http://localhost/data/korea/stream-test-v2/',transport,
-    onError:(error,request)=>errors.push({error,request})});
+  const stream=createNationalStream({module,runtime,atlas,base:'http://localhost/data/korea/stream-test-v2/',transport,footprints:options.footprints??false,
+    onChange:()=>options.onChange?.(stream.stats),onError:(error,request)=>errors.push({error,request})});
   stream.install(renderer);
-  t.after(()=>{stream.dispose();atlasOwner.free();runtimeOwner.free();});
+  const dispose=()=>{stream.dispose();if(!nativeDisposed){nativeDisposed=true;atlasOwner.free();runtimeOwner.free();}};
+  t.after(dispose);
   async function until(predicate,label) {
     const deadline=Date.now()+5000;
     while(!predicate()){
@@ -148,8 +150,59 @@ function harness(t,options={}) {
     await until(()=>stream.stats.pending===0&&stream.stats.plan?.renderResources.includes(data.terrainKey)
       &&(options.detail?stream.stats.detailCount===1:stream.stats.overviewCount===1),'initial real-WASM load');
   }
-  return {data,stream,renderer,runtime:runtimeOwner,atlas:atlasOwner,atlasCalls,runtimeCalls,owners,compacts,downloads,errors,until,load};
+  return {data,stream,renderer,runtime:runtimeOwner,atlas:atlasOwner,atlasCalls,runtimeCalls,owners,compacts,downloads,errors,until,load,dispose};
 }
+
+for(const outcome of ['resolve','reject'])test(`late ${outcome} from a disposed decode never calls freed native resources`,async t=>{
+  const gate=deferred();let decoding=false,decodeCalls=0;
+  const h=harness(t,{decodePayload:()=>{decoding=true;decodeCalls++;return gate.promise;}});
+  h.stream.update(h.data.view);await h.until(()=>decoding,'deferred decode');
+  h.dispose();const calls=h.runtimeCalls.length,atlasCalls=h.atlasCalls.length;
+  if(outcome==='resolve')gate.resolve(new Uint8Array());else gate.reject(new DOMException('Cancelled','AbortError'));
+  await flush();await flush();
+  assert.equal(h.runtimeCalls.length,calls,'late failure/fulfilment cannot unregister candidates on a freed runtime');
+  assert.equal(h.atlasCalls.length,atlasCalls);assert.equal(decodeCalls,1,'stale decode must not begin another payload');
+  assert.equal(h.errors.length,0);assert.equal(h.stream.stats.resourceCount,0);
+});
+
+test('evicted in-progress decode cannot alter the replacement request for the same key',async t=>{
+  const gate=deferred();let first=true,started=false;
+  const h=harness(t,{decodePayload:async(...args)=>{
+    if(first){first=false;started=true;await gate.promise;}
+    return decodePayload(...args);
+  }});
+  h.stream.update(h.data.view);await h.until(()=>started,'first decode');
+  h.stream.update(h.data.far);h.stream.update(h.data.view);
+  const before=h.runtimeCalls.length;
+  gate.reject(new DOMException('Old request cancelled','AbortError'));
+  await h.load();
+  assert.ok(!h.runtimeCalls.slice(before).some(call=>call[0]==='unregister_candidates'||call[0]==='mark_resource_failed'),'old catch must not mutate state belonging to the current request');
+  assert.equal(h.stream.stats.overviewCount,1);assert.equal(h.errors.length,0);
+});
+
+test('ground registration failure releases the atlas insertion and CPU owner before retry',async t=>{
+  let rejectGround=true;
+  const h=harness(t,{footprints:true,runtimeCall:key=>{if(key==='register_ground'&&rejectGround)throw new Error('Injected ground registration failure');}});
+  h.stream.update(h.data.view);
+  await h.until(()=>h.errors.length>0,'ground registration failure');
+  assert.match(String(h.errors[0].error),/ground registration failure/);
+  assert.ok(h.atlasCalls.some(call=>call[0]==='insert'&&call[1]===h.data.terrainKey));
+  assert.ok(h.atlasCalls.some(call=>call[0]==='remove'&&call[1]===h.data.terrainKey));
+  assert.ok(h.atlas.cpu_bytes()<1000,'a failed pre-publication grid must not remain resident');
+  assert.equal(h.owners.find(owner=>owner.kind==='indexed terrain surface')?.freed,1);
+  rejectGround=false;h.errors.length=0;h.stream.retry();await h.load();
+  assert.equal(h.errors.length,0);assert.equal(h.stream.stats.overviewCount,1);
+});
+
+test('change observers receive the final plan and building counts after the last decode',async t=>{
+  const snapshots=[];
+  const h=harness(t,{onChange:stats=>snapshots.push(stats)});await h.load();
+  const last=snapshots.at(-1);
+  assert.equal(last.pending,0);assert.equal(last.overviewCount,1);
+  assert.ok(last.plan.renderResources.includes(h.data.terrainKey));
+  assert.ok(last.plan.renderResources.includes(h.data.overviewKey));
+  assert.equal(last.plan,h.stream.stats.plan,'no hidden update should make the observer immediately stale');
+});
 
 test('national stream submits indexed terrain count and retains depth when terrain paint is disabled',async t=>{
   const h=harness(t);await h.load();
