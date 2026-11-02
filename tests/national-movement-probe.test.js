@@ -135,7 +135,19 @@ test('steady frames and wait polling avoid stream scans, runtime serialization, 
   assert.equal(f.statsReads,0);assert.equal(f.usageReads,0);
   f.tick(360);f.probe.frame();
   const result=await pending;
-  assert.equal(result.settled,true);assert.equal(result.probeVersion,'revision-2');
+  assert.equal(result.settled,true);assert.equal(result.probeVersion,'revision-3');
   assert.equal(f.statsReads,1);assert.equal(f.usageReads,1);
+  f.probe.dispose();
+});
+
+test('async work started before an action is reported separately from that action CPU or elapsed totals',()=>{
+  const f=fixture();f.tick(100);f.probe.begin('new-action');
+  f.target.__nationalBenchTimings.push({phase:'transport.fetchElapsed',startedAt:50,durationMs:80},
+    {phase:'transport.fetchElapsed',startedAt:110,durationMs:20},
+    {phase:'runtime.plan',startedAt:115,durationMs:2});
+  f.tick(140);const result=f.probe.snapshot();
+  assert.equal(result.phases['transport.fetchElapsed'].total,20);
+  assert.equal(result.carryInPhases['transport.fetchElapsed'].total,80);
+  assert.equal(result.phases['runtime.plan'].total,2);
   f.probe.dispose();
 });

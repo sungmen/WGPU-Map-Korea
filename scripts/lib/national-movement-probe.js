@@ -42,13 +42,15 @@ export function installNationalMovementProbe(context) {
   }
   function phaseSummary(sample) {
     const entries=(target.__nationalBenchTimings??[]).slice(sample.timingCursor);
-    const phases={};
+    const phases={},carryIn={};
     for(const entry of entries) {
       const phase=entry.phase??entry.name??'unknown';
       const duration=entry.durationMs??entry.ms??entry.duration;
-      if(Number.isFinite(duration)&&duration>=0)(phases[phase]??=[]).push(duration);
+      const destination=Number.isFinite(entry.startedAt)&&entry.startedAt<sample.startedAt?carryIn:phases;
+      if(Number.isFinite(duration)&&duration>=0)(destination[phase]??=[]).push(duration);
     }
-    return Object.fromEntries(Object.entries(phases).map(([key,values])=>[key,summarize(values)]));
+    const summary=groups=>Object.fromEntries(Object.entries(groups).map(([key,values])=>[key,summarize(values)]));
+    return {phases:summary(phases),carryInPhases:summary(carryIn)};
   }
   function resultCore(sample,extra={}) {
     const now=clock(),current=scene(),after=counters(),gpu=getRenderer()?.stats?.();
@@ -58,7 +60,7 @@ export function installNationalMovementProbe(context) {
     const firstNewAfterMoveend=sample.firstNewMs===null||sample.moveendMs===null?null:
       sample.firstNewMs-sample.moveendMs;
     return {
-      label:sample.label,probeVersion:'revision-2',actionMs:sample.startedAt,elapsedMs:now-sample.startedAt,
+      label:sample.label,probeVersion:'revision-3',actionMs:sample.startedAt,elapsedMs:now-sample.startedAt,
       moveendMs:sample.moveendMs,firstNewMs:sample.firstNewMs,
       firstNewAfterMoveendMs:firstNewAfterMoveend,
       firstDestinationMs:sample.firstDestinationMs,
@@ -82,7 +84,7 @@ export function installNationalMovementProbe(context) {
       wasmBytes:getModule?.()?.wasm_memory_bytes?.()??null,
       movingFrameIntervals:summarize(sample.movingIntervals),
       maxMovingFrameIntervalMs:sample.movingIntervals.length?Math.max(...sample.movingIntervals):null,
-      renderFrames:sample.renderFrames,phases:phaseSummary(sample),
+      renderFrames:sample.renderFrames,...phaseSummary(sample),
       center:map.getCenter?.()??null,zoom:map.getZoom?.()??null,
       pitch:map.getPitch?.()??null,bearing:map.getBearing?.()??null,...extra
     };

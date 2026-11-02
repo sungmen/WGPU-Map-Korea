@@ -1,19 +1,18 @@
 // Reproducible browser-only instrumentation. Production assets are never edited.
 // PLAYWRIGHT_MODULE may point to an installed playwright-core/index.mjs.
-import {readFile,writeFile,mkdir} from 'node:fs/promises';
+import {readFile,writeFile,mkdir,rename} from 'node:fs/promises';
 import {createHash} from 'node:crypto';
 import {resolve,dirname} from 'node:path';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import os from 'node:os';
+import {benchmarkConfig,classifySample,requestIssue,verifyServedAssets,withBenchmarkBrowser} from './lib/national-benchmark-support.mjs';
 
 const root=resolve(dirname(fileURLToPath(import.meta.url)),'..');
-const base=process.env.BENCH_URL??'http://127.0.0.1:8091';
+const config=benchmarkConfig(process.env),{base}=config;
+const isRasterUrl=url=>['tile.openstreetmap.org','server.arcgisonline.com'].includes(url.hostname);
 const output=resolve(process.env.BENCH_OUTPUT??resolve(root,'reports',`national-movement-${new Date().toISOString().replaceAll(':','-')}`));
 const playwright=process.env.PLAYWRIGHT_MODULE??'playwright-core';
 const {chromium}=await import(playwright.startsWith('/')?pathToFileURL(playwright).href:playwright);
-await mkdir(output,{recursive:true});
-// Existing evidence must survive an accidental rerun with the same output path.
-await writeFile(resolve(output,'results.json'),'{}\n',{flag:'wx'});
 const read=name=>readFile(resolve(root,name),'utf8');
 const probe=await read('scripts/lib/national-movement-probe.js');
 const originalMain=await read('dist/beta_3/main.js'),originalStream=await read('dist/beta_3/stream.js');
@@ -31,7 +30,11 @@ let main=replaceOnce(originalMain,'await wasmReady;scope.signal.throwIfAborted()
     for(const name of ['update_cpu_footprints','upload_cpu_layer'])wrap(module.MapRenderer.prototype,name,'gpu.'+name);
   }return module;`);
 main=replaceOnce(main,'renderMisses=0;lifecycle.confirmFrame();','renderMisses=0;lifecycle.confirmFrame();window.__nationalBench?.frame();');
-if(process.env.BENCH_BACKGROUND==='off')main=replaceOnce(main,"{id:'normal',type:'raster',source:'normal',paint:","{id:'normal',type:'raster',source:'normal',layout:{visibility:'none'},paint:");
+if(config.background==='off'){
+  main=replaceOnce(main,"{id:'normal',type:'raster',source:'normal',paint:","{id:'normal',type:'raster',source:'normal',layout:{visibility:'none'},paint:");
+  // Startup and restored controls also apply visibility after style readiness.
+  main=replaceOnce(main,"if(mapReady)map.setLayoutProperty(id,'visibility',active?'visible':'none');","if(mapReady)map.setLayoutProperty(id,'visibility','none');");
+}
 main+=`\n${probe.replace('export function installNationalMovementProbe','function installNationalMovementProbe')}\nwindow.__nationalBenchTimings=[];\ninstallNationalMovementProbe({map,getStream:()=>stream,getRuntime:()=>runtime,getCamera:()=>camera,getRenderer:()=>renderer,metrics,places:PLACES,getModule:()=>module});\nwindow.__nationalMap=map;window.__nationalPlaces=PLACES;\n`;
 let stream=replaceOnce(originalStream,'function applyFrame(plan,currentView) {','let benchDisplayed=null,benchRevision=0;\n  function applyFrame(plan,currentView) {\n    benchDisplayed=null;benchRevision++;');
 stream=replaceOnce(stream,'transport={fetchPageBytes,fetchCompressed,decodePayload}',`transport=Object.fromEntries(Object.entries({fetchPageBytes,fetchCompressed,decodePayload}).map(([name,original])=>[name,async(...args)=>{const startedAt=performance.now();try{return await original(...args);}finally{window.__nationalBenchTimings.push({phase:'transport.'+name+'Elapsed',startedAt,durationMs:performance.now()-startedAt});}}]))`);
@@ -49,36 +52,52 @@ stream=replaceOnce(stream,'    get hasPlan(){return lastPlan!==null;},',`    ben
     },
     get hasPlan(){return lastPlan!==null;},`);
 
-const browser=await chromium.launch({headless:process.env.BENCH_HEADLESS==='1',executablePath:process.env.CHROME_PATH??'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',args:['--disable-background-timer-throttling','--disable-renderer-backgrounding','--disable-backgrounding-occluded-windows']});
-const context=await browser.newContext({viewport:{width:1440,height:1000},deviceScaleFactor:1,reducedMotion:'no-preference'});
-await context.route('**/beta_3/main.js*',route=>route.fulfill({status:200,contentType:'text/javascript',body:main}));
-await context.route('**/beta_3/stream.js*',route=>route.fulfill({status:200,contentType:'text/javascript',body:stream}));
-const errors=[],failedRequests=[],rows=[];
-const report={createdAt:new Date().toISOString(),host:{platform:os.platform(),release:os.release(),arch:os.arch(),cpu:os.cpus()[0]?.model,memoryBytes:os.totalmem()},browser:browser.version(),viewport:{width:1440,height:1000,deviceScaleFactor:1},base,method:{animationMs:800,quietWindowMs:350,timeoutMs:30000,renderMilestone:'successful CPU submission; not GPU completion or pixel presentation',cache:'fresh browser context; Playwright routing disables browser HTTP cache; app cache retained within a tour; OS cache not flushed',background:process.env.BENCH_BACKGROUND==='off'?'raster layers hidden: isolates local terrain/building pipeline; not complete map page startup':'live OpenStreetMap raster tiles; requests only for displayed view',instrumentation:'test-only routed JS; WASM and dataset unchanged'},sourceSha256:{},rows,errors,failedRequests};
-for(const file of ['dist/beta_3/main.js','dist/beta_3/stream.js','dist/beta_3/resources.js','dist/pkg/korea_map_bg.wasm','../data/south-korea/derived/beta_3/korea-261009-footprint-v3/manifest.json'])report.sourceSha256[file]=createHash('sha256').update(await readFile(resolve(root,file))).digest('hex');
-const save=()=>writeFile(resolve(output,'results.json'),JSON.stringify(report,null,2)+'\n');
-report.runStatus='running';
+const errors=[],failedRequests=[],httpFailures=[],events=[],rows=[];
+const report={createdAt:new Date().toISOString(),host:{platform:os.platform(),release:os.release(),arch:os.arch(),cpu:os.cpus()[0]?.model,memoryBytes:os.totalmem()},browser:null,viewport:{width:1440,height:1000,deviceScaleFactor:1},base,method:{animationMs:800,quietWindowMs:350,timeoutMs:30000,renderMilestone:'successful CPU submission; not GPU completion or pixel presentation',cache:'fresh browser context; Playwright routing disables browser HTTP cache; app cache retained within a tour; OS cache not flushed',background:config.background==='off'?'raster layers hidden: isolates local terrain/building pipeline; not complete map page startup':'live OpenStreetMap raster tiles; requests only for displayed view',instrumentation:'test-only routed JS; served originals verified against checkout before run; WASM and dataset unchanged'},sourceSha256:{},rows,errors,failedRequests,httpFailures,events,plannedSamples:process.env.BENCH_SMOKE==='1'?1:config.rounds*15};
+const save=async()=>{const temporary=resolve(output,'results.json.tmp');await writeFile(temporary,JSON.stringify(report,null,2)+'\n');await rename(temporary,resolve(output,'results.json'));};
+await mkdir(output,{recursive:true});
+// Existing evidence must survive an accidental rerun with the same output path.
+await writeFile(resolve(output,'results.json'),JSON.stringify({...report,runStatus:'preparing'},null,2)+'\n',{flag:'wx'});
 report.probeSha256=createHash('sha256').update(probe).digest('hex');
-try{
-  const rounds=Number(process.env.BENCH_ROUNDS??3);
-  for(let round=1;round<=rounds;round++){
+await withBenchmarkBrowser({report,save,
+  async prepare(){
+    const files=['dist/beta_3/index.html','dist/beta_3/style.css','dist/beta_3/main.js','dist/beta_3/stream.js','dist/beta_3/resources.js','dist/beta_3/camera-frame.js','dist/beta_3/performance.js','dist/beta_3/startup.js','dist/beta_2/control-sync.js','dist/beta_2/performance.js','dist/renderer-lifecycle.js','dist/quality.js','dist/sky.js','dist/vendor/maplibre-gl.css','dist/vendor/maplibre-gl.mjs','dist/pkg/korea_map.js','dist/pkg/korea_map_bg.wasm','../data/south-korea/derived/beta_3/korea-261009-footprint-v3/manifest.json'];
+    const assets=[];
+    for(const file of files){const sha256=createHash('sha256').update(await readFile(resolve(root,file))).digest('hex');report.sourceSha256[file]=sha256;
+      assets.push({file,sha256,path:file.startsWith('dist/')?'/'+file.slice(5):'/data/korea/korea-261009-footprint-v3/manifest.json'});}
+    report.servedAssets=await verifyServedAssets(assets,base);await save();
+  },
+  launch:()=>chromium.launch({headless:process.env.BENCH_HEADLESS==='1',executablePath:process.env.CHROME_PATH??'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',args:['--disable-background-timer-throttling','--disable-renderer-backgrounding','--disable-backgrounding-occluded-windows']})
+},async browser=>{
+  report.browser=browser.version();
+  const context=await browser.newContext({viewport:{width:1440,height:1000},deviceScaleFactor:1,reducedMotion:'no-preference',serviceWorkers:'block'});
+  await context.route(url=>url.origin===base&&url.pathname==='/beta_3/main.js',route=>route.fulfill({status:200,contentType:'text/javascript',body:main}));
+  await context.route(url=>url.origin===base&&url.pathname==='/beta_3/stream.js',route=>route.fulfill({status:200,contentType:'text/javascript',body:stream}));
+  if(config.background==='off')await context.route(isRasterUrl,route=>route.abort('blockedbyclient'));
+  for(let round=1;round<=config.rounds;round++){
     const page=await context.newPage();
-    page.on('pageerror',error=>errors.push({round,message:String(error),stack:error.stack}));
-    page.on('console',message=>{if(message.type()==='error')errors.push({round,message:message.text()});});
-    page.on('requestfailed',request=>failedRequests.push({round,url:request.url(),error:request.failure()?.errorText}));
+    let action='national-initial',eventCursor=events.length;
+    const record=issue=>{const event={round,action,at:new Date().toISOString(),...issue};events.push(event);return event;};
+    if(config.background==='off')page.on('request',request=>{const url=new URL(request.url());if(isRasterUrl(url))record({kind:'unexpected-raster-request',url:url.href,fatal:true});});
+    page.on('pageerror',error=>errors.push(record({kind:'pageerror',fatal:true,message:String(error),stack:error.stack})));
+    page.on('console',message=>{if(message.type()==='error')errors.push(record({kind:'console',message:message.text(),fatal:message.text().startsWith('Korea 3D')}));});
+    page.on('requestfailed',request=>failedRequests.push(record(requestIssue({kind:'requestfailed',url:request.url(),error:request.failure()?.errorText},base))));
+    page.on('response',response=>{if(response.status()>=400)httpFailures.push(record(requestIssue({kind:'http',url:response.url(),status:response.status()},base)));});
     await page.goto(base+'/beta_3/',{waitUntil:'domcontentloaded',timeout:30000});
     await page.waitForFunction(()=>window.__nationalBench,null,{timeout:15000});
     if(round===1)report.gpu=await page.evaluate(async()=>{const a=await navigator.gpu?.requestAdapter();return a?{...Object.fromEntries(['vendor','architecture','device','description','isFallbackAdapter'].map(k=>[k,a.info?.[k]??a[k]??null])),userAgent:navigator.userAgent}:null;});
     const collect=async(label)=>{
       const result=await page.evaluate(()=>window.__nationalBench.wait({timeoutMs:30000}));
-      rows.push({...result,round,label});await save();
+      const issues=events.slice(eventCursor),classification=classifySample(result,issues);
+      rows.push({...result,round,label,issues,...classification});await save();
       console.log(JSON.stringify({round,label,timedOut:result.timedOut,sceneReadyMs:result.sceneReadyMs,settledMs:result.settledMs,firstNewMs:result.firstNewMs,firstDestinationMs:result.firstDestinationMs,moveendMs:result.moveendMs,counts:result.counts}));
       if(round===1&&['national-initial','seoul','busan','jeju','seoul-pan-east','national-return'].includes(label))await page.screenshot({path:resolve(output,label+'.png')});
-      if(result.timedOut){await page.screenshot({path:resolve(output,`timeout-${round}-${label}.png`)});throw new Error(`Timed out: round ${round} ${label}; remaining route skipped`);}
+      if(!classification.valid){await page.screenshot({path:resolve(output,`failed-${round}-${label}.png`)});throw new Error(`Invalid sample: round ${round} ${label}: ${classification.validationErrors.join(', ')}; remaining route skipped`);}
     };
     await collect('national-initial');
     if(process.env.BENCH_SMOKE==='1'){await page.close();break;}
     const move=async(label,place,offset)=>{
+      action=label;eventCursor=events.length;
       await page.evaluate(({label,place,offset})=>{
         window.__nationalBench.begin(label);
         const map=window.__nationalMap;
@@ -95,6 +114,5 @@ try{
     await move('national-return','korea');
     await page.close();
   }
-  report.runStatus='complete';
-}catch(error){report.runStatus='incomplete';report.runError=String(error);throw error;}
-finally{await save();await browser.close();}
+  if(events.some(event=>event.fatal))throw new Error('Fatal runtime or local asset error occurred outside the sample collection window');
+});
