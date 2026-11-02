@@ -1,0 +1,100 @@
+// Reproducible browser-only instrumentation. Production assets are never edited.
+// PLAYWRIGHT_MODULE may point to an installed playwright-core/index.mjs.
+import {readFile,writeFile,mkdir} from 'node:fs/promises';
+import {createHash} from 'node:crypto';
+import {resolve,dirname} from 'node:path';
+import {fileURLToPath,pathToFileURL} from 'node:url';
+import os from 'node:os';
+
+const root=resolve(dirname(fileURLToPath(import.meta.url)),'..');
+const base=process.env.BENCH_URL??'http://127.0.0.1:8091';
+const output=resolve(process.env.BENCH_OUTPUT??resolve(root,'reports',`national-movement-${new Date().toISOString().replaceAll(':','-')}`));
+const playwright=process.env.PLAYWRIGHT_MODULE??'playwright-core';
+const {chromium}=await import(playwright.startsWith('/')?pathToFileURL(playwright).href:playwright);
+await mkdir(output,{recursive:true});
+// Existing evidence must survive an accidental rerun with the same output path.
+await writeFile(resolve(output,'results.json'),'{}\n',{flag:'wx'});
+const read=name=>readFile(resolve(root,name),'utf8');
+const probe=await read('scripts/lib/national-movement-probe.js');
+const originalMain=await read('dist/beta_3/main.js'),originalStream=await read('dist/beta_3/stream.js');
+function replaceOnce(source,needle,replacement){
+  if(source.split(needle).length!==2)throw new Error(`Instrumentation anchor must occur once: ${needle.slice(0,80)}`);
+  return source.replace(needle,replacement);
+}
+let main=replaceOnce(originalMain,'await wasmReady;scope.signal.throwIfAborted();return module;',`await wasmReady;scope.signal.throwIfAborted();
+  if(!window.__nationalTimed){window.__nationalTimed=true;
+    const wrap=(target,name,phase)=>{const original=target[name];if(!original)return;target[name]=function(...args){const startedAt=performance.now();try{return original.apply(this,args);}finally{window.__nationalBenchTimings.push({phase,startedAt,durationMs:performance.now()-startedAt});}};};
+    for(const name of ['plan_view_json','admit_overview_json','register_candidates_json','register_node_json','register_ground'])wrap(module.KoreaRuntime.prototype,name,'runtime.'+name);
+    wrap(module.GroundAtlas.prototype,'anchor_footprints','ground.anchor_footprints');
+    wrap(module.FootprintMesh,'from_packed','mesh.import_footprint');
+    for(const name of ['from_indexed_surface','from_indexed_packed','from_packed'])wrap(module.CpuMesh,name,'mesh.'+name);
+    for(const name of ['update_cpu_footprints','upload_cpu_layer'])wrap(module.MapRenderer.prototype,name,'gpu.'+name);
+  }return module;`);
+main=replaceOnce(main,'renderMisses=0;lifecycle.confirmFrame();','renderMisses=0;lifecycle.confirmFrame();window.__nationalBench?.frame();');
+if(process.env.BENCH_BACKGROUND==='off')main=replaceOnce(main,"{id:'normal',type:'raster',source:'normal',paint:","{id:'normal',type:'raster',source:'normal',layout:{visibility:'none'},paint:");
+main+=`\n${probe.replace('export function installNationalMovementProbe','function installNationalMovementProbe')}\nwindow.__nationalBenchTimings=[];\ninstallNationalMovementProbe({map,getStream:()=>stream,getRuntime:()=>runtime,getCamera:()=>camera,getRenderer:()=>renderer,metrics,places:PLACES,getModule:()=>module});\nwindow.__nationalMap=map;window.__nationalPlaces=PLACES;\n`;
+let stream=replaceOnce(originalStream,'function applyFrame(plan,currentView) {','let benchDisplayed=null,benchRevision=0;\n  function applyFrame(plan,currentView) {\n    benchDisplayed=null;benchRevision++;');
+stream=replaceOnce(stream,'transport={fetchPageBytes,fetchCompressed,decodePayload}',`transport=Object.fromEntries(Object.entries({fetchPageBytes,fetchCompressed,decodePayload}).map(([name,original])=>[name,async(...args)=>{const startedAt=performance.now();try{return await original(...args);}finally{window.__nationalBenchTimings.push({phase:'transport.'+name+'Elapsed',startedAt,durationMs:performance.now()-startedAt});}}]))`);
+stream=replaceOnce(stream,'    get hasPlan(){return lastPlan!==null;},',`    benchmarkState(){return {revision:benchRevision,pending:pending.size,plan:lastPlan,admission:lastAdmission};},
+    displayedBuildings(){
+      if(benchDisplayed)return benchDisplayed;
+      const shown=new Map();
+      for(const key of lastPlan?.renderResources??[]){
+        const resource=resources.get(key);if(!resource?.footprint||!resource.visibleCount||resource.installedRenderer!==renderer||!resource.compact)continue;
+        const actual=new Set(resource.compact.feature_ids()),chunk=lastAdmission?.chunks.find(item=>item.key===key);
+        const roofIds=new Set((chunk?.indices??[]).filter((_,i)=>chunk.roofOnly[i]).map(i=>resource.metadata.buildings[i].id));
+        for(const b of resource.metadata.buildings)if(actual.has(b.id)){const lod=roofIds.has(b.id)?'roof':'full';if(shown.get(b.globalId)!=='full')shown.set(b.globalId,lod);}
+      }
+      return benchDisplayed=Array.from(shown,([globalId,lod])=>({globalId,lod}));
+    },
+    get hasPlan(){return lastPlan!==null;},`);
+
+const browser=await chromium.launch({headless:process.env.BENCH_HEADLESS==='1',executablePath:process.env.CHROME_PATH??'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',args:['--disable-background-timer-throttling','--disable-renderer-backgrounding','--disable-backgrounding-occluded-windows']});
+const context=await browser.newContext({viewport:{width:1440,height:1000},deviceScaleFactor:1,reducedMotion:'no-preference'});
+await context.route('**/beta_3/main.js*',route=>route.fulfill({status:200,contentType:'text/javascript',body:main}));
+await context.route('**/beta_3/stream.js*',route=>route.fulfill({status:200,contentType:'text/javascript',body:stream}));
+const errors=[],failedRequests=[],rows=[];
+const report={createdAt:new Date().toISOString(),host:{platform:os.platform(),release:os.release(),arch:os.arch(),cpu:os.cpus()[0]?.model,memoryBytes:os.totalmem()},browser:browser.version(),viewport:{width:1440,height:1000,deviceScaleFactor:1},base,method:{animationMs:800,quietWindowMs:350,timeoutMs:30000,renderMilestone:'successful CPU submission; not GPU completion or pixel presentation',cache:'fresh browser context; Playwright routing disables browser HTTP cache; app cache retained within a tour; OS cache not flushed',background:process.env.BENCH_BACKGROUND==='off'?'raster layers hidden: isolates local terrain/building pipeline; not complete map page startup':'live OpenStreetMap raster tiles; requests only for displayed view',instrumentation:'test-only routed JS; WASM and dataset unchanged'},sourceSha256:{},rows,errors,failedRequests};
+for(const file of ['dist/beta_3/main.js','dist/beta_3/stream.js','dist/beta_3/resources.js','dist/pkg/korea_map_bg.wasm','../data/south-korea/derived/beta_3/korea-261009-footprint-v3/manifest.json'])report.sourceSha256[file]=createHash('sha256').update(await readFile(resolve(root,file))).digest('hex');
+const save=()=>writeFile(resolve(output,'results.json'),JSON.stringify(report,null,2)+'\n');
+report.runStatus='running';
+report.probeSha256=createHash('sha256').update(probe).digest('hex');
+try{
+  const rounds=Number(process.env.BENCH_ROUNDS??3);
+  for(let round=1;round<=rounds;round++){
+    const page=await context.newPage();
+    page.on('pageerror',error=>errors.push({round,message:String(error),stack:error.stack}));
+    page.on('console',message=>{if(message.type()==='error')errors.push({round,message:message.text()});});
+    page.on('requestfailed',request=>failedRequests.push({round,url:request.url(),error:request.failure()?.errorText}));
+    await page.goto(base+'/beta_3/',{waitUntil:'domcontentloaded',timeout:30000});
+    await page.waitForFunction(()=>window.__nationalBench,null,{timeout:15000});
+    if(round===1)report.gpu=await page.evaluate(async()=>{const a=await navigator.gpu?.requestAdapter();return a?{...Object.fromEntries(['vendor','architecture','device','description','isFallbackAdapter'].map(k=>[k,a.info?.[k]??a[k]??null])),userAgent:navigator.userAgent}:null;});
+    const collect=async(label)=>{
+      const result=await page.evaluate(()=>window.__nationalBench.wait({timeoutMs:30000}));
+      rows.push({...result,round,label});await save();
+      console.log(JSON.stringify({round,label,timedOut:result.timedOut,sceneReadyMs:result.sceneReadyMs,settledMs:result.settledMs,firstNewMs:result.firstNewMs,firstDestinationMs:result.firstDestinationMs,moveendMs:result.moveendMs,counts:result.counts}));
+      if(round===1&&['national-initial','seoul','busan','jeju','seoul-pan-east','national-return'].includes(label))await page.screenshot({path:resolve(output,label+'.png')});
+      if(result.timedOut){await page.screenshot({path:resolve(output,`timeout-${round}-${label}.png`)});throw new Error(`Timed out: round ${round} ${label}; remaining route skipped`);}
+    };
+    await collect('national-initial');
+    if(process.env.BENCH_SMOKE==='1'){await page.close();break;}
+    const move=async(label,place,offset)=>{
+      await page.evaluate(({label,place,offset})=>{
+        window.__nationalBench.begin(label);
+        const map=window.__nationalMap;
+        if(offset)map.panBy(offset,{duration:800});
+        else map.easeTo({...window.__nationalPlaces[place],duration:800});
+      },{label,place,offset});
+      await collect(label);
+    };
+    for(const place of ['seoul','local','busan','daejeon','gwangju','jeju','ulleung','dokdo','baengnyeong'])await move(place,place);
+    await move('seoul-revisit','seoul');
+    await move('seoul-pan-east',null,[600,0]);
+    await move('seoul-pan-south',null,[0,450]);
+    await move('seoul-pan-back',null,[-600,-450]);
+    await move('national-return','korea');
+    await page.close();
+  }
+  report.runStatus='complete';
+}catch(error){report.runStatus='incomplete';report.runError=String(error);throw error;}
+finally{await save();await browser.close();}

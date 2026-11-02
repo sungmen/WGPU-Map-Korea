@@ -6,6 +6,8 @@
 
 대한민국 버전 **beta_3**는 `/beta_3/`에 제공한다. 기본 자료 `korea-261009-footprint-v3`는 건물 1,360,400개의 원본 외곽선·안뜰·여러 동을 Rust/wgpu indexed 메시로 표현한다. 카메라에 따라 원본 지붕/입체를 고르고, 선택한 건물은 입체를 우선하며 상자로 대체하지 않는다. 지형과 건물 스트리밍을 분리하고 활성 지면에 연결한다. 적용 코드·메모리·테스트는 [원본 외곽선 적용 결과](KOREA_FOOTPRINT_IMPLEMENTATION.md), 최초 전국 계획과 v2 검증은 [KOREA_BETA_3_PLAN.md](KOREA_BETA_3_PLAN.md), [KOREA_BETA_3_VERIFICATION.md](KOREA_BETA_3_VERIFICATION.md)에 정리했다. beta_3 배경은 평면 래스터 지도이며, 영상이 지형 메시 표면에 입혀지는 기능은 후속 범위다.
 
+실제 Chrome/Metal에서 전국 지역과 서울 내부를 이동한 [건물 표시 시간·병목 측정](KOREA_MOVEMENT_PERFORMANCE.md)에 45개 표본, 배경 타일 실패, 재현 도구와 후속 최적화 순서를 기록했다.
+
 ## 사용
 
 - 일반 지도 / 위성지도: 배경 타일을 전환한다.
