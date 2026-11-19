@@ -23,6 +23,8 @@ cargo run --release --locked --manifest-path tools/data-prep/Cargo.toml -- \
 
 WebGPU 지원 브라우저에서 [전국 지도](http://127.0.0.1:8091/beta_3/)를 연다. 기준역은 `?place=local`, 서울 도심은 `?place=seoul`로 바로 열 수 있다.
 
+오른쪽 **내 위치**를 누르고 브라우저에서 위치 접근을 허용하면 현재 위치로 이동하고 파란 점이 표시된다. 브라우저가 전달한 좌표와 정확도는 현재 화면에서 사용한다.
+
 ## 배포
 
 `dist/`에 지도 화면과 렌더러가 있다. 브라우저는 사이트 경로 아래 `data/korea/<dataset>/manifest.json`에서 데이터 목록을 읽는다. 사이트를 도메인 루트 또는 GitHub Pages의 저장소 하위 경로에 올릴 때 같은 구조를 사용한다. 렌더링에는 HTTPS가 필요하다. 호스팅은 `.wasm`을 `application/wasm`으로, `.gz` 자료를 원본 압축 바이트로 전달해야 한다.

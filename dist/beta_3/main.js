@@ -160,6 +160,73 @@ for(const type of ['normal','satellite'])listen($('#'+type),'click',()=>applyBac
 for(const button of document.querySelectorAll('[data-place]'))listen(button,'click',()=>{document.querySelectorAll('[data-place]').forEach(b=>b.classList.toggle('active',b===button));$('#selection').hidden=true;map.easeTo({...PLACES[button.dataset.place],duration:reduced?0:800});});
 listen($('#pitch'),'input',event=>map.setPitch(Number(event.target.value)));listen($('#flat'),'click',()=>map.easeTo({pitch:0,bearing:0,duration:reduced?0:400}));listen($('#tilt'),'click',()=>map.easeTo({pitch:60,duration:reduced?0:400}));
 listen($('#zoom-in'),'click',()=>map.zoomIn({duration:reduced?0:200}));listen($('#zoom-out'),'click',()=>map.zoomOut({duration:reduced?0:200}));listen($('#north'),'click',()=>map.easeTo({bearing:0,duration:reduced?0:400}));
+const locateButton = $('#locate');
+const locationErrors = {
+  1: '위치 접근이 거부됐습니다. 브라우저의 사이트 설정에서 위치를 허용해 주세요.',
+  2: '현재 위치를 확인할 수 없습니다. 기기의 위치 서비스가 켜져 있는지 확인해 주세요.',
+  3: '위치 확인 시간이 초과됐습니다. 다시 시도해 주세요.'
+};
+let locationMarker;
+
+async function locateUser() {
+  if (locateButton.disabled) return;
+  if (!window.isSecureContext || !navigator.geolocation) {
+    notice('위치 확인을 지원하는 브라우저에서 HTTPS 또는 로컬 주소로 열어 주세요.');
+    return;
+  }
+
+  locateButton.disabled = true;
+  locateButton.setAttribute('aria-busy', 'true');
+  notice('내 위치를 확인하는 중입니다.');
+  try {
+    const {coords} = await new Promise((resolve, reject) => {
+      navigator.geolocation.getCurrentPosition(resolve, reject, {
+        enableHighAccuracy: true,
+        maximumAge: 0,
+        timeout: 10000
+      });
+    });
+    if (closed) return;
+
+    const {longitude, latitude, accuracy} = coords;
+    const center = new maplibre.LngLat(longitude, latitude);
+    const mapBounds = map.getMaxBounds();
+    if (mapBounds && !mapBounds.contains(center)) {
+      notice('현재 위치가 지도 이동 범위 밖에 있습니다.');
+      return;
+    }
+
+    if (!locationMarker) {
+      const dot = document.createElement('div');
+      dot.className = 'my-location-dot';
+      dot.setAttribute('role', 'img');
+      dot.setAttribute('aria-label', '내 위치');
+      locationMarker = new maplibre.Marker({element: dot}).setLngLat(center).addTo(map);
+    } else {
+      locationMarker.setLngLat(center);
+    }
+
+    for (const button of document.querySelectorAll('[data-place].active')) button.classList.remove('active');
+    const accuracyBounds = maplibre.LngLatBounds.fromLngLat(center, Math.max(accuracy, 20));
+    map.fitBounds(accuracyBounds, {
+      maxZoom: 16,
+      bearing: map.getBearing(),
+      pitch: map.getPitch(),
+      linear: true,
+      duration: reduced ? 0 : 700
+    });
+    notice(`내 위치로 이동했습니다. 정확도 약 ${Math.round(accuracy).toLocaleString('ko-KR')}m`);
+  } catch (error) {
+    notice(locationErrors[error?.code] ?? '현재 위치를 확인할 수 없습니다.');
+  } finally {
+    if (!closed) {
+      locateButton.disabled = false;
+      locateButton.removeAttribute('aria-busy');
+    }
+  }
+}
+
+listen(locateButton, 'click', locateUser);
 listen($('#selection-close'),'click',()=>{$('#selection').hidden=true;});listen($('#selection-open'),'click',()=>{showSelection();$('#selection').hidden=false;});listen($('#clear-selection'),'click',()=>{runtime?.clear_selection();selectedInfo.clear();stream?.syncSelection();showSelection();map.triggerRepaint();});
 listen($('#settings-toggle'),'click',()=>{const hidden=!$('#settings').hidden;$('#settings').hidden=hidden;$('#settings-toggle').setAttribute('aria-expanded',String(!hidden));updateStatus();});
 listen($('#diagnostics'),'toggle',updateStatus);
@@ -185,4 +252,4 @@ const controlSync=createMapControlSync({query:$,scope:{get disposed(){return clo
   }});
 listen(window,'pageshow',event=>controlSync.pageshow(event));
 listen(document,'visibilitychange',()=>{if(!document.hidden&&mapReady){map.setSky(skyAt());updateStreams();}});
-listen(window,'pagehide',event=>{if(event.persisted)return;closed=true;scope.abort();startup.dispose();controlSync.dispose();clearInterval(statusTimer);clearInterval(skyTimer);clearTimeout(streamTimer);clearTimeout(noticeTimer);stream?.dispose();runtime?.free();atlas?.free();void lifecycle.dispose();map.remove();});
+listen(window,'pagehide',event=>{if(event.persisted)return;closed=true;scope.abort();startup.dispose();controlSync.dispose();clearInterval(statusTimer);clearInterval(skyTimer);clearTimeout(streamTimer);clearTimeout(noticeTimer);stream?.dispose();runtime?.free();atlas?.free();void lifecycle.dispose();locationMarker?.remove();map.remove();});
