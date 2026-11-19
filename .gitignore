@@ -6,3 +6,11 @@ __pycache__/
 /tools/*/target/
 
 /.local-data/
+
+.env
+.env.*
+!.env.example
+.git-credentials
+.netrc
+*.key
+*.log

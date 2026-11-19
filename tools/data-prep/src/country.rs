@@ -32,24 +32,24 @@ pub fn fetch(
     expected_md5: Option<&str>,
     kind: Option<&str>,
 ) -> Result<Value> {
-    let receipt_path = path.with_file_name(format!(
-        "{}.receipt.json",
-        path.file_name().unwrap().to_string_lossy()
-    ));
+    let file_name = path.file_name().context("Download filename")?;
+    let file_name = file_name.to_string_lossy();
+    let receipt_path = path.with_file_name(format!("{file_name}.receipt.json"));
     if path.exists() && receipt_path.exists() {
-        let receipt = read_json(&receipt_path)?;
+        let mut receipt = read_json(&receipt_path)?;
         if receipt["url"] == url
             && receipt["sha256"] == digest_file(path)?
             && expected_md5.is_none_or(|v| receipt["md5"] == v)
         {
+            if receipt["file"] != file_name.as_ref() {
+                receipt["file"] = json!(file_name);
+                write_json(&receipt_path, &receipt)?;
+            }
             return Ok(receipt);
         }
     }
     fs::create_dir_all(path.parent().context("Download directory")?)?;
-    let partial = path.with_file_name(format!(
-        "{}.part",
-        path.file_name().unwrap().to_string_lossy()
-    ));
+    let partial = path.with_file_name(format!("{file_name}.part"));
     let client = reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(90))
         .build()?;
@@ -108,7 +108,7 @@ pub fn fetch(
                 "Provider MD5 mismatch"
             );
             fs::rename(&partial, path)?;
-            let receipt = json!({"url":url,"file":path,"bytes":size,"sha256":format!("{:x}",sha.finalize()),"md5":md5,"last_modified":modified,"downloaded_at_unix_seconds":SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs()});
+            let receipt = json!({"url":url,"file":file_name,"bytes":size,"sha256":format!("{:x}",sha.finalize()),"md5":md5,"last_modified":modified,"downloaded_at_unix_seconds":SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs()});
             write_json(&receipt_path, &receipt)?;
             Ok(receipt)
         })();
