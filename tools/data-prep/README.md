@@ -12,7 +12,7 @@ cargo build --release --locked --manifest-path tools/data-prep/Cargo.toml
 # tools/data-prep/target/release/wgpu-map-data
 ```
 
-이미 저장된 원본을 사용하면 다운로드와 전국 추출을 생략할 수 있다. 파일을 다시 만들기 전에 결과를 별도 `--out` 디렉터리로 생성하여 비교할 수 있다.
+이미 저장된 원본을 사용하면 다운로드와 전국 추출을 생략할 수 있다. 기준 지역·서울 이전 버전의 전처리 명령은 자료 재현용이며, 생성 파일은 기본적으로 배포 폴더 밖의 `.local-data/`에 둔다. 파일을 다시 만들기 전에 결과를 별도 `--out` 디렉터리로 생성하여 비교할 수 있다.
 
 ```sh
 # 전국 공개 원본. 기본은 검증에 사용한 2026-10-09 OSM 스냅샷.
@@ -20,19 +20,20 @@ tools/data-prep/target/release/wgpu-map-data download --data ../data/south-korea
 # 다른 스냅샷이면 prepare-country에 --pbf로 해당 파일을 지정한다.
 tools/data-prep/target/release/wgpu-map-data prepare-country --data ../data/south-korea
 
-# beta_1: 지형 → 도시 지면 → 건물 → 지하철
+# 기준 지역 이전 자료 재생성 (.local-data/local)
 tools/data-prep/target/release/wgpu-map-data terrain
 tools/data-prep/target/release/wgpu-map-data city
 tools/data-prep/target/release/wgpu-map-data local
 tools/data-prep/target/release/wgpu-map-data subway
 
-# beta_2: 공통 지면 → 건물 → 지하철
+# 서울 이전 자료 재생성 (.local-data/seoul)
 tools/data-prep/target/release/wgpu-map-data seoul-terrain
 tools/data-prep/target/release/wgpu-map-data seoul-buildings
 tools/data-prep/target/release/wgpu-map-data seoul-subway
 
-# 로컬 전용 정적 파일 서버. WebGPU는 localhost 또는 HTTPS에서 실행.
-tools/data-prep/target/release/wgpu-map-data serve --dir dist --port 8091
+# 전국 지도 로컬 확인. WebGPU는 localhost 또는 HTTPS에서 실행.
+tools/data-prep/target/release/wgpu-map-data serve --dir dist --port 8091 \
+  --data-root ../data/south-korea/derived/beta_3/korea-261009-footprint-v3
 ```
 
 `terrain`/`seoul-terrain`은 `--source` VRT와 `--out`, `--skip-dem`을 지원한다. VRT는 EPSG:4326의 전체 Copernicus 원본 셀 SimpleSource 조합을 지원하고 다른 리샘플링·좌표 변환은 오류로 거부한다. `seoul-buildings`는 `--source` 전국 GeoJSON, `--pbf` 경계 원본과 `--out`을 받는다. 지하철은 `--source` CSV 디렉터리, `--pbf`와 `--out`을 받는다. `--help`에서 전체 인수를 확인한다.
@@ -71,8 +72,6 @@ tools/data-prep/target/release/wgpu-map-data serve --dir dist --port 8091
 cargo test --locked --manifest-path tools/data-prep/Cargo.toml
 cargo clippy --manifest-path tools/data-prep/Cargo.toml --all-targets -- -D warnings
 npm test
-# 별도 생성 결과를 브라우저와 같은 검증기에 넣기
-WGPU_SEOUL_DATA=/absolute/path/to/generated-data node --test tests/seoul-data.test.js
 # 렌더러의 카메라 단위 검사 및 실제 Metal GPU 픽셀 검사 (macOS GPU 접근 필요)
 cargo test --lib
 cargo test --test gpu_occlusion
@@ -82,7 +81,7 @@ cargo test --test gpu_occlusion
 
 ## 줌아웃 건물 생성 · 2026-10-12
 
-`seoul-terrain`과 `seoul-buildings` 실행 뒤 `wgpu-map-data seoul-overview`를 실행한다. 기본 출력은 `dist/beta_2/data`이며 `--out`으로 기존 서울 자료가 있는 폴더를 지정한다. 재다운로드 없이 원본 건물 카탈로그, 압축 메타데이터 777개와 공통 지면 격자를 읽는다. 원본·지면·메타데이터 SHA와 globalId 중복을 검사하고 원본 높이·높이 미상 1.5m를 보존한다.
+`seoul-terrain`과 `seoul-buildings` 실행 뒤 `wgpu-map-data seoul-overview`를 실행한다. 기본 출력은 `.local-data/seoul`이며 `--out`으로 기존 서울 자료가 있는 폴더를 지정한다. 재다운로드 없이 원본 건물 카탈로그, 압축 메타데이터 777개와 공통 지면 격자를 읽는다. 원본·지면·메타데이터 SHA와 globalId 중복을 검사하고 원본 높이·높이 미상 1.5m를 보존한다.
 
 166,110개를 4km 공간 chunk 57개로 묶고 coarse/medium/fine 지형에 맞는 48B 인스턴스 파일 171개를 만든다. 각 LOD는 7,973,280B(7.60MiB)로 8MiB 생성 상한 안에 있다. 실제 압축 파일 합계는 14,975,580B다. 각 상자의 네 모서리는 해당 LOD의 동일 격자 노드·삼각형 높이를 사용한다. 외곽 경계 상자로 간략화하므로 회전·안뜰·복합 외곽은 상세 메시와 다르다.
 
@@ -90,7 +89,7 @@ Rust 데이터 검사 20개와 `tests/overview-data.test.js` 실제 자료 검�
 
 ## 전국 beta_3 · formatVersion 2
 
-전국 지도용 신규 명령은 `korea`다. 원본 PBF/TIFF와 이전 GeoJSON·beta_1/beta_2 파일은 유지하고 `dist` 밖의 버전별 디렉터리에 만든다. 원자료는 저장된 다운로드 영수증의 SHA256·파일 크기와 대조한다. 이전 `prepare-country`의 전국 메모리 의존 객체 수집 대신 PBF를 세 번 순차적으로 읽고 SQLite에 선택 객체·필요 way/node ID를 보관한다. SQLite 임시 정렬은 디스크를 사용하고 캐시 32MiB, DSM 디코드 셀은 최대 4개다. 개별 건물 의존 객체는 64MiB/200,000개에서 거부하고 이유를 품질 보고에 기록한다.
+전국 지도용 신규 명령은 `korea`다. 원본 PBF/TIFF와 이전 GeoJSON을 수정하지 않고 `dist` 밖의 버전별 디렉터리에 만든다. 원자료는 저장된 다운로드 영수증의 SHA256·파일 크기와 대조한다. 이전 `prepare-country`의 전국 메모리 의존 객체 수집 대신 PBF를 세 번 순차적으로 읽고 SQLite에 선택 객체·필요 way/node ID를 보관한다. SQLite 임시 정렬은 디스크를 사용하고 캐시 32MiB, DSM 디코드 셀은 최대 4개다. 개별 건물 의존 객체는 64MiB/200,000개에서 거부하고 이유를 품질 보고에 기록한다.
 
 ```sh
 cargo build --release --locked --manifest-path tools/data-prep/Cargo.toml
@@ -116,7 +115,7 @@ tools/data-prep/target/release/wgpu-map-data serve --dir dist --port 8091 \
 
 상위 노드 대표 건물은 8×8 공간 구간의 안정적 높이·면적·globalId 순위로 고른다. 실제 건물의 위치·높이는 유지하고 밀집 도심이 외곽 건물 후보를 모두 대체하지 않도록 한다. 높이 미상은 이전과 같은 1.5m 표시이며 작은 형상이 Float32로 소실되거나 높이가 overflow되면 해당 객체만 거부한다. 바닥은 이미 위도 변환된 표시 지형 삼각형 Y를 보간한 후 물리적 minHeight를 더한다.
 
-기존 공개 서울 지하철 근사 데이터가 있으면 40B 메시를 순차적으로 읽어 28B·4MiB 이하 파일로 변환하고 루트 manifest의 `subway` 목록에 넣는다. 원래 추정 선로 높이와 서울 투영 스케일을 유지하며 전국 공식 터널 위치로 해석하지 않는다. 생성 속도·RSS와 실제 데이터 개수는 실제 실행 결과로 별도 기록한다.
+`fixtures/seoul-subway/`에 보관한 서울 지하철 근사 좌표와 40B 메시를 순차적으로 읽어 28B·4MiB 이하 파일로 변환하고 루트 manifest의 `subway` 목록에 넣는다. 원래 추정 선로 높이와 서울 투영 스케일을 유지하며 전국 공식 터널 위치로 해석하지 않는다. 생성 속도·RSS와 실제 데이터 개수는 실제 실행 결과로 별도 기록한다.
 
 전국 생성 뒤 `wgpu-map-data verify-korea --dataset ../data/south-korea/derived/beta_3/korea-261009-v2 --sources ../data/south-korea`로 실제 전체 자료를 다시 검사한다. 원본 32개 SHA·크기, 모든 노드의 페이지 해시와 datasetId, 모든 gzip 파일의 압축/원문 해시·크기, 메시 인덱스와 선택 ID·색상·유한 좌표를 확인한다. 원래 SQLite의 건물 높이·source·detailPieceKeys·terrainKeys와 상세 메타데이터를 대조하고, 모든 상세 정점과 overview 모서리의 지형 접촉을 5mm 기준으로 검사한다. 국가 전체 ID는 디스크 임시 SQLite에 기록하고, 버퍼 4MiB·지면 캐시 4개·SQLite 캐시 32MiB로 제한한다. 결과 `validation-report.json`은 실제 확인한 개수·바이트 합계, 도시/도서 범위별 건물 개수, 접촉 오차와 검증 시간/RSS를 포함한다. 검증은 원본과 생성 메시를 수정하지 않는다.
 

@@ -7,7 +7,7 @@ import {fetchPage} from './resources.js';
 import {createNationalMetrics} from './performance.js';
 import {createFrameCamera} from './camera-frame.js';
 import {connectNationalStartup,createReadyFrameHandler} from './startup.js';
-import {createMapControlSync} from '../beta_2/control-sync.js';
+import {createMapControlSync} from './control-sync.js';
 const $=s=>document.querySelector(s),scope=new AbortController(),listen=(target,type,fn)=>target.addEventListener(type,fn,{signal:scope.signal});
 const PLACES={
   korea:{center:[127.6,35.95],zoom:7.2,pitch:40,bearing:0},
@@ -23,7 +23,7 @@ const PLACES={
 };
 const params=new URLSearchParams(location.search),requestedDataset=params.get('dataset')??'korea-261009-footprint-v3';
 const dataset=/^[a-zA-Z0-9_-]{1,80}$/.test(requestedDataset)?requestedDataset:'korea-261009-footprint-v3';
-const base=`/data/korea/${dataset}/`,canvas=$('#overlays'),metrics=createNationalMetrics(),selectedInfo=new Map();
+const base=new URL('../data/korea/'+dataset+'/',import.meta.url).href,canvas=$('#overlays'),metrics=createNationalMetrics(),selectedInfo=new Map();
 const opacity={ground:.18,buildings:.92,subway:1};
 let module,wasmReady,runtime,atlas,stream,renderer,manifest,loadPromise,dataError,quality='balanced',matrix=null,streamTimer,noticeTimer;
 let closed=false,mapReady=false,candidates=[],renderMisses=0,background='normal';

@@ -61,7 +61,7 @@ await writeFile(resolve(output,'results.json'),JSON.stringify({...report,runStat
 report.probeSha256=createHash('sha256').update(probe).digest('hex');
 await withBenchmarkBrowser({report,save,
   async prepare(){
-    const files=['dist/beta_3/index.html','dist/beta_3/style.css','dist/beta_3/main.js','dist/beta_3/stream.js','dist/beta_3/resources.js','dist/beta_3/camera-frame.js','dist/beta_3/performance.js','dist/beta_3/startup.js','dist/beta_2/control-sync.js','dist/beta_2/performance.js','dist/renderer-lifecycle.js','dist/quality.js','dist/sky.js','dist/vendor/maplibre-gl.css','dist/vendor/maplibre-gl.mjs','dist/pkg/korea_map.js','dist/pkg/korea_map_bg.wasm','../data/south-korea/derived/beta_3/korea-261009-footprint-v3/manifest.json'];
+    const files=['dist/beta_3/index.html','dist/beta_3/style.css','dist/beta_3/main.js','dist/beta_3/stream.js','dist/beta_3/resources.js','dist/beta_3/camera-frame.js','dist/beta_3/performance.js','dist/beta_3/startup.js','dist/beta_3/control-sync.js','dist/renderer-lifecycle.js','dist/quality.js','dist/sky.js','dist/vendor/maplibre-gl.css','dist/vendor/maplibre-gl.mjs','dist/pkg/korea_map.js','dist/pkg/korea_map_bg.wasm','../data/south-korea/derived/beta_3/korea-261009-footprint-v3/manifest.json'];
     const assets=[];
     for(const file of files){const sha256=createHash('sha256').update(await readFile(resolve(root,file))).digest('hex');report.sourceSha256[file]=sha256;
       assets.push({file,sha256,path:file.startsWith('dist/')?'/'+file.slice(5):'/data/korea/korea-261009-footprint-v3/manifest.json'});}

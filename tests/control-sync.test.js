@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {createMapControlSync} from '../dist/beta_2/control-sync.js';
+import {createMapControlSync} from '../dist/beta_3/control-sync.js';
 function harness() {
   const nodes=new Map(),queued=[],cancelled=[],scope={disposed:false},applied=[];
   const query=id=>{if(!nodes.has(id))nodes.set(id,{value:'',checked:false,hidden:false,textContent:'',attributes:{},classes:new Set(),

@@ -1,120 +1,17 @@
 <!doctype html>
 <html lang="ko">
 <head>
-<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="theme-color" content="#ffffff">
-<meta name="description" content="일반·위성지도 위에 산과 지형, 건물, 지하철을 함께 표시하고 표면 고도를 확인하는 wgpu 3D 지도.">
-<title>기준역 지도</title>
-<link rel="stylesheet" href="./vendor/maplibre-gl.css"><link rel="stylesheet" href="./style.css">
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>대한민국 입체지도</title>
+  <script>
+    const destination = new URL('./beta_3/', location.href);
+    destination.search = location.search;
+    destination.hash = location.hash;
+    location.replace(destination);
+  </script>
 </head>
 <body>
-<main class="map-app" aria-label="일반 지도와 위성지도">
-  <div id="basemap" aria-label="기준역 주변 지도"></div>
-  <canvas id="overlays" aria-label="산·지형, 건물과 지하철 3D 레이어" aria-hidden="true"></canvas>
-  <span class="map-center-point" aria-hidden="true"></span>
-  <header class="location-card">
-    <div class="location-icon" aria-hidden="true">⌖</div>
-    <div><h1>기준역 주변</h1><p>서울특별시 <span class="beta">beta_1</span> <a class="seoul-beta-link" href="./beta_2/">서울 beta_2 ↗</a></p></div>
-    <button id="home" class="home-button" aria-label="기준역 중심으로 이동" title="기준역 중심으로 이동">↗</button>
-  </header>
-  <section id="ribbon-card" class="ribbon-card" hidden aria-label="지형 위 3D 선">
-    <div class="card-heading"><h2>지형 위 3D 선</h2><button id="ribbon-finish">완료</button></div>
-    <strong id="ribbon-distance">0 m</strong><p id="ribbon-points">0개 지점 · 수평 직선 거리</p>
-    <p id="ribbon-status" aria-live="polite">지도에서 첫 지점을 클릭하세요.</p>
-    <label class="checkbox-label"><input id="ribbon-visible" type="checkbox" checked>3D 선 표시</label>
-    <div class="ribbon-actions"><button id="ribbon-undo" disabled>지점 되돌리기</button><button id="ribbon-clear" disabled>선 지우기</button></div>
-    <small>선의 폭은 표시용입니다. 길찾기 경로가 아닙니다.</small>
-  </section>
-  <section id="terrain-card" class="terrain-card" hidden aria-label="지형 고도 정보">
-    <p id="terrain-location">지도 중심 지점</p>
-    <div class="terrain-height"><span id="height-label">지면 추정</span><strong id="surface-height">—</strong></div>
-    <p id="raw-surface" hidden></p>
-    <p id="terrain-coordinate" class="terrain-coordinate"></p>
-    <p class="terrain-note">약 30m 간격 자료 · EGM2008 기준<br>도시 지면은 추정값 · 높이 배율 1×</p>
-    <button id="city-view" class="city-view" hidden>도시 지형 위 건물 보기</button>
-    <div id="mountain-shortcuts" class="mountain-shortcuts" role="group" aria-label="산으로 이동"></div>
-    <small id="terrain-mode"></small>
-  </section>
-  <section id="selection-card" class="selection-card" hidden aria-label="건물 선택 정보">
-    <div class="card-heading"><h2>건물 선택</h2><button id="selection-close" aria-label="건물 선택 닫기">×</button></div>
-    <p id="selection-summary" aria-live="polite"></p>
-    <p class="selection-guide">클릭한 건물을 파란색으로 표시합니다.<br>겹친 건물도 여러 개 선택할 수 있습니다.</p>
-    <div id="building-candidates" role="group" aria-label="클릭한 위치의 건물"></div>
-    <div id="selected-buildings" role="group" aria-label="선택한 건물"></div>
-    <button id="selection-clear" class="city-view">선택 모두 해제</button>
-  </section>
-  <div class="top-controls">
-    <div class="segmented basemap-switch" role="group" aria-label="배경지도 선택">
-      <button id="normal-map" class="active" aria-pressed="true">일반 지도</button>
-      <button id="satellite-map" aria-pressed="false">위성지도</button>
-    </div>
-    <fieldset class="layer-card" aria-describedby="layer-guide">
-      <legend>3D 레이어</legend>
-      <p id="layer-guide">여러 항목을 함께 선택할 수 있습니다.</p>
-      <div id="layer-list"></div>
-      <div class="surface-options">
-        <label><input id="show-contours" type="checkbox" checked>도시 등고선</label>
-        <label><input id="show-slope" type="checkbox">지형 경사 색상</label>
-        <div id="slope-legend" class="slope-legend" hidden aria-label="지형 경사 범례"></div>
-      </div>
-    </fieldset>
-  </div>
-  <div class="right-controls">
-    <div class="segmented view-switch" role="group" aria-label="지도 시점">
-      <button id="view-2d" aria-pressed="false">2D</button>
-      <button id="view-3d" class="active" aria-pressed="true">3D</button>
-    </div>
-    <div class="navigation-card">
-      <button id="north" aria-label="북쪽으로 방향 초기화"><span id="compass">↑</span><small>N</small></button>
-      <span class="divider"></span>
-      <button id="zoom-in" aria-label="지도 확대">+</button>
-      <button id="zoom-out" aria-label="지도 축소">−</button>
-    </div>
-    <button id="settings-toggle" class="square-button" aria-label="지도 표시 설정" aria-expanded="false">☷</button>
-  </div>
-  <section id="settings" class="settings-card" hidden aria-label="지도 표시 설정">
-    <div class="card-heading"><h2>지도 표시</h2><button id="settings-close" aria-label="설정 닫기">×</button></div>
-    <label for="render-quality">렌더링 품질</label>
-    <select id="render-quality"><option value="economy">절약 · 1× MSAA</option><option value="balanced" selected>균형 · 4× MSAA</option><option value="sharp">선명 · 4× MSAA</option></select>
-    <details class="render-details"><summary>렌더링 정보</summary><p id="render-stats" aria-live="off"></p><small>정점 버퍼 용량 · GPU 전체 메모리와 실행 시간은 아님</small></details>
-    <button id="renderer-restart" class="city-view" disabled>3D 다시 초기화</button>
-    <button id="ribbon-start" class="city-view" aria-pressed="false">지형 위 3D 선 그리기</button>
-    <label for="pitch">기울기 <output id="pitch-value">45°</output></label>
-    <input id="pitch" type="range" min="0" max="80" step="1" value="45" aria-describedby="pitch-guide">
-    <p id="pitch-guide" class="range-guide"><span>0° 위에서 보기</span><span>80° 낮은 시점</span></p>
-    <label for="transparency">건물 투명도 <output id="transparency-value">20%</output></label>
-    <input id="transparency" type="range" min="0" max="100" value="20">
-    <label class="checkbox-label"><input id="show-coverage" type="checkbox">입체 건물 제공 범위 표시</label>
-  </section>
-  <div class="bottom-info">
-    <span class="status-dot" id="status-dot"></span><span id="status" role="status">지도를 불러오는 중</span>
-    <button id="info-toggle" aria-label="지도 안내" aria-expanded="false">ⓘ</button>
-  </div>
-  <section id="info" class="info-card" hidden aria-label="지도 안내">
-    <div class="card-heading"><h2>지도 안내</h2><button id="info-close" aria-label="안내 닫기">×</button></div>
-    <p>드래그로 이동하고 휠로 확대·축소하세요. 오른쪽 버튼으로 2D·3D 시점을 전환할 수 있습니다.</p>
-    <p>건물을 클릭하면 파란색으로 강조합니다. 겹친 건물은 선택 목록에서 각각 켜고 끌 수 있습니다. 빈 지점을 클릭하면 기존 고도 정보가 표시됩니다.</p>
-    <p>3D에서는 오른쪽 버튼으로 드래그해 방향과 기울기를 조절할 수 있습니다.</p>
-    <p>기울기는 최대 80°까지 조절할 수 있습니다. 하늘 색은 한국 시간에 따라 낮·저녁·밤 색상으로 자동 변경됩니다.</p>
-    <p>입체 건물은 기준역 주변 약 2.2 × 2.2km 구간에 제공됩니다. 높이 자료가 없는 건물은 낮은 외곽선으로 표시됩니다.</p>
-    <p>산·지형, 도시 지형, 건물, 지하철을 각각 켜거나 끌 수 있습니다. 여러 레이어를 함께 선택할 수 있으며 지하철은 다른 레이어에 가려지지 않도록 표시합니다.</p>
-    <p>특정 레이어를 불러오지 못하면 목록에 다시 불러오기 버튼이 표시됩니다. 다른 지도와 레이어는 계속 사용할 수 있습니다.</p>
-    <p>각 레이어의 투명도를 따로 조절할 수 있습니다. 도시 등고선을 켜거나 끄고, 경사 색상을 선택하면 완만한 곳은 녹색, 급한 곳은 빨간색으로 표시됩니다. 경사는 표시 메시의 법선 기준이며 정밀 지면 측량값이 아닙니다.</p>
-    <p>지도 표시 설정에서 렌더링 품질을 바꾸고 자원 정보를 볼 수 있습니다. 3D 연결이 끊기면 표시를 자동 복구하며, 복구하지 못하면 3D 다시 초기화 버튼으로 재시도할 수 있습니다.</p>
-    <p>설정에서 지형 위 3D 선 그리기를 선택하고 지도를 클릭하세요. 클릭한 지점들이 주황색 선으로 연결되며 실제 표시 지형의 높이를 따릅니다. 완료나 Esc를 누르면 건물을 다시 선택할 수 있습니다. 선을 숨기거나 지우고 마지막 지점을 되돌릴 수 있습니다.</p>
-    <p>산·지형은 기준역 중심 약 24 × 24km 범위입니다. Copernicus GLO-30 표면 고도로 실제 굴곡을 그리며 높이를 과장하지 않습니다. 원자료는 약 30m 간격이고 wgpu 지형 메시는 표시 성능을 위해 120m 간격입니다. 지도 중심의 고도가 표시되고 지도에서 한 지점을 클릭해 그 지점의 고도를 볼 수 있습니다.</p>
-    <p>도시 지형은 기준역 주변 약 4.8 × 4.8km 구간을 30m 메시와 5m 간격 등고선으로 표시합니다. 원본 표면에서 지붕·수목의 영향을 줄인 지면 추정값이며 정밀 지면 측량 자료가 아닙니다. 건물 바닥은 이 지면에 맞춰 연결하고 지붕은 건물 높이를 유지합니다. 등고선 간격은 측량 정확도를 뜻하지 않습니다.</p>
-    <p>고도 자료는 약 30m 간격이며 나무·건물 표면을 포함합니다. 정밀한 맨땅 고도나 공식 산 정상 표고와 다를 수 있습니다. 건물 바닥은 주변 낮은 표면값으로 추정하여 연결하며, 지하철과 고도 자료의 수직 기준 차이는 정밀 보정하지 않았습니다.</p>
-    <p>지하철은 기준역 주변 지하철입니다. 실제 선로 경로에 공식 역별 레일 높이를 연결했으며, 역 사이 높이는 보간한 추정값입니다. 선로 굵기는 보기 위한 표시 크기입니다.</p>
-    <p class="muted">건물은 OpenStreetMap 외곽선과 높이·층수를 사용합니다. 배경영상과 고도 자료의 취득 시점이 달라 위치·형상이 일부 다를 수 있습니다.</p>
-    <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">건물·선로 © OpenStreetMap contributors / Geofabrik</a>
-    <a href="https://www.data.go.kr/data/15071319/fileData.do" target="_blank" rel="noopener">역 좌표·레일 높이: 서울교통공사</a>
-    <a href="https://dataspace.copernicus.eu/explore-data/data-collections/copernicus-contributing-missions/collections-description/COP-DEM" target="_blank" rel="noopener">지형 고도: Copernicus GLO-30 · 원자료 설명</a>
-    <p id="terrain-attribution" class="muted source-notice"></p>
-  </section>
-  <div id="loading" class="loading"><span class="spinner"></span>지도를 준비하고 있습니다</div>
-  <div id="message" class="message" hidden role="alert"></div>
-</main>
-<script type="module" src="./main.js"></script>
+  <a href="./beta_3/">대한민국 입체지도 열기</a>
 </body>
 </html>

@@ -94,7 +94,7 @@ pub fn serve(folder: &Path, port: u16, data: Option<&Path>) -> Result<()> {
     let listener = TcpListener::bind(("127.0.0.1", port))?;
     println!(
         "http://127.0.0.1:{port}/{}",
-        if data.is_some() { "beta_3/" } else { "beta_2/" }
+        if data.is_some() { "beta_3/" } else { "" }
     );
     // Eight streaming workers and at most 32 waiting sockets bound threads and
     // per-connection buffers even during rapid national map navigation.

@@ -76,13 +76,13 @@ enum Command {
     Terrain {
         #[arg(long, default_value = "../data/south-korea/processed/terrain.vrt")]
         source: PathBuf,
-        #[arg(long, default_value = "dist/data")]
+        #[arg(long, default_value = ".local-data/local")]
         out: PathBuf,
         #[arg(long)]
         skip_dem: bool,
     },
     City {
-        #[arg(long, default_value = "dist/data")]
+        #[arg(long, default_value = ".local-data/local")]
         out: PathBuf,
     },
     Local {
@@ -91,7 +91,7 @@ enum Command {
             default_value = "../data/south-korea/processed/buildings.geojson"
         )]
         source: PathBuf,
-        #[arg(long, default_value = "dist/data")]
+        #[arg(long, default_value = ".local-data/local")]
         out: PathBuf,
     },
     Subway {
@@ -102,13 +102,13 @@ enum Command {
             default_value = "../data/south-korea/raw/osm/south-korea-261009.osm.pbf"
         )]
         pbf: PathBuf,
-        #[arg(long, default_value = "dist/data")]
+        #[arg(long, default_value = ".local-data/local")]
         out: PathBuf,
     },
     SeoulTerrain {
         #[arg(long, default_value = "../data/south-korea/processed/terrain.vrt")]
         source: PathBuf,
-        #[arg(long, default_value = "dist/beta_2/data")]
+        #[arg(long, default_value = ".local-data/seoul")]
         out: PathBuf,
         #[arg(long)]
         skip_dem: bool,
@@ -124,11 +124,11 @@ enum Command {
             default_value = "../data/south-korea/raw/osm/south-korea-261009.osm.pbf"
         )]
         pbf: PathBuf,
-        #[arg(long, default_value = "dist/beta_2/data")]
+        #[arg(long, default_value = ".local-data/seoul")]
         out: PathBuf,
     },
     SeoulOverview {
-        #[arg(long, default_value = "dist/beta_2/data")]
+        #[arg(long, default_value = ".local-data/seoul")]
         out: PathBuf,
     },
     SeoulSubway {
@@ -139,7 +139,7 @@ enum Command {
             default_value = "../data/south-korea/raw/osm/south-korea-261009.osm.pbf"
         )]
         pbf: PathBuf,
-        #[arg(long, default_value = "dist/beta_2/data")]
+        #[arg(long, default_value = ".local-data/seoul")]
         out: PathBuf,
     },
 }

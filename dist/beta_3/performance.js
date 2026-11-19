@@ -1,4 +1,8 @@
-import {summarizeFrames} from '../beta_2/performance.js';
+function summarizeFrames(values) {
+  if(!values.length)return {count:0,median:0,p95:0};
+  const sorted=[...values].sort((a,b)=>a-b);
+  return {count:values.length,median:sorted[Math.floor((sorted.length-1)*.5)],p95:sorted[Math.ceil(sorted.length*.95)-1]};
+}
 export function createNationalMetrics({clock=()=>performance.now(),capacity=240}={}) {
   const opened=clock(),submits=[],intervals=[],streamUpdates=[];let firstGeometry=null,lastMoving=null,requests=0,responseBytes=0;
   return {

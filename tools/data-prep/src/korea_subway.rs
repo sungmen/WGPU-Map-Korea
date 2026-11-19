@@ -16,7 +16,10 @@ fn save(out: &Path, index: usize, raw: &[u8], bounds: [f64; 4], origin: [f64; 3]
     )
 }
 pub fn generate(out: &Path) -> Result<Vec<Value>> {
-    generate_source(out, Path::new("dist/beta_2/data"))
+    generate_source(out, &seoul_subway_source())
+}
+fn seoul_subway_source() -> std::path::PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/seoul-subway")
 }
 fn generate_source(out: &Path, folder: &Path) -> Result<Vec<Value>> {
     let source = folder.join("subway.bin.gz");
@@ -96,7 +99,7 @@ mod tests {
     use super::*;
     #[test]
     fn preserved_seoul_subway_is_triangle_aligned_and_bounded() {
-        let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../dist/beta_2/data");
+        let folder = seoul_subway_source();
         assert!(folder.join("subway.bin.gz").is_file());
         let out = std::env::temp_dir().join(format!("wgpu-korea-subway-{}", std::process::id()));
         fs::create_dir_all(&out).unwrap();
