@@ -1,9 +1,10 @@
+import {deployment} from './deployment.js';
 import * as maplibre from '../vendor/maplibre-gl.mjs';
 import {skyAt} from '../sky.js';
 import {QUALITY_PRESETS,qualityDimensions} from '../quality.js';
 import {createRendererLifecycle} from '../renderer-lifecycle.js';
 import {createNationalStream} from './stream.js';
-import {fetchPage} from './resources.js';
+import {datasetUrl,fetchPage} from './resources.js';
 import {createNationalMetrics} from './performance.js';
 import {createFrameCamera} from './camera-frame.js';
 import {connectNationalStartup,createReadyFrameHandler} from './startup.js';
@@ -23,23 +24,31 @@ const PLACES={
 };
 const params=new URLSearchParams(location.search),requestedDataset=params.get('dataset')??'korea-261009-footprint-v3';
 const dataset=/^[a-zA-Z0-9_-]{1,80}$/.test(requestedDataset)?requestedDataset:'korea-261009-footprint-v3';
-const base=new URL('../data/korea/'+dataset+'/',import.meta.url).href,canvas=$('#overlays'),metrics=createNationalMetrics(),selectedInfo=new Map();
+const base=new URL(dataset+'/',new URL(deployment.dataBase,import.meta.url)).href,canvas=$('#overlays'),metrics=createNationalMetrics(),selectedInfo=new Map();
 const opacity={ground:.18,buildings:.92,subway:1};
 let module,wasmReady,runtime,atlas,stream,renderer,manifest,loadPromise,loadController,dataError,quality='balanced',matrix=null,streamTimer,noticeTimer;
 let closed=false,mapReady=false,candidates=[],renderMisses=0,background='normal';
 const viewTrace=[];
 const camera=createFrameCamera();
 const reduced=matchMedia('(prefers-reduced-motion: reduce)').matches;
+const osmCredit='© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a>';
+const sources={
+  normal:{type:'raster',tiles:['https://tile.openstreetmap.org/{z}/{x}/{y}.png'],tileSize:256,maxzoom:19,attribution:osmCredit}
+};
+const satellite=deployment.satellite;
+if(satellite?.tileUrl && satellite.attribution){
+  sources.satellite={type:'raster',tiles:[satellite.tileUrl],tileSize:256,maxzoom:19,attribution:satellite.attribution};
+}
+$('#satellite').disabled=!sources.satellite;
+$('#satellite').title=sources.satellite?'위성지도':'이 배포에서는 위성지도를 제공하지 않습니다.';
 const map=new maplibre.Map({
   container:'basemap',...(PLACES[params.get('place')]??PLACES.korea),minZoom:6,maxZoom:19,maxPitch:80,
   maxBounds:[[123.8,32.05],[132.75,39.05]],pixelRatio:Math.min(devicePixelRatio||1,2),renderWorldCopies:false,fadeDuration:0,attributionControl:false,
-  style:{version:8,projection:{type:'mercator'},sky:skyAt(),sources:{
-    normal:{type:'raster',tiles:['https://tile.openstreetmap.org/{z}/{x}/{y}.png'],tileSize:256,maxzoom:19,attribution:'© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap contributors</a>'},
-    satellite:{type:'raster',tiles:['https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}'],tileSize:256,maxzoom:19,attribution:'Imagery © Esri, Vantor, Earthstar Geographics, GIS User Community'}},
-    layers:[{id:'normal',type:'raster',source:'normal',paint:{'raster-fade-duration':0}},{id:'satellite',type:'raster',source:'satellite',layout:{visibility:'none'},paint:{'raster-fade-duration':0}}]}
+  style:{version:8,projection:{type:'mercator'},sky:skyAt(),sources,
+    layers:Object.keys(sources).map(id=>({id,type:'raster',source:id,layout:{visibility:id==='normal'?'visible':'none'},paint:{'raster-fade-duration':0}}))}
 });
 map.addControl(new maplibre.ScaleControl({maxWidth:100,unit:'metric'}),'bottom-left');
-map.addControl(new maplibre.AttributionControl({compact:true,customAttribution:'3D: OSM / Geofabrik · Copernicus · 서울교통공사'}),'bottom-right');
+map.addControl(new maplibre.AttributionControl({compact:false,customAttribution:osmCredit}),'bottom-right');
 function notice(text){if(closed)return;clearTimeout(noticeTimer);$('#message').textContent=text;$('#message').hidden=false;noticeTimer=setTimeout(()=>{$('#message').hidden=true;},8000);}
 function resize(){if(closed)return;const target=map.getCanvas(),size=qualityDimensions(target.width,target.height,QUALITY_PRESETS[quality].scale,renderer?.max_texture_dimension()??8192);if(canvas.width!==size.width||canvas.height!==size.height){canvas.width=size.width;canvas.height=size.height;renderer?.resize(size.width,size.height);}}
 async function ensureWasm(){
@@ -86,6 +95,10 @@ async function loadData(restart=false){
     catch(error){nextRuntime.free();nextAtlas.free();throw error;}
     stream?.dispose();runtime?.free();atlas?.free();runtime=nextRuntime;atlas=nextAtlas;manifest=next;
     stream=createNationalStream({module,runtime,atlas,base,metrics,footprints:next.buildingRepresentation==='footprint-v3',onChange:()=>{if(!closed){updateStatus();map.triggerRepaint();}},onError:onStreamError});
+    if(manifest.filesUrl){
+      $('#data-files').href=datasetUrl(base,manifest.filesUrl);
+      $('#data-files').hidden=false;
+    }
     if(renderer)stream.install(renderer);
     $('#building-detail').textContent=`전국 ${manifest.canonicalBuildings.toLocaleString()}개 · 원본 외곽선 · 가까이서 선택`;
     updateStreams();
@@ -101,7 +114,7 @@ const lifecycle=createRendererLifecycle({
 function updateStatus(){
   if(closed)return;
   const stats=stream?.stats,plan=stats?.plan,pending=stats?.pending??0,blocked=Object.values(plan?.blocked??{}),failed=blocked.filter(reason=>reason.startsWith('failed')).length;
-  $('#status').textContent=dataError?'전국 자료 연결 확인 필요':lifecycle.state==='failed'?'일반·위성 지도 사용 가능 · 3D 복원 필요':manifest?'대한민국 · 지형과 건물 · 화면별 자료 불러오기':'전국 지도 · 3D 준비 중';
+  $('#status').textContent=dataError?'전국 자료 연결 확인 필요':lifecycle.state==='failed'?'배경지도 사용 가능 · 3D 복원 필요':manifest?'대한민국 · 지형과 건물 · 화면별 자료 불러오기':'전국 지도 · 3D 준비 중';
   $('#stream-state').textContent=dataError?'자료 연결 확인 후 다시 불러오세요':failed?'일부 자료 불러오기 실패 · 재시도 가능':pending?'보이는 지역을 불러오는 중':blocked.some(reason=>reason==='budget')?'넓은 지역의 형상 유지 중':'현재 화면에 맞춰 표시 중';
   $('#stream-detail').textContent=`지형 ${plan?.renderNodes.length??0}타일 · 건물 ${((stats?.overviewCount??0)+(stats?.detailCount??0)).toLocaleString()}개 · 요청 ${pending}개`;
   if(stats)$('#stream-detail').textContent+=` · 지붕 ${(stats.overviewCount??0).toLocaleString()} / 입체 ${(stats.detailCount??0).toLocaleString()}`;
@@ -160,7 +173,7 @@ function setTransparency(id,value){opacity[id]=1-value/100;$('#'+id+'-opacity-va
 listen($('#slope'),'change',()=>{$('#slope-legend').hidden=!$('#slope').checked;updateStreams();});
 function applyBackground(type){
   background=type;
-  for(const id of ['normal','satellite']){const active=id===type;if(mapReady)map.setLayoutProperty(id,'visibility',active?'visible':'none');$('#'+id).classList.toggle('active',active);$('#'+id).setAttribute('aria-pressed',String(active));}
+  for(const id of ['normal','satellite']){const active=id===type;if(mapReady && sources[id])map.setLayoutProperty(id,'visibility',active?'visible':'none');$('#'+id).classList.toggle('active',active);$('#'+id).setAttribute('aria-pressed',String(active));}
 }
 for(const type of ['normal','satellite'])listen($('#'+type),'click',()=>applyBackground(type));
 for(const button of document.querySelectorAll('[data-place]'))listen(button,'click',()=>{document.querySelectorAll('[data-place]').forEach(b=>b.classList.toggle('active',b===button));$('#selection').hidden=true;map.easeTo({...PLACES[button.dataset.place],duration:reduced?0:800});});

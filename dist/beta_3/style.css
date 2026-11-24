@@ -29,3 +29,5 @@
   box-shadow:0 0 0 2px #175daf, 0 0 0 6px #1b76e533;
   pointer-events:none;
 }
+#satellite:disabled {cursor:not-allowed;}
+.maplibregl-ctrl-attrib {font-size:12px!important;}
