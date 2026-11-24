@@ -14,3 +14,8 @@ __pycache__/
 .netrc
 *.key
 *.log
+
+/out/
+/release-data/
+/.national-package-*/
+/.national-package.lock

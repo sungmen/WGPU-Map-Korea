@@ -27,14 +27,31 @@ WebGPU 지원 브라우저에서 [전국 지도](http://127.0.0.1:8091/beta_3/)�
 
 ## 배포
 
-`dist/`에 지도 화면과 렌더러가 있다. 브라우저는 사이트 경로 아래 `data/korea/<dataset>/manifest.json`에서 데이터 목록을 읽는다. 사이트를 도메인 루트 또는 GitHub Pages의 저장소 하위 경로에 올릴 때 같은 구조를 사용한다. 렌더링에는 HTTPS가 필요하다. 호스팅은 `.wasm`을 `application/wasm`으로, `.gz` 자료를 원본 압축 바이트로 전달해야 한다.
+전국 상세판은 다음 명령으로 준비한다. 데이터 폴더는 로컬 실행 예시와 같은 위치에 둔다. 다른 위치에 두었으면 패키징 명령에 `--source <데이터 폴더>`를 추가한다. macOS 또는 Linux의 Python 3.9 이상과 Rust 표준 라이브러리 고지(`rustup component add rust-docs`)가 필요하다.
 
-전국 데이터는 저장소 밖에 있다. 현재 전국 상세판에서 브라우저가 참조하는 자료의 파일 크기 합계는 약 7.12GB이며, 전처리용 파일은 여기서 제외했다. 전국 상세판을 제공하려면 별도 데이터 호스팅이 필요하다. GitHub Pages만 사용하려면 지역 또는 타일 상세 수준을 줄이고 그 범위에 맞게 데이터 목록과 지도 설정을 생성해야 한다.
+```sh
+bash scripts/build.sh
+python3 scripts/package-national.py
+python3 -m http.server --bind 127.0.0.1 --directory out 8094
+```
+
+[전국 배포본 미리보기](http://127.0.0.1:8094/beta_3/)를 연다. 호스팅 설정의 게시 폴더는 `out/`이다. 이 폴더에는 앱과 `data/korea/korea-261009-footprint-v3/`의 전국 상세 자료가 함께 있다. 패키징은 manifest에 연결된 모든 노드와 압축 타일의 크기·SHA-256을 검증하며, 누락이나 불일치가 있으면 실패한다. Git에는 코드와 고지를 보관하며, 배포 환경에서는 패키징을 먼저 실행하거나 완성한 폴더를 업로드한다.
+
+전국 상세 자료는 약 7.12GB다. GitHub Pages의 게시 사이트 한도는 1GB이므로 Pages에 화면을 올릴 때는 데이터를 분리한다. 아래 URL은 예시이며 운영자가 쓸 실제 데이터 서버의 HTTPS 주소로 바꾼다. [GitHub Pages 용량 한도](https://docs.github.com/en/pages/getting-started-with-github-pages/github-pages-limits)
+
+```sh
+python3 scripts/package-national.py --data-base https://maps.example.org/data/korea/
+```
+
+이 모드에서는 `out/`를 Pages에, `release-data/`의 **내용**을 지정한 HTTPS 디렉터리에 업로드한다. 데이터 호스트는 지도 사이트 출처의 CORS GET을 허용하고, `.gz`는 HTTP `Content-Encoding: gzip` 없이 원본 압축 바이트를 보내야 한다. 앱 호스트는 `.wasm`을 `application/wasm`으로 보낸다. 배포 후 지도 출처 메뉴에서 전체 파일 목록과 데이터 이용 조건을 열 수 있다. `files.json`의 각 `url`은 그 파일 목록 기준 상대 주소다.
+
+위성지도는 기본 설정에서 꺼져 있다. 운영 계약에서 허용하는 지도 서비스·공개 사용 범위·필수 크레디트를 확인한 뒤 `dist/beta_3/deployment.js`의 `satellite`에 `{tileUrl, attribution}`을 설정하고 다시 패키징한다. `tileUrl`은 Web Mercator XYZ 템플릿이고 `attribution`은 제공자가 요구하는 표시 문구 및 링크다. 브라우저에 공개할 수 있는 정보만 넣는다.
 
 ## 검증
 
 ```sh
 npm test
+python3 tests/package_national_test.py
 cargo test --locked --manifest-path tools/data-prep/Cargo.toml
 node tests/korea-realdata-smoke.js
 ```
