@@ -319,3 +319,22 @@ test('a fixed-zoom camera orbit retains detailed meshes instead of returning to 
   }
   assert.equal(h.errors.length,0);
 });
+
+test('manual retry replaces a stalled download and ignores its late response',async t=>{
+  const stalled=deferred();
+  let attempts=0,firstSignal;
+  const h=harness(t,{pageDownload({signal,bytes}){
+    if(++attempts===1){firstSignal=signal;return stalled.promise;}
+    return bytes.slice();
+  }});
+  h.stream.update(h.data.view);
+  await h.until(()=>attempts===1,'first page request');
+  h.stream.retry();
+  assert.equal(firstSignal.aborted,true);
+  await h.load();
+  stalled.resolve(new Uint8Array());
+  await flush();
+  assert.equal(attempts,2);
+  assert.equal(h.errors.length,0);
+  assert.equal(h.stream.stats.pending,0);
+});

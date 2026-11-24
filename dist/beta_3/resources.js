@@ -32,8 +32,14 @@ export async function sha256(bytes) {
   const digest=new Uint8Array(await crypto.subtle.digest('SHA-256',bytes));
   return Array.from(digest,b=>b.toString(16).padStart(2,'0')).join('');
 }
+// Each HTTP transfer has its own deadline, including consumption of the body.
+function transferSignal(signal) {
+  const deadline = AbortSignal.timeout(30_000);
+  return signal ? AbortSignal.any([signal, deadline]) : deadline;
+}
 export async function fetchCompressed(base,d,signal) {
   validateDescriptor(d);
+  signal=transferSignal(signal);
   const response=await fetch(datasetUrl(base,d.url),{signal,cache:'no-cache'});
   if(!response.ok)throw new Error(`자료 요청 실패 (${response.status})`);
   const bytes=await boundedBody(response.body,d.compressedByteLength,d.compressedByteLength,signal);
@@ -48,6 +54,7 @@ export async function decodePayload(compressed,d,signal) {
   return bytes;
 }
 export async function fetchPageBytes(base,path,signal,maxBytes=4*MIB) {
+  signal=transferSignal(signal);
   const response=await fetch(datasetUrl(base,path),{signal,cache:'no-cache'});
   if(!response.ok)throw new Error(`목록 요청 실패 (${response.status})`);
   return boundedBody(response.body,maxBytes,null,signal);

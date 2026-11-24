@@ -25,7 +25,7 @@ const params=new URLSearchParams(location.search),requestedDataset=params.get('d
 const dataset=/^[a-zA-Z0-9_-]{1,80}$/.test(requestedDataset)?requestedDataset:'korea-261009-footprint-v3';
 const base=new URL('../data/korea/'+dataset+'/',import.meta.url).href,canvas=$('#overlays'),metrics=createNationalMetrics(),selectedInfo=new Map();
 const opacity={ground:.18,buildings:.92,subway:1};
-let module,wasmReady,runtime,atlas,stream,renderer,manifest,loadPromise,dataError,quality='balanced',matrix=null,streamTimer,noticeTimer;
+let module,wasmReady,runtime,atlas,stream,renderer,manifest,loadPromise,loadController,dataError,quality='balanced',matrix=null,streamTimer,noticeTimer;
 let closed=false,mapReady=false,candidates=[],renderMisses=0,background='normal';
 const viewTrace=[];
 const camera=createFrameCamera();
@@ -71,10 +71,16 @@ function onStreamError(error,request){
   else notice(request?'일부 입체 자료를 불러오지 못했습니다. 표시 설정에서 다시 불러올 수 있습니다.':'입체 자료 처리에 문제가 있습니다. 표시 설정에서 다시 불러와 주세요.');
   updateStatus();
 }
-async function loadData(){
-  if(loadPromise)return loadPromise;dataError=null;
+async function loadData(restart=false){
+  if(loadPromise && !restart)return loadPromise;
+  loadController?.abort();
+  const controller=new AbortController();
+  loadController=controller;
+  const signal=AbortSignal.any([scope.signal,controller.signal]);
+  dataError=null;
   loadPromise=(async()=>{
-    await ensureWasm();const {value:next}=await fetchPage(base,'manifest.json',scope.signal,256*1024);scope.signal.throwIfAborted();
+    await ensureWasm();signal.throwIfAborted();
+    const {value:next}=await fetchPage(base,'manifest.json',signal,256*1024);signal.throwIfAborted();
     const nextRuntime=new module.KoreaRuntime(),nextAtlas=new module.GroundAtlas();
     try{nextRuntime.register_manifest_json(JSON.stringify(next));}
     catch(error){nextRuntime.free();nextAtlas.free();throw error;}
@@ -83,8 +89,8 @@ async function loadData(){
     if(renderer)stream.install(renderer);
     $('#building-detail').textContent=`전국 ${manifest.canonicalBuildings.toLocaleString()}개 · 원본 외곽선 · 가까이서 선택`;
     updateStreams();
-  })().catch(error=>{if(!closed){dataError=error;console.error(error);notice('전국 자료를 불러오지 못했습니다. 로컬 서버의 자료 연결을 확인하고 다시 불러와 주세요.');}throw error;})
-    .finally(()=>{loadPromise=null;updateStatus();});return loadPromise;
+  })().catch(error=>{if(!signal.aborted){dataError=error;console.error(error);notice('전국 자료를 불러오지 못했습니다. 자료 연결을 확인하고 다시 불러와 주세요.');}throw error;})
+    .finally(()=>{if(loadController===controller){loadController=null;loadPromise=null;updateStatus();}});return loadPromise;
 }
 const lifecycle=createRendererLifecycle({
   async create(){if(!navigator.gpu)throw new Error('이 브라우저에서 WebGPU를 사용할 수 없습니다.');await ensureWasm();resize();return module.MapRenderer.create(canvas);},
@@ -240,7 +246,7 @@ function applyQuality(value){
 }
 listen($('#quality'),'change',event=>applyQuality(event.target.value));
 listen($('#restart'),'click',()=>{void lifecycle.restart().then(()=>{if(!manifest)return loadData();updateStreams();}).catch(()=>{});});
-listen($('#retry'),'click',()=>{if(!manifest)void loadData().catch(()=>{});else{stream.retry();updateStreams();}});
+listen($('#retry'),'click',()=>{if(!manifest)void loadData(true).catch(()=>{});else{stream.retry();updateStreams();}});
 const statusTimer=setInterval(()=>{if(!closed&&!document.hidden){updateStatus();if(renderer?.is_device_lost())void lifecycle.recover().catch(()=>{});}},2000);
 const skyTimer=setInterval(()=>{if(mapReady&&!closed&&!document.hidden)map.setSky(skyAt());},60000);
 const controlSync=createMapControlSync({query:$,scope:{get disposed(){return closed;}},getState:()=>({

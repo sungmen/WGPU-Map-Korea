@@ -44,6 +44,7 @@ export function createNationalStream({module,runtime,atlas,base,onChange=()=>{},
         }
       }
       if(!ownsRequest(item))return;
+      item.downloaded=true;
       runtime.mark_downloaded(request.key);update(view);
     }catch(error){fail(item,error);}
   }
@@ -215,7 +216,18 @@ export function createNationalStream({module,runtime,atlas,base,onChange=()=>{},
     update,
     install(next){renderer=next;admissionSignature=null;runtime.gpu_reset();for(const resource of resources.values()){resource.admissionKey=null;resource.visibleCount=0;}update(view);},
     forget(old){if(renderer===old)renderer=null;},
-    retry(){runtime.retry_failed();update(view);},
+    retry(){
+      if(closed)return;
+      for(const [key,item] of pending){
+        if(item.downloaded)continue;
+        pending.delete(key);
+        item.controller.abort();
+        item.compressed=null;
+        runtime.cancel_resource(key);
+      }
+      runtime.retry_failed();
+      update(view);
+    },
     syncSelection(){for(const resource of resources.values())if((resource.kind==='detail'||resource.footprint)&&resource.installedRenderer===renderer)renderer?.set_layer_selected_features(resource.gpuId,flags(resource));update(view);onChange();},
     pick(x,y,width,height){
       const hits=[];if(!renderer||!lastPlan)return hits;

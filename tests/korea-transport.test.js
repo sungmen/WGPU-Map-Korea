@@ -26,13 +26,13 @@ test('bounded national transfer and decode verify both hashes and reject corrupt
   await assert.rejects(fetchCompressed('http://localhost/data/korea/snapshot/',{...d,compressedByteLength:1}),/용량/);
 });
 test('HTTP failures, invalid JSON, length limits and cancellation remain retryable',async t=>{
-  const {d,compressed}=payload();let ok=false;
-  t.mock.method(globalThis,'fetch',async()=>ok?new Response(compressed):new Response('',{status:404}));
-  await assert.rejects(fetchCompressed('http://localhost/data/korea/snapshot/',d),/404/);ok=true;
+  const {d,compressed}=payload();let response=()=>new Response('',{status:404});
+  t.mock.method(globalThis,'fetch',async()=>response());
+  await assert.rejects(fetchCompressed('http://localhost/data/korea/snapshot/',d),/404/);response=()=>new Response(compressed);
   assert.equal((await fetchCompressed('http://localhost/data/korea/snapshot/',d)).length,compressed.length);
-  t.mock.method(globalThis,'fetch',async()=>new Response('{bad json'));
+  response=()=>new Response('{bad json');
   await assert.rejects(fetchPage('http://localhost/data/korea/snapshot/','manifest.json'),SyntaxError);
-  t.mock.method(globalThis,'fetch',async()=>new Response(JSON.stringify({formatVersion:2})));
+  response=()=>new Response(JSON.stringify({formatVersion:2}));
   await assert.rejects(fetchPage('http://localhost/data/korea/snapshot/','manifest.json',undefined,2),/용량/);
   const page=await fetchPage('http://localhost/data/korea/snapshot/','manifest.json');assert.equal(page.value.formatVersion,2);
   const controller=new AbortController();controller.abort();
@@ -46,4 +46,17 @@ test('only one decode/import runs and one failure does not strand later resource
   await Promise.resolve();assert.deepEqual(calls,['first']);release();
   await assert.rejects(first,/corrupt/);assert.equal(await second,'restored');assert.deepEqual(calls,['first','second']);
   queue.close();await assert.rejects(queue.run(()=>assert.fail('closed')),{name:'AbortError'});
+});
+
+test('deadline aborts a manifest body that stalls after HTTP headers',async t=>{
+  const timeout=AbortSignal.timeout.bind(AbortSignal);
+  t.mock.method(AbortSignal,'timeout',ms=>{
+    assert.equal(ms,30_000);
+    return timeout(25);
+  });
+  const {createServer}=await import('node:http');
+  const server=createServer((_req,res)=>{res.writeHead(200);res.write('{');});
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+  t.after(()=>{server.closeAllConnections();server.close();});
+  await assert.rejects(fetchPage('http://127.0.0.1:'+server.address().port+'/','manifest.json'),{name:'TimeoutError'});
 });
