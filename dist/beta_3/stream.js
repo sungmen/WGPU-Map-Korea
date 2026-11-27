@@ -118,16 +118,18 @@ export function createNationalStream({module,runtime,atlas,base,onChange=()=>{},
   }
   function applyFrame(plan,currentView) {
     const keys=new Set(plan.renderResources);
+    const terrainEnabled=currentView.ground??true;
+    atlas.set_terrain_enabled(terrainEnabled);
     atlas.set_active(plan.renderResources.filter(key=>resources.get(key)?.kind==='terrain'));
     // Download/decode callbacks can change request state without changing the
     // actual frame. Reuse the native admission until projection or submitted
     // resource coverage changes; opacity/selection never change this ranking.
     const signature=JSON.stringify([currentView.bounds,currentView.zoom,currentView.matrix,
-      currentView.width,currentView.height,currentView.buildings,plan.baseWork,plan.renderResources,runtime.selection_json()]);
+      currentView.width,currentView.height,currentView.buildings,terrainEnabled,plan.baseWork,plan.renderResources,runtime.selection_json()]);
     const admission=signature===admissionSignature&&lastAdmission?lastAdmission:
       JSON.parse(runtime.admit_overview_json(JSON.stringify(currentView),plan.baseWork));
     const byChunk=new Map(admission.chunks.map(chunk=>[chunk.key,chunk]));
-    const groundGeneration=atlas.generation();
+    const groundVersion=terrainEnabled?atlas.generation():'flat';
     for(const resource of resources.values()) {
       const visible=keys.has(resource.key);
       if(resource.kind==='overview') {
@@ -138,7 +140,7 @@ export function createNationalStream({module,runtime,atlas,base,onChange=()=>{},
           continue;
         }
         const roofOnly=byChunk.get(resource.key)?.roofOnly??indices.map(()=>false);
-        const admissionKey=groundGeneration+':'+indices.join(',')+':'+roofOnly.map(Number).join('');
+        const admissionKey=groundVersion+':'+indices.join(',')+':'+roofOnly.map(Number).join('');
         if(resource.admissionKey!==admissionKey) {
           resource.compact?.free();resource.compact=null;
           resource.visibleCount=0;resource.roofCount=0;resource.admissionKey=null;
@@ -171,9 +173,9 @@ export function createNationalStream({module,runtime,atlas,base,onChange=()=>{},
         if(resource.visibleCount){renderer.set_layer_visible(resource.gpuId,visible&&currentView.buildings);renderer.set_layer_opacity(resource.gpuId,currentView.buildingOpacity??.92);}
       } else {
         if(resource.installedRenderer!==renderer)continue;
-        renderer.set_layer_visible(resource.gpuId,visible&&(resource.kind==='terrain'?currentView.ground:resource.kind==='subway'?currentView.subway:currentView.buildings));
+        renderer.set_layer_visible(resource.gpuId,visible&&(resource.kind==='terrain'?terrainEnabled:resource.kind==='subway'?currentView.subway:currentView.buildings));
         renderer.set_layer_opacity(resource.gpuId,resource.kind==='terrain'?currentView.groundOpacity??.18:resource.kind==='subway'?currentView.subwayOpacity??1:currentView.buildingOpacity??.92);
-        if(resource.kind==='terrain'){renderer.set_layer_occluder(resource.gpuId,visible&&currentView.buildings);renderer.set_layer_surface_style(resource.gpuId,resource.owner.index_count(),currentView.slope??false);}
+        if(resource.kind==='terrain'){renderer.set_layer_occluder(resource.gpuId,visible&&terrainEnabled&&currentView.buildings);renderer.set_layer_surface_style(resource.gpuId,resource.owner.index_count(),currentView.slope??false);}
       }
     }
     admissionSignature=signature;lastAdmission=admission;

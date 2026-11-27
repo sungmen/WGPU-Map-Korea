@@ -50,6 +50,7 @@ export const groundatlas_remove: (a: number, b: number, c: number) => void;
 export const groundatlas_sample_ground: (a: number, b: number, c: number) => [number, number];
 export const groundatlas_sample_mercator: (a: number, b: number, c: number) => [number, number];
 export const groundatlas_set_active: (a: number, b: number, c: number) => [number, number, number];
+export const groundatlas_set_terrain_enabled: (a: number, b: number) => void;
 export const groundfield_cpu_bytes: (a: number) => number;
 export const groundfield_local: (a: number, b: number, c: number) => [number, number];
 export const groundfield_new: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number, number];
@@ -116,8 +117,8 @@ export const tileindex_visible_stable: (a: number, b: number, c: number, d: numb
 export const wasm_memory_bytes: () => number;
 export const wasm_bindgen__convert__closures_____invoke__h0c2763978005ce60: (a: number, b: number, c: any, d: any) => void;
 export const wasm_bindgen__convert__closures_____invoke__h42ce7dfe5b11e720: (a: number, b: number, c: any) => [number, number];
-export const wasm_bindgen__convert__closures_____invoke__h42ce7dfe5b11e720_108: (a: number, b: number, c: any) => [number, number];
 export const wasm_bindgen__convert__closures_____invoke__h42ce7dfe5b11e720_109: (a: number, b: number, c: any) => [number, number];
+export const wasm_bindgen__convert__closures_____invoke__h42ce7dfe5b11e720_110: (a: number, b: number, c: any) => [number, number];
 export const wasm_bindgen__convert__closures_____invoke__hd23dfb0583d52efd: (a: number, b: number, c: any) => [number, number];
 export const wasm_bindgen__convert__closures_____invoke__h00ade1c8e5931b54: (a: number, b: number, c: any) => void;
 export const __wbindgen_malloc: (a: number, b: number) => number;

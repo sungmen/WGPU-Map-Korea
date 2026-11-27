@@ -112,6 +112,7 @@ function harness(t,options={}) {
     insert(...args){atlasCalls.push(['insert',args[0]]);return atlasOwner.insert(...args);},
     remove(...args){atlasCalls.push(['remove',args[0]]);return atlasOwner.remove(...args);},
     set_active(...args){return atlasOwner.set_active(...args);},
+    set_terrain_enabled(enabled){atlasOwner.set_terrain_enabled(enabled);},
     generation(){return atlasOwner.generation();},
     anchor_selected(...args){atlasCalls.push(['anchor',Array.from(args[1])]);return track(atlasOwner.anchor_selected(...args),'compact',compacts);}
   };
@@ -204,17 +205,19 @@ test('change observers receive the final plan and building counts after the last
   assert.equal(last.plan,h.stream.stats.plan,'no hidden update should make the observer immediately stale');
 });
 
-test('national stream submits indexed terrain count and retains depth when terrain paint is disabled',async t=>{
+test('national stream submits indexed terrain and removes terrain depth when disabled',async t=>{
   const h=harness(t);await h.load();
   const terrain=h.renderer.events.find(e=>e[0]==='upload'&&e[3]===6);
   assert.ok(terrain);assert.equal(terrain[2],129*129,'the full sampled grid is indexed by six submitted indices in this fixture');
   const styles=h.renderer.events.filter(e=>e[0]==='surface');assert.ok(styles.length);
   assert.ok(styles.every(e=>e[2]===6),'surface shader limits must use index_count, not vertex_count');
   const overviewUploads=h.renderer.events.filter(e=>e[0]==='instances').length;
+  assert.equal(h.renderer.events.filter(e=>e[0]==='occluder'&&e[1]===terrain[1]).at(-1)[2],true);
   h.stream.update({...h.data.view,ground:false,slope:true});
-  assert.ok(h.renderer.events.some(e=>e[0]==='occluder'&&e[1]===terrain[1]&&e[2]===true));
+  assert.equal(h.renderer.events.filter(e=>e[0]==='occluder'&&e[1]===terrain[1]).at(-1)[2],false);
+  assert.equal(h.renderer.layers.get(terrain[1]).visible,false);
   assert.ok(h.renderer.events.some(e=>e[0]==='surface'&&e[1]===terrain[1]&&e[2]===6&&e[3]===true));
-  assert.equal(h.renderer.events.filter(e=>e[0]==='instances').length,overviewUploads,'unchanged admitted buffers are reused');
+  assert.equal(h.renderer.events.filter(e=>e[0]==='instances').length,overviewUploads+1,'toggling terrain reanchors the admitted instances');
   assert.ok(h.compacts.length);assert.ok(h.compacts.every(c=>c.freed===1),'every temporary compact owner is freed after upload');
   assert.equal(h.errors.length,0);
 });
@@ -317,6 +320,18 @@ test('a fixed-zoom camera orbit retains detailed meshes instead of returning to 
     assert.ok(h.owners.every(owner=>owner.freed===0));
     assert.ok(h.stream.stats.plan.baseWork<=h.stream.stats.plan.limits.submittedWork);
   }
+  assert.equal(h.errors.length,0);
+});
+
+test('legacy meshes with baked elevation switch to flat instances while terrain is off',async t=>{
+  const h=harness(t,{detail:true});await h.load();
+  const view={...h.data.view,zoom:14.2};
+  h.stream.update({...view,ground:false});
+  assert.equal(h.stream.stats.detailCount,0);
+  assert.equal(h.stream.stats.overviewCount,1);
+  h.stream.update(view);
+  assert.equal(h.stream.stats.detailCount,1);
+  assert.equal(h.stream.stats.overviewCount,0);
   assert.equal(h.errors.length,0);
 });
 

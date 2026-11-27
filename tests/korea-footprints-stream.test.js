@@ -15,7 +15,7 @@ const scaleAt=y=>2*Math.PI*6371008.8/Math.cosh(Math.PI*(1-2*y));
 
 // The fixture is an L-shaped original footprint. Its missing southeast quarter
 // detects any accidental bbox render/pick fallback, including the roof LOD.
-function fixture({overlap=false,noData=false}={}) {
+function fixture({overlap=false,noData=false,minHeight=0}={}) {
   const key='7/110/50',side=1/128,origin=[110/128,0,50/128];
   const bounds=[origin[0],origin[2],origin[0]+side,origin[2]+side];
   const terrainKey=`terrain:${key}`,overviewKey=`overview:${key}:0`,files=new Map();
@@ -51,21 +51,24 @@ function fixture({overlap=false,noData=false}={}) {
   const points=[],faces=[],buildings=[],instanceBytes=new Uint8Array((overlap?2:1)*56),instance=new DataView(instanceBytes.buffer);
   for(let number=0;number<(overlap?2:1);number++) {
     const id=number+1,height=25+number*5,vstart=points.length,istart=faces.length;
-    const roof=(x,z)=>[x,height/scaleAt(origin[2]+z),z,id];
+    const roof=(x,z)=>[x,(minHeight+height)/scaleAt(origin[2]+z),z,id];
+    const floor=(x,z)=>[x,minHeight/scaleAt(origin[2]+z),z,id];
     points.push(...ring.map(([x,z])=>roof(x,z)));
     faces.push(...[0,1,3,1,2,3,0,3,5,3,4,5].map(i=>vstart+i));
     const roofWork=faces.length-istart;
     for(let edge=0;edge<ring.length;edge++) {
       const [a,b]=[ring[edge],ring[(edge+1)%ring.length]],start=points.length;
-      points.push([a[0],0,a[1],id],[b[0],0,b[1],id],roof(...b),roof(...a));
+      points.push(floor(...a),floor(...b),roof(...b),roof(...a));
       faces.push(start,start+1,start+2,start,start+2,start+3);
     }
     const b=[side*.45,side*.45,side*.55,side*.55];
-    const roofCorners=[b[1],b[3],b[1],b[3]].map(z=>height/scaleAt(origin[2]+z));
-    [...b,...Array(4).fill(0),...roofCorners].forEach((v,j)=>instance.setFloat32(number*56+j*4,v,true));
+    const cornerScales=[b[1],b[3],b[1],b[3]].map(z=>scaleAt(origin[2]+z));
+    const floorCorners=cornerScales.map(scale=>minHeight/scale);
+    const roofCorners=cornerScales.map(scale=>(minHeight+height)/scale);
+    [...b,...floorCorners,...roofCorners].forEach((v,j)=>instance.setFloat32(number*56+j*4,v,true));
     instanceBytes.set([180,200,220,255],number*56+48);instance.setUint32(number*56+52,id,true);
     buildings.push({id,globalId:`way/${12345+number}`,name:`L footprint ${id}`,source:'OSM height',
-      sourceSlot:id,sourceKey:`way/${12345+number}`,minHeight:0,renderHeight:height,areaMeters2:100,
+      sourceSlot:id,sourceKey:`way/${12345+number}`,minHeight,renderHeight:minHeight+height,areaMeters2:100,
       terrainKeys:[],detailPieceKeys:[],vertexRange:[vstart,points.length-vstart],indexRange:[istart,faces.length-istart],
       roofIndexCount:roofWork,fullWork:faces.length-istart,roofWork,geometricErrorMeters:height});
   }
@@ -106,7 +109,7 @@ function fakeRenderer() {
     remove_layer(id){events.push(['remove',id]);layers.delete(id);},
     set_layer_origin(id,x,z){has(id);layers.get(id).origin=[x,z];},
     set_layer_group(id){has(id);},set_layer_visible(id,value){has(id);layers.get(id).visible=value;},
-    set_layer_opacity(id){has(id);},set_layer_occluder(id){has(id);},set_layer_surface_style(id){has(id);},
+    set_layer_opacity(id){has(id);},set_layer_occluder(id,value){has(id);layers.get(id).occluder=value;},set_layer_surface_style(id){has(id);},
     set_layer_selected_features(id,ids){has(id);events.push(['selected',id,Array.from(ids)]);},
     pick_layer_cpu(id,owner,x,y,width,height){
       const layer=layers.get(id);if(!layer?.visible)return new Float64Array();
@@ -138,6 +141,7 @@ function harness(t,options={}) {
   }};
   const atlas={insert(...args){return atlasOwner.insert(...args);},remove(...args){return atlasOwner.remove(...args);},
     set_active(...args){return atlasOwner.set_active(...args);},generation(){return atlasOwner.generation();},
+    set_terrain_enabled(value){atlasOwner.set_terrain_enabled(value);},
     anchor_footprints(...args){return track(atlasOwner.anchor_footprints(...args),'anchored footprint',compacts);}};
   const transport={async fetchPageBytes(_base,path,signal){signal.throwIfAborted();downloads.push(path);return data.files.get(path).raw.slice();},
     async fetchCompressed(_base,descriptor,signal){signal.throwIfAborted();validateDescriptor(descriptor);downloads.push(descriptor.url);return data.files.get(descriptor.url).compressed.slice();},decodePayload};
@@ -155,8 +159,8 @@ function harness(t,options={}) {
     }
   }
   const update=view=>{renderer.setView(view);stream.update(view);};
-  async function load(){update(data.view);await until(()=>stream.stats.pending===0&&
-    stream.stats.plan?.renderResources.includes(data.overviewKey)&&stream.stats.overviewCount+stream.stats.detailCount===(options.noData?0:data.buildings.length),'original footprint load');}
+  async function load(view=data.view){update(view);await until(()=>stream.stats.pending===0&&
+    stream.stats.plan?.renderResources.includes(data.overviewKey)&&stream.stats.overviewCount+stream.stats.detailCount===(options.noData&&view.ground?0:data.buildings.length),'original footprint load');}
   function recover(){const previous=renderer;stream.forget(previous);renderer=fakeRenderer();renderer.setView(data.view);stream.install(renderer);return renderer;}
   function assertBudget(){
     const usage=JSON.parse(runtimeOwner.usage_json());
@@ -175,6 +179,48 @@ test('roof and full LOD retain the original L silhouette and never issue instanc
   assert.equal(h.stream.pick(380,420,800,800)[0]?.globalId,'way/12345');
   assert.deepEqual(h.stream.pick(420,420,800,800),[],'the missing L quarter must remain empty');
   const usage=h.assertBudget();assert.ok(usage.groundBytes>0,'runtime SSE owns actual active terrain grids');
+  assert.equal(h.errors.length,0);
+});
+
+test('terrain starts off and toggling it moves the building base without changing its height',async t=>{
+  const html=readFileSync(new URL('../dist/beta_3/index.html',import.meta.url),'utf8');
+  const groundInput=html.match(/<input\b[^>]*\bid="ground"[^>]*>/)?.[0];
+  assert.ok(groundInput);
+  const ground=/\schecked(?:[\s=>]|$)/.test(groundInput);
+  assert.equal(ground,false);
+
+  const h=harness(t,{minHeight:5}),flat={...h.data.view,ground};await h.load(flat);
+  const downloads=h.downloads.length;
+  const terrain=()=>h.renderer.layers.get(100);
+  function roofDepth(){
+    const [id,layer]=[...h.renderer.layers].find(([id])=>id>=1000000);
+    assert.equal(layer.visible,true);
+    const [feature,depth]=h.renderer.pick_layer_cpu(id,layer.owner,380,420,800,800);
+    assert.equal(feature,1);
+    return depth;
+  }
+  const {renderHeight,minHeight}=h.data.buildings[0],scale=scaleAt(h.data.origin[2]+.525*h.data.side);
+  const expectedRoof=(renderHeight-minHeight)/scale;
+  const flatDepth=roofDepth();
+  assert.ok(Math.abs(flatDepth-(.5-25000*expectedRoof))<1e-7,'flat roof retains its source height');
+  assert.equal(terrain().visible,false);assert.equal(terrain().occluder,false);
+
+  h.update(h.data.view);
+  assert.ok(Math.abs(roofDepth()-(flatDepth-25000*(1e-6+minHeight/scale)))<1e-7,
+    'terrain-enabled geometry includes sampled ground and its original minimum height');
+  assert.equal(terrain().visible,true);assert.equal(terrain().occluder,true);
+
+  h.update(flat);
+  assert.equal(roofDepth(),flatDepth);
+  assert.equal(terrain().visible,false);assert.equal(terrain().occluder,false);
+
+  const orbit={...flat,matrix:[...flat.matrix]};orbit.matrix[9]=100000;
+  h.runtime.toggle_selection('way/12345');h.stream.syncSelection();
+  h.update(orbit);
+  assert.equal(h.stream.pick(380,438,800,800)[0]?.globalId,'way/12345','flat walls reach the base plane');
+  h.update({...orbit,ground:true});
+  assert.deepEqual(h.stream.pick(380,438,800,800),[],'anchored walls start above the flat base plane');
+  assert.equal(h.downloads.length,downloads);
   assert.equal(h.errors.length,0);
 });
 
@@ -273,5 +319,9 @@ test('missing active ground omits a complete canonical polygon instead of drawin
   assert.equal(h.stream.stats.overviewCount,0);assert.equal(h.stream.stats.detailCount,0);
   assert.ok(h.renderer.events.some(e=>e[0]==='footprint'&&e[2]===0&&e[3]===0));
   h.assertBudget();
-  assert.deepEqual(h.stream.pick(380,420,800,800),[]);assert.equal(h.errors.length,0);
+  assert.deepEqual(h.stream.pick(380,420,800,800),[]);
+  h.update({...h.data.view,ground:false});
+  assert.equal(h.stream.stats.overviewCount+h.stream.stats.detailCount,1);
+  assert.equal(h.stream.pick(380,420,800,800)[0]?.globalId,'way/12345');
+  assert.equal(h.errors.length,0);
 });

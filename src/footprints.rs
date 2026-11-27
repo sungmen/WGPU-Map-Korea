@@ -1,6 +1,6 @@
 //! Original polygon ownership. Bounds are for admission only, never geometry.
 //! Each feature's roof is a prefix of its complete, indexed extrusion.
-use crate::{CpuMesh, GroundAtlas, vertex::GpuVertex};
+use crate::{CpuMesh, GroundAtlas, korea_ground::meter_scale, vertex::GpuVertex};
 use serde::Deserialize;
 use std::collections::{BTreeSet, HashMap};
 #[cfg(target_arch = "wasm32")]
@@ -10,6 +10,8 @@ use wasm_bindgen::prelude::*;
 #[serde(rename_all = "camelCase")]
 struct Feature {
     id: u32,
+    #[serde(default)]
+    min_height: f64,
     vertex_range: [usize; 2],
     index_range: [usize; 2],
     roof_index_count: usize,
@@ -82,6 +84,8 @@ impl FootprintMesh {
             let [first, count] = f.vertex_range;
             let [start, work] = f.index_range;
             if !seen.insert(f.id)
+                || !f.min_height.is_finite()
+                || f.min_height < 0.
                 || first != vertex_end
                 || start != index_end
                 || count < 3
@@ -132,7 +136,7 @@ impl FootprintMesh {
 impl FootprintMesh {
     pub(crate) fn anchor(
         &self,
-        atlas: &GroundAtlas,
+        atlas: Option<&GroundAtlas>,
         admitted: Vec<u32>,
         roof_only: Vec<u8>,
         origin: [f64; 2],
@@ -184,33 +188,34 @@ impl FootprintMesh {
                 .get(candidate as usize)
                 .ok_or("Footprint admission index outside catalog")?;
             let [first, count] = f.vertex_range;
-            // Sampling a shared horizontal position once avoids redoing terrain
-            // lookup for its roof, base and adjoining hard-normal wall vertices.
-            let mut samples = HashMap::new();
-            let mut anchored = Vec::with_capacity(count);
-            let mut complete = true;
-            for original in &self.vertices[first..first + count] {
-                let [x, y, z] = original.position;
-                let key = (x.to_bits(), z.to_bits());
-                let ground = *samples.entry(key).or_insert_with(|| {
-                    atlas.sample_mercator(origin[0] + f64::from(x), origin[1] + f64::from(z))
-                });
-                let Some(ground) = ground else {
-                    complete = false;
-                    break;
-                };
-                let mut vertex = *original;
-                vertex.position[1] = (ground + f64::from(y)) as f32;
-                if !vertex.position[1].is_finite() {
-                    return Err("Anchored footprint exceeds Float32".into());
+            let source = &self.vertices[first..first + count];
+            let mut anchored = Vec::new();
+            let positioned = if let Some(atlas) = atlas {
+                // Reuse samples at shared roof, base and wall positions.
+                let mut samples = HashMap::new();
+                anchored.reserve_exact(count);
+                for original in source {
+                    let [x, y, z] = original.position;
+                    let key = (x.to_bits(), z.to_bits());
+                    let ground = *samples.entry(key).or_insert_with(|| {
+                        atlas.sample_mercator(origin[0] + f64::from(x), origin[1] + f64::from(z))
+                    });
+                    let Some(ground) = ground else { break };
+                    let mut vertex = *original;
+                    vertex.position[1] = (ground + f64::from(y)) as f32;
+                    if !vertex.position[1].is_finite() {
+                        return Err("Anchored footprint exceeds Float32".into());
+                    }
+                    anchored.push(vertex);
                 }
-                anchored.push(vertex);
-            }
-            // A feature is atomic, including multipart shells and courtyard.
-            // NoData omits this feature, never replaces it with a bounding box.
-            if !complete {
-                continue;
-            }
+                // A feature is atomic, including multipart shells and courtyard.
+                if anchored.len() != count {
+                    continue;
+                }
+                &anchored[..]
+            } else {
+                source
+            };
             let work = if roof == 1 {
                 f.roof_index_count
             } else {
@@ -222,7 +227,21 @@ impl FootprintMesh {
                 if remap[local] == u32::MAX {
                     remap[local] =
                         u32::try_from(vertices.len()).map_err(|_| "Footprint index overflow")?;
-                    vertices.push(anchored[local]);
+                    let mut vertex = positioned[local];
+                    if atlas.is_none() && f.min_height > 0. {
+                        // The source stores heights above terrain. Remove the
+                        // floor offset from roof and walls by the same amount.
+                        let scale = meter_scale(origin[1] + f64::from(vertex.position[2]));
+                        let floor = (f.min_height * scale) as f32;
+                        let above_floor = vertex.position[1] - floor;
+                        // Rounded XZ and Y can reconstruct the base a few ULPs apart.
+                        vertex.position[1] = if above_floor <= floor * (2. * f32::EPSILON) {
+                            0.
+                        } else {
+                            above_floor
+                        };
+                    }
+                    vertices.push(vertex);
                 }
                 indices.push(remap[local]);
             }

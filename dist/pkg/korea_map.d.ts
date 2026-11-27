@@ -73,8 +73,8 @@ export class GroundAtlas {
     [Symbol.dispose](): void;
     anchor_footprints(owner: FootprintMesh, admitted: Uint32Array, roof_only: Uint8Array, origin_x: number, origin_z: number): CpuMesh;
     /**
-     * Height arrays remain physical metres. All four corners use the visible
-     * terrain's converted Y before adding latitude-correct physical offsets.
+     * The visible terrain supplies the ground Y for each corner. In flat mode
+     * the floor is zero and the roof uses the building's physical thickness.
      */
     anchor_selected(owner: CpuInstancesV2, indices: Uint32Array, min_heights: Float64Array, roof_heights: Float64Array, origin_x: number, origin_z: number): CpuInstancesV2;
     cpu_bytes(): number;
@@ -85,6 +85,7 @@ export class GroundAtlas {
     sample_ground(lon: number, lat: number): number | undefined;
     sample_mercator(x: number, z: number): number | undefined;
     set_active(keys: string[]): boolean;
+    set_terrain_enabled(enabled: boolean): void;
 }
 
 export class GroundField {
@@ -290,6 +291,7 @@ export interface InitOutput {
     readonly groundatlas_sample_ground: (a: number, b: number, c: number) => [number, number];
     readonly groundatlas_sample_mercator: (a: number, b: number, c: number) => [number, number];
     readonly groundatlas_set_active: (a: number, b: number, c: number) => [number, number, number];
+    readonly groundatlas_set_terrain_enabled: (a: number, b: number) => void;
     readonly groundfield_cpu_bytes: (a: number) => number;
     readonly groundfield_local: (a: number, b: number, c: number) => [number, number];
     readonly groundfield_new: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number, number];
@@ -356,8 +358,8 @@ export interface InitOutput {
     readonly wasm_memory_bytes: () => number;
     readonly wasm_bindgen__convert__closures_____invoke__h0c2763978005ce60: (a: number, b: number, c: any, d: any) => void;
     readonly wasm_bindgen__convert__closures_____invoke__h42ce7dfe5b11e720: (a: number, b: number, c: any) => [number, number];
-    readonly wasm_bindgen__convert__closures_____invoke__h42ce7dfe5b11e720_108: (a: number, b: number, c: any) => [number, number];
     readonly wasm_bindgen__convert__closures_____invoke__h42ce7dfe5b11e720_109: (a: number, b: number, c: any) => [number, number];
+    readonly wasm_bindgen__convert__closures_____invoke__h42ce7dfe5b11e720_110: (a: number, b: number, c: any) => [number, number];
     readonly wasm_bindgen__convert__closures_____invoke__hd23dfb0583d52efd: (a: number, b: number, c: any) => [number, number];
     readonly wasm_bindgen__convert__closures_____invoke__h00ade1c8e5931b54: (a: number, b: number, c: any) => void;
     readonly __wbindgen_malloc: (a: number, b: number) => number;

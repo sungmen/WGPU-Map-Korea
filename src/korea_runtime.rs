@@ -3,6 +3,7 @@
 //! Browser code only fetches the requested payloads and reports lifecycle events.
 //! A ready parent is replaced only after all four child pages and resources are
 //! ready; failed or over-budget refinements retain that parent without retrying.
+use crate::korea_ground::meter_scale;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 #[cfg(target_arch = "wasm32")]
@@ -286,6 +287,8 @@ struct View {
     other_work: u64,
     #[serde(default = "yes")]
     buildings: bool,
+    #[serde(default = "yes")]
+    ground: bool,
     #[serde(default)]
     subway: bool,
 }
@@ -947,7 +950,9 @@ impl KoreaRuntime {
             if let Some(node) = self.nodes.get(key) {
                 if let Some(terrain) = &node.terrain {
                     render_resources.insert(terrain.key.clone());
-                    base_work = base_work.saturating_add(terrain.work);
+                    if view.ground {
+                        base_work = base_work.saturating_add(terrain.work);
+                    }
                 }
                 if view.buildings && node.building_representation.is_empty() {
                     for overview in &node.overview {
@@ -966,7 +971,8 @@ impl KoreaRuntime {
                 &mut wanted,
             );
         }
-        if self.details_active {
+        // Legacy details have terrain height baked into their vertices.
+        if view.ground && self.details_active {
             let selected_pieces = if self.selected.is_empty() {
                 BTreeSet::new()
             } else {
@@ -1266,7 +1272,9 @@ impl KoreaRuntime {
         let active_ground = self
             .grounds
             .iter()
-            .filter(|(key, _)| self.rendering.contains(*key) && self.resource_ready(key))
+            .filter(|(key, _)| {
+                view.ground && self.rendering.contains(*key) && self.resource_ready(key)
+            })
             .map(|(_, ground)| ground)
             .collect::<Vec<_>>();
         let mut cells: [Vec<Ranked<'_>>; 64] = std::array::from_fn(|_| Vec::new());
@@ -1278,7 +1286,10 @@ impl KoreaRuntime {
                 // A ready but non-submitted detailed piece must not hide its
                 // overview. Every required piece and terrain dependency must
                 // be part of the actual frame or retained surface.
-                if !chunk.footprint && self.details_active && self.detail_complete(&candidate.meta)
+                if !chunk.footprint
+                    && view.ground
+                    && self.details_active
+                    && self.detail_complete(&candidate.meta)
                 {
                     continue;
                 }
@@ -2175,7 +2186,7 @@ impl KoreaRuntime {
                     .strip_prefix("detail:")
                     .and_then(|key| self.resources.get(key).map(|r| &r.spec))
                 {
-                    self.details_active && intersects(&spec.bounds, &view.bounds)
+                    view.ground && self.details_active && intersects(&spec.bounds, &view.bounds)
                 } else if let Some(spec) = branch
                     .strip_prefix("footprint:")
                     .and_then(|key| self.resources.get(key).map(|r| &r.spec))
@@ -2226,6 +2237,7 @@ impl KoreaRuntime {
         }
         if resource.spec.kind == Kind::Detail {
             return view.buildings
+                && view.ground
                 && self.details_active
                 && intersects(&resource.spec.bounds, &view.bounds);
         }
@@ -2790,7 +2802,8 @@ fn project_candidate(
     let mut max = [f64::NEG_INFINITY; 2];
     let mut visible = false;
     let mut error_pixels = 0f64;
-    let mut uncertain_error = candidate.meta.geometric_error_meters.is_some() && ground.is_empty();
+    let mut uncertain_error =
+        view.ground && candidate.meta.geometric_error_meters.is_some() && ground.is_empty();
     for (i, corner) in corners.iter().enumerate() {
         let ground_height = if ground.is_empty() {
             0.
@@ -2807,11 +2820,20 @@ fn project_candidate(
             }
         };
         let mut floor_screen = None;
-        for h in [candidate.floor[i], candidate.roof[i]] {
+        let heights = if view.ground {
+            [f64::from(candidate.floor[i]), f64::from(candidate.roof[i])]
+        } else {
+            let scale = meter_scale(origin[2] + f64::from(corner[1]));
+            [
+                0.,
+                (candidate.meta.render_height - candidate.meta.min_height) * scale,
+            ]
+        };
+        for h in heights {
             let position = [
                 origin[0] + corner[0] as f64,
                 origin[2] + corner[1] as f64,
-                origin[1] + h as f64 + ground_height,
+                h + ground_height + if view.ground { origin[1] } else { 0. },
                 1.,
             ];
             let clip: [f64; 4] = std::array::from_fn(|row| {

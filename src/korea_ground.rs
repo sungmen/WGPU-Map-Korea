@@ -62,6 +62,7 @@ pub struct GroundAtlas {
     fallback: Vec<String>,
     generation: u32,
     active_levels: u8,
+    terrain_enabled: bool,
 }
 impl Default for GroundAtlas {
     fn default() -> Self {
@@ -78,7 +79,12 @@ impl GroundAtlas {
         origin_x: f64,
         origin_z: f64,
     ) -> Result<crate::CpuMesh, String> {
-        owner.anchor(self, admitted, roof_only, [origin_x, origin_z])
+        owner.anchor(
+            self.terrain_enabled.then_some(self),
+            admitted,
+            roof_only,
+            [origin_x, origin_z],
+        )
     }
     #[cfg_attr(target_arch = "wasm32", wasm_bindgen(constructor))]
     pub fn new() -> Self {
@@ -89,7 +95,11 @@ impl GroundAtlas {
             fallback: Vec::new(),
             generation: 0,
             active_levels: 0,
+            terrain_enabled: true,
         }
+    }
+    pub fn set_terrain_enabled(&mut self, enabled: bool) {
+        self.terrain_enabled = enabled;
     }
     pub fn insert(
         &mut self,
@@ -222,8 +232,8 @@ impl GroundAtlas {
         let p = crate::korea_runtime::mercator_from_lng_lat(lon, lat).ok()?;
         Some(self.sample_mercator(p[0], p[1])? / meter_scale(p[1]))
     }
-    /// Height arrays remain physical metres. All four corners use the visible
-    /// terrain's converted Y before adding latitude-correct physical offsets.
+    /// The visible terrain supplies the ground Y for each corner. In flat mode
+    /// the floor is zero and the roof uses the building's physical thickness.
     pub fn anchor_selected(
         &self,
         owner: &CpuInstancesV2,
@@ -256,13 +266,23 @@ impl GroundAtlas {
             let north = origin_z + f64::from(n);
             let south = origin_z + f64::from(s);
             let scales = [meter_scale(north), meter_scale(south)];
-            let floors = scales.map(|scale| min_heights[i] * scale);
-            let roofs = scales.map(|scale| roof_heights[i] * scale);
+            let (min_height, roof_height) = if self.terrain_enabled {
+                (min_heights[i], roof_heights[i])
+            } else {
+                (0., roof_heights[i] - min_heights[i])
+            };
+            let floors = scales.map(|scale| min_height * scale);
+            let roofs = scales.map(|scale| roof_height * scale);
             let mut complete = true;
             for (corner, (x, z)) in [(w, n), (w, s), (e, n), (e, s)].into_iter().enumerate() {
                 let x = origin_x + f64::from(x);
                 let z = origin_z + f64::from(z);
-                let Some(ground) = self.sample_mercator(x, z) else {
+                let ground = if self.terrain_enabled {
+                    self.sample_mercator(x, z)
+                } else {
+                    Some(0.)
+                };
+                let Some(ground) = ground else {
                     complete = false;
                     break;
                 };
@@ -316,7 +336,7 @@ fn tile_neighbors(position: f64) -> ([u32; 2], usize) {
     };
     ([current, neighbor], if current == neighbor { 1 } else { 2 })
 }
-fn meter_scale(y: f64) -> f64 {
+pub(crate) fn meter_scale(y: f64) -> f64 {
     // cos(atan(sinh(t))) = 1/cosh(t). This is the identical latitude
     // correction with one transcendental operation rather than three.
     (std::f64::consts::PI * (1. - 2. * y)).cosh() / CIRCUMFERENCE
