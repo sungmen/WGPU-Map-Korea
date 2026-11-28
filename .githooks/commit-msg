@@ -1,0 +1,6 @@
+#!/bin/sh
+
+if LC_ALL=C grep -Eiq '^\[AI\]|^[[:space:]]*Commit-Origin[[:space:]]*:[[:space:]]*AI[[:space:]]*$' "$1"; then
+    printf '%s\n' '커밋 메시지에서 실행 주체를 표시하는 AI 접두어 또는 트레일러를 제거하세요.' >&2
+    exit 1
+fi
