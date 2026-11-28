@@ -38,7 +38,9 @@ class NationalPackageTest(unittest.TestCase):
         source.mkdir(parents=True)
 
         def descriptor(name, data, size_key, hash_key):
-            (source / name).write_bytes(data)
+            path = source / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
             return dict(url=name, **{size_key: len(data), hash_key: hashlib.sha256(data).hexdigest()})
 
         payload = descriptor("tile.gz", self.tile, "compressedByteLength", "sha256")
@@ -49,10 +51,11 @@ class NationalPackageTest(unittest.TestCase):
 
         child = node("child.json", "8/220/100", [])
         root = node("root.json", "7/110/50", [child])
-        for name in ("sources.json", "stations.json"):
+        subway = descriptor("subway/seoul-0.bin.gz", b"rail fixture", "compressedByteLength", "sha256")
+        for name in ("sources.json", "station-catalog.json"):
             (source / name).write_text("{}")
-        manifest = dict(datasetId=dataset, roots=[root], subway=[], sourcesUrl="sources.json",
-                        subwayStationsUrl="stations.json")
+        manifest = dict(datasetId=dataset, roots=[root], subway=[{"key": "subway:0", "mesh": subway}],
+                        sourcesUrl="sources.json", subwayStationsUrl="station-catalog.json")
         if quality:
             (source / "quality.json").write_text("{}")
             manifest["qualityUrl"] = "quality.json"
@@ -63,13 +66,26 @@ class NationalPackageTest(unittest.TestCase):
             package.main()
 
     def assert_selected(self, dataset):
-        self.assertIn(f"deployment.defaultDataset = {json.dumps(dataset)};", self.config.read_text())
+        config = self.config.read_text()
+        self.assertIn(f"deployment.defaultDataset = {json.dumps(dataset)};", config)
+        self.assertIn("deployment.subway = false;", config)
+
+    def assert_no_subway(self, dataset_root):
+        manifest = json.loads((dataset_root / "manifest.json").read_bytes())
+        self.assertEqual(manifest["subway"], [])
+        self.assertNotIn("subwayStationsUrl", manifest)
+        files = json.loads((dataset_root / "files.json").read_bytes())["files"]
+        self.assertNotIn("subway/seoul-0.bin.gz", {f["url"] for f in files})
+        self.assertNotIn("station-catalog.json", {f["url"] for f in files})
+        self.assertFalse((dataset_root / "subway").exists())
+        self.assertFalse((dataset_root / "station-catalog.json").exists())
 
     def test_lite_default_layouts_and_failed_replacement(self):
         self.write_dataset(self.lite_source, package.LITE_DATASET)
         self.package()
         self.assert_selected(package.LITE_DATASET)
         bundled = self.root / "out/data/korea" / package.LITE_DATASET
+        self.assert_no_subway(bundled)
         files = json.loads((bundled / "files.json").read_bytes())["files"]
         self.assertEqual({f["url"] for f in files}, {f.name for f in bundled.iterdir()} - {"files.json"})
         self.assertEqual(sum(f["url"] == "tile.gz" for f in files), 1)
@@ -77,9 +93,13 @@ class NationalPackageTest(unittest.TestCase):
             self.assertEqual(hashlib.sha256((bundled / f["url"]).read_bytes()).hexdigest(), f["sha256"])
         self.assertNotIn("qualityUrl", json.loads((bundled / "manifest.json").read_bytes()))
 
+        # Public packaging can also read a legacy manifest whose private files were withheld.
+        (self.lite_source / "subway/seoul-0.bin.gz").unlink()
+        (self.lite_source / "station-catalog.json").unlink()
         self.package("--data-base", self.data_base)
         external = self.root / "release-data" / package.LITE_DATASET
         self.assertFalse(bundled.exists())
+        self.assert_no_subway(external)
         self.assertEqual(self.tile, (external / "tile.gz").read_bytes())
         self.assert_selected(package.LITE_DATASET)
         self.assertIn(self.data_base, self.config.read_text())
@@ -115,10 +135,12 @@ class NationalPackageTest(unittest.TestCase):
         self.assert_selected(package.FULL_DATASET)
         external = self.root / "release-data" / package.FULL_DATASET
         self.assertTrue((external / "quality.json").is_file())
+        self.assert_no_subway(external)
 
         self.package("--full")
         bundled = self.root / "out/data/korea" / package.FULL_DATASET
         self.assertTrue((bundled / "manifest.json").is_file())
+        self.assert_no_subway(bundled)
         self.assert_selected(package.FULL_DATASET)
         with self.assertRaises((SystemExit, ValueError)):
             self.package("--full", "--source", str(self.lite_source))
@@ -150,6 +172,21 @@ class NationalPackageTest(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, error):
                     self.package("--data-base", self.data_base)
                 self.assertEqual(self.config.read_bytes(), previous)
+                self.assertFalse((self.root / "release-data").exists())
+
+    def test_rejects_public_references_to_private_subway_files(self):
+        self.write_dataset(self.lite_source, package.LITE_DATASET)
+        self.package()
+        manifest_path = self.lite_source / "manifest.json"
+        manifest = json.loads(manifest_path.read_bytes())
+        alias = self.lite_source / "alias.json"
+        alias.symlink_to(self.lite_source / "subway/seoul-0.bin.gz")
+        for path in ("subway/unlisted.gz", "station-catalog.json", "Station-Catalog.json", alias.name):
+            with self.subTest(path=path):
+                manifest_path.write_text(json.dumps(dict(manifest, sourcesUrl=path)))
+                with self.assertRaisesRegex(ValueError, "Subway"):
+                    self.package("--data-base", self.data_base)
+                self.assert_no_subway(self.root / "out/data/korea" / package.LITE_DATASET)
                 self.assertFalse((self.root / "release-data").exists())
 
     def test_interrupted_install_restores_both_previous_directories(self):

@@ -1,4 +1,4 @@
-import {deployment} from './deployment.js?v=korea-package-profile';
+import {deployment} from './deployment.js?v=korea-public-release';
 import * as maplibre from '../vendor/maplibre-gl.mjs';
 import {skyAt} from '../sky.js';
 import {QUALITY_PRESETS,qualityDimensions} from '../quality.js';
@@ -7,7 +7,7 @@ import {createNationalStream} from './stream.js?v=korea-scene-recovery';
 import {fetchPage} from './resources.js?v=korea-scene-recovery';
 import {createNationalMetrics} from './performance.js';
 import {createFrameCamera} from './camera-frame.js';
-import {connectNationalStartup,createReadyFrameHandler,disposeNationalDataset,prepareNationalDataset} from './startup.js?v=korea-scene-recovery';
+import {connectNationalStartup,createReadyFrameHandler,disposeNationalDataset,prepareNationalDataset} from './startup.js?v=korea-public-release';
 import {createMapControlSync,mapLayerIds} from './control-sync.js?v=korea-scene-recovery';
 const $=s=>document.querySelector(s),scope=new AbortController(),listen=(target,type,fn)=>target.addEventListener(type,fn,{signal:scope.signal});
 const PLACES={
@@ -27,6 +27,7 @@ const dataset=/^[a-zA-Z0-9_-]{1,80}$/.test(requestedDataset)?requestedDataset:de
 const base=new URL(dataset+'/',new URL(deployment.dataBase,import.meta.url)).href,canvas=$('#overlays'),metrics=createNationalMetrics(),selectedInfo=new Map();
 const opacity={ground:.18,buildings:.92,subway:1};
 const layerVisibility=Object.fromEntries(mapLayerIds.map(id=>[id,$('#'+id).checked]));
+const subwayLayer=$('#subway-layer');
 let module,wasmReady,runtime,atlas,stream,renderer,manifest,loadPromise,loadController,dataError,quality='balanced',matrix=null,streamTimer,noticeTimer;
 let closed=false,mapReady=false,candidates=[],renderMisses=0,background='normal',slope=$('#slope').checked;
 const viewTrace=[];
@@ -60,7 +61,7 @@ async function ensureWasm(){
 function ready(){if(!renderer||lifecycle.state!=='ready')return false;if(renderer.is_device_lost()){void lifecycle.recover().catch(()=>{});return false;}return true;}
 function view(){
   const frame=camera.current();if(!frame)return null;
-  return {...frame,...layerVisibility,
+  return {...frame,...layerVisibility,subway:!subwayLayer.hidden&&layerVisibility.subway,
     groundOpacity:opacity.ground,buildingOpacity:opacity.buildings,subwayOpacity:opacity.subway,slope};
 }
 function captureCamera(){
@@ -90,7 +91,7 @@ async function loadData(restart=false){
   loadPromise=(async()=>{
     await ensureWasm();signal.throwIfAborted();
     const {value:next}=await fetchPage(base,'manifest.json',signal,256*1024);signal.throwIfAborted();
-    const prepared=prepareNationalDataset({module,manifest:next,dataset,base,renderer,
+    const prepared=prepareNationalDataset({module,manifest:next,dataset,base,renderer,allowSubway:deployment.subway,
       createStream:(runtime,atlas)=>createNationalStream({module,runtime,atlas,base,metrics,
         footprints:next.buildingRepresentation==='footprint-v3',
         onChange:()=>{if(!closed){updateStatus();map.triggerRepaint();}},onError:onStreamError})});
@@ -102,6 +103,7 @@ async function loadData(restart=false){
     filesLink.hidden=prepared.filesHref===null;
     if(prepared.filesHref===null)filesLink.removeAttribute('href');
     else filesLink.href=prepared.filesHref;
+    subwayLayer.hidden=$('#subway-source').hidden=!prepared.subwayAvailable;
     $('#building-detail').textContent=prepared.buildingDetail;
     updateStreams();
   })().catch(error=>{if(!signal.aborted){dataError=error;console.error(error);notice('전국 자료를 불러오지 못했습니다. 자료 연결을 확인하고 다시 불러와 주세요.');}throw error;})

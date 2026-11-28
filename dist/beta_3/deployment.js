@@ -3,5 +3,6 @@
 export const deployment = {
   dataBase: '../data/korea/',
   defaultDataset: 'korea-261009-footprint-v3',
+  subway: true,
   satellite: null
 };

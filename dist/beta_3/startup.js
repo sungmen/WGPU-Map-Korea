@@ -5,8 +5,10 @@ export function disposeNationalDataset({stream,runtime,atlas}) {
   finally{try{runtime?.free();}finally{atlas?.free();}}
 }
 
-export function prepareNationalDataset({module,manifest,dataset,base,renderer,createStream}) {
+export function prepareNationalDataset({module,manifest,dataset,base,renderer,createStream,allowSubway=true}) {
   if(manifest?.datasetId!==dataset)throw new Error('요청한 데이터와 목록의 식별자가 다릅니다.');
+  const subwayAvailable=Boolean(manifest.subway?.length);
+  if(!allowSubway&&(subwayAvailable||manifest.subwayStationsUrl!=null))throw new Error('공개판에 지하철이 포함된 데이터 목록을 사용할 수 없습니다.');
   const count=manifest.canonicalBuildings;
   if(!Number.isSafeInteger(count)||count<0)throw new Error('건물 개수 명세가 유효하지 않습니다.');
   const filesHref=manifest.filesUrl?datasetUrl(base,manifest.filesUrl):null;
@@ -14,7 +16,7 @@ export function prepareNationalDataset({module,manifest,dataset,base,renderer,cr
   const buildingDetail=regions.length
     ?`수록 ${count.toLocaleString()}개 · 전국 기본 · ${regions.join('·')} 상세`
     :`전국 ${count.toLocaleString()}개 · 원본 외곽선 · 가까이서 선택`;
-  const prepared={filesHref,buildingDetail};
+  const prepared={filesHref,buildingDetail,subwayAvailable};
   try{
     prepared.runtime=new module.KoreaRuntime();
     prepared.atlas=new module.GroundAtlas();

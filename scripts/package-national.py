@@ -38,14 +38,40 @@ def package_data(source, data_root, expected_dataset):
     destination.mkdir(parents=True)
     files = {}
 
+    def descriptors(obj):
+        if isinstance(obj, list):
+            for item in obj:
+                yield from descriptors(item)
+        elif isinstance(obj, dict):
+            if "url" in obj:
+                yield obj
+            else:
+                for value in obj.values():
+                    yield from descriptors(value)
+
+    # A public node may not alias a subway file, including old catalogs outside subway/.
+    subway_paths = {entry["url"].lower() for entry in descriptors(manifest.get("subway", []))}
+    stations = manifest.pop("subwayStationsUrl", None)
+    if stations:
+        subway_paths.add(stations.lower())
+    manifest["subway"] = []
+
+    def is_subway_path(path):
+        path = path.lower()
+        return path in subway_paths or "subway" in path.split("/")
+
     def save(path, size=None, digest=None):
         if not re.fullmatch(r"[A-Za-z0-9_./-]+", path) or any(
                 part in ("", ".", "..") for part in path.split("/")):
             raise ValueError(f"Invalid dataset path: {path}")
+        if is_subway_path(path):
+            raise ValueError(f"Subway data cannot be packaged: {path}")
         if path not in files:
             src = (source / path).resolve(strict=True)
             if not src.is_relative_to(source):
                 raise ValueError(f"File outside dataset: {path}")
+            if is_subway_path(src.relative_to(source).as_posix()):
+                raise ValueError(f"Subway data cannot be packaged: {path}")
             raw = src.read_bytes()
             files[path] = dict(url=path, byteLength=len(raw), sha256=hashlib.sha256(raw).hexdigest())
             target = destination / path
@@ -55,17 +81,6 @@ def package_data(source, data_root, expected_dataset):
         if ((size is not None and record["byteLength"] != size) or
                 (digest is not None and record["sha256"] != digest)):
             raise ValueError(f"Dataset integrity mismatch: {path}")
-
-    def payloads(obj):
-        if isinstance(obj, list):
-            for item in obj:
-                payloads(item)
-        elif isinstance(obj, dict):
-            if "url" in obj:
-                save(obj["url"], obj["compressedByteLength"], obj["sha256"])
-            else:
-                for value in obj.values():
-                    payloads(value)
 
     nodes = list(manifest["roots"])
     visited = set()
@@ -81,11 +96,10 @@ def package_data(source, data_root, expected_dataset):
         if page["datasetId"] != dataset or page["key"] != key:
             raise ValueError(f"Node {key} does not match manifest: {path}")
         nodes.extend(page.pop("children"))
-        payloads(page)
+        for entry in descriptors(page):
+            save(entry["url"], entry["compressedByteLength"], entry["sha256"])
 
-    payloads(manifest["subway"])
-    for field in ("sourcesUrl", "subwayStationsUrl"):
-        save(manifest[field])
+    save(manifest["sourcesUrl"])
     if dataset == FULL_DATASET or "qualityUrl" in manifest:
         save(manifest["qualityUrl"])
 
@@ -143,6 +157,7 @@ def main():
                 outputs.insert(0, (data_root, ROOT / "release-data"))
         with (site / "beta_3/deployment.js").open("a", encoding="utf-8") as config:
             config.write(f"\ndeployment.defaultDataset = {json.dumps(dataset)};\n")
+            config.write("deployment.subway = false;\n")
             if args.data_base:
                 config.write(f"deployment.dataBase = {json.dumps(args.data_base)};\n")
         (site / ".nojekyll").touch()

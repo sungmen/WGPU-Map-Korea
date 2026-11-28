@@ -65,6 +65,21 @@ test('failed renderer installation releases every provisional owner before a dat
   assert.deepEqual(events,['runtime','atlas','manifest','stream','dispose stream','free runtime','free atlas']);
 });
 
+test('public startup rejects previously hosted manifests with subway resources',()=>{
+  const {events,options}=fakeDatasetStartup();
+  const {manifest}=options;
+  for(const fields of [{subway:[{key:'subway:0'}]},{subway:[],subwayStationsUrl:'subway/stations.json'}]) {
+    assert.throws(()=>prepareNationalDataset({...options,allowSubway:false,manifest:{...manifest,...fields}}),/공개판에 지하철/);
+  }
+  assert.deepEqual(events,[]);
+  const publicDataset=prepareNationalDataset({...options,allowSubway:false,manifest:{...manifest,subway:[]}});
+  assert.equal(publicDataset.subwayAvailable,false);
+  disposeNationalDataset(publicDataset);
+  const localDataset=prepareNationalDataset({...options,manifest:{...manifest,subway:[{key:'subway:0'}]}});
+  assert.equal(localDataset.subwayAvailable,true);
+  disposeNationalDataset(localDataset);
+});
+
 test('national initialization starts from style readiness while raster sources never finish',async()=>{
   const map=fakeMap(),calls=[];
   const startup=connectNationalStartup({map,install:()=>calls.push('overlay'),
