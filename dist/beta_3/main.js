@@ -1,4 +1,4 @@
-import {deployment} from './deployment.js';
+import {deployment} from './deployment.js?v=korea-package-profile';
 import * as maplibre from '../vendor/maplibre-gl.mjs';
 import {skyAt} from '../sky.js';
 import {QUALITY_PRESETS,qualityDimensions} from '../quality.js';
@@ -22,8 +22,8 @@ const PLACES={
   dokdo:{center:[131.867,37.242],zoom:15,pitch:60,bearing:-20},
   baengnyeong:{center:[124.718,37.966],zoom:14,pitch:60,bearing:-20}
 };
-const params=new URLSearchParams(location.search),requestedDataset=params.get('dataset')??'korea-261009-footprint-v3';
-const dataset=/^[a-zA-Z0-9_-]{1,80}$/.test(requestedDataset)?requestedDataset:'korea-261009-footprint-v3';
+const params=new URLSearchParams(location.search),requestedDataset=params.get('dataset')??deployment.defaultDataset;
+const dataset=/^[a-zA-Z0-9_-]{1,80}$/.test(requestedDataset)?requestedDataset:deployment.defaultDataset;
 const base=new URL(dataset+'/',new URL(deployment.dataBase,import.meta.url)).href,canvas=$('#overlays'),metrics=createNationalMetrics(),selectedInfo=new Map();
 const opacity={ground:.18,buildings:.92,subway:1};
 let module,wasmReady,runtime,atlas,stream,renderer,manifest,loadPromise,loadController,dataError,quality='balanced',matrix=null,streamTimer,noticeTimer;
@@ -100,7 +100,11 @@ async function loadData(restart=false){
       $('#data-files').hidden=false;
     }
     if(renderer)stream.install(renderer);
-    $('#building-detail').textContent=`전국 ${manifest.canonicalBuildings.toLocaleString()}개 · 원본 외곽선 · 가까이서 선택`;
+    const buildingCount=manifest.canonicalBuildings.toLocaleString();
+    const detailedRegions=Object.keys(manifest.previewCoverage?.regions??{});
+    $('#building-detail').textContent=detailedRegions.length
+      ?`수록 ${buildingCount}개 · 전국 기본 · ${detailedRegions.join('·')} 상세`
+      :`전국 ${buildingCount}개 · 원본 외곽선 · 가까이서 선택`;
     updateStreams();
   })().catch(error=>{if(!signal.aborted){dataError=error;console.error(error);notice('전국 자료를 불러오지 못했습니다. 자료 연결을 확인하고 다시 불러와 주세요.');}throw error;})
     .finally(()=>{if(loadController===controller){loadController=null;loadPromise=null;updateStatus();}});return loadPromise;

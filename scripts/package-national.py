@@ -11,8 +11,14 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
-DATASET = "korea-261009-footprint-v3"
-DEFAULT_SOURCE = ROOT.parent / "data/south-korea/derived/beta_3" / DATASET
+LITE_DATASET = "korea-261009-pages-shared-v1"
+FULL_DATASET = "korea-261009-footprint-v3"
+
+
+def default_source(dataset):
+    if dataset == FULL_DATASET:
+        return ROOT.parent / "data/south-korea/derived/beta_3" / dataset
+    return ROOT / ".local-data/pages-size-2026-11-25/site/data/korea" / dataset
 
 
 def write_json(path, value):
@@ -20,8 +26,15 @@ def write_json(path, value):
                     encoding="utf-8")
 
 
-def package_data(source, destination):
+def package_data(source, data_root, expected_dataset):
     source = source.resolve(strict=True)
+    manifest = json.loads((source / "manifest.json").read_bytes())
+    dataset = manifest["datasetId"]
+    if dataset not in (LITE_DATASET, FULL_DATASET) or not manifest["roots"]:
+        raise ValueError("Expected a supported national footprint manifest with roots")
+    if expected_dataset is not None and dataset != expected_dataset:
+        raise ValueError(f"Expected dataset {expected_dataset}, found {dataset}")
+    destination = data_root / dataset
     destination.mkdir(parents=True)
     files = {}
 
@@ -54,9 +67,6 @@ def package_data(source, destination):
                 for value in obj.values():
                     payloads(value)
 
-    manifest = json.loads((source / "manifest.json").read_bytes())
-    if manifest["datasetId"] != DATASET or not manifest["roots"]:
-        raise ValueError("Expected a national footprint manifest with roots")
     nodes = list(manifest["roots"])
     visited = set()
     while nodes:
@@ -67,14 +77,16 @@ def package_data(source, destination):
             continue
         visited.add(path)
         page = json.loads((destination / path).read_bytes())
-        if page["datasetId"] != DATASET or page["key"] != node["key"]:
+        if page["datasetId"] != dataset or page["key"] != node["key"]:
             raise ValueError(f"Node does not match manifest: {path}")
         nodes.extend(page.pop("children"))
         payloads(page)
 
     payloads(manifest["subway"])
-    for field in ("qualityUrl", "sourcesUrl", "subwayStationsUrl"):
+    for field in ("sourcesUrl", "subwayStationsUrl"):
         save(manifest[field])
+    if dataset == FULL_DATASET or "qualityUrl" in manifest:
+        save(manifest["qualityUrl"])
 
     manifest.update(licenseUrl="DATA-LICENSE.txt", filesUrl="files.json")
     write_json(destination / "manifest.json", manifest)
@@ -82,15 +94,17 @@ def package_data(source, destination):
     for path in ("manifest.json", "DATA-LICENSE.txt"):
         raw = (destination / path).read_bytes()
         files[path] = dict(url=path, byteLength=len(raw), sha256=hashlib.sha256(raw).hexdigest())
-    write_json(destination / "files.json", dict(datasetId=DATASET, licenseUrl="DATA-LICENSE.txt",
+    write_json(destination / "files.json", dict(datasetId=dataset, licenseUrl="DATA-LICENSE.txt",
                                                 files=[files[k] for k in sorted(files)]))
     print(f"{len(visited):,} nodes, {len(files):,} indexed files, "
           f"{sum(f['byteLength'] for f in files.values()):,} indexed bytes")
+    return dataset
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--source", type=Path, default=DEFAULT_SOURCE)
+    parser.add_argument("--source", type=Path, help="Directory containing a supported dataset manifest")
+    parser.add_argument("--full", action="store_true", help="Use the nationwide detailed dataset")
     parser.add_argument("--data-base", help="HTTPS parent directory for versioned datasets on a separate host")
     parser.add_argument("--site-only", action="store_true",
                         help="Package only the web app for an already hosted dataset")
@@ -102,6 +116,10 @@ def main():
         if (url.scheme != "https" or not url.hostname or url.username or url.password or
                 url.query or url.fragment or not url.path.endswith("/")):
             parser.error("--data-base requires an HTTPS directory URL ending in /")
+    dataset = FULL_DATASET if args.full else LITE_DATASET
+    source = args.source or default_source(dataset)
+    if not args.site_only and not (source / "manifest.json").is_file():
+        parser.error(f"Dataset manifest missing: {source / 'manifest.json'}. Use --source to select the data directory.")
     with tempfile.TemporaryDirectory(prefix=".national-package-", dir=ROOT) as tmp:
         staged = Path(tmp) / "next"
         site = staged / "site"
@@ -109,22 +127,24 @@ def main():
         tracked = subprocess.check_output(["git", "ls-files", "-z", "--", "dist"], cwd=ROOT)
         for name in tracked.decode().split("\0"):
             if name:
-                source = ROOT / name
-                if source.is_symlink() or not source.resolve(strict=True).is_relative_to(dist):
+                asset = ROOT / name
+                if asset.is_symlink() or not asset.resolve(strict=True).is_relative_to(dist):
                     raise ValueError(f"Invalid site asset: {name}")
                 target = site / Path(name).relative_to("dist")
                 target.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copyfile(source, target)
-        if args.data_base:
-            with (site / "beta_3/deployment.js").open("a", encoding="utf-8") as config:
-                config.write(f"\ndeployment.dataBase = {json.dumps(args.data_base)};\n")
-        (site / ".nojekyll").touch()
+                shutil.copyfile(asset, target)
         outputs = [(site, ROOT / "out")]
         if not args.site_only:
             data_root = (staged if args.data_base else site) / "data/korea"
-            package_data(args.source, data_root / DATASET)
+            expected_dataset = dataset if args.full or args.source is None else None
+            dataset = package_data(source, data_root, expected_dataset)
             if args.data_base:
                 outputs.insert(0, (data_root, ROOT / "release-data"))
+        with (site / "beta_3/deployment.js").open("a", encoding="utf-8") as config:
+            config.write(f"\ndeployment.defaultDataset = {json.dumps(dataset)};\n")
+            if args.data_base:
+                config.write(f"deployment.dataBase = {json.dumps(args.data_base)};\n")
+        (site / ".nojekyll").touch()
         installed, backups = [], []
         # Serialize the short rename sequence. Readers only see validated directories.
         with (ROOT / ".national-package.lock").open("a") as lock:
@@ -143,9 +163,9 @@ def main():
                 for backup, target in reversed(backups):
                     backup.rename(target)
                 raise
-    print("Site ready in out/")
+    print(f"Site ready in out/ ({dataset})")
     if args.data_base and not args.site_only:
-        print(f"Upload release-data/{DATASET}/ to {args.data_base}{DATASET}/")
+        print(f"Upload release-data/{dataset}/ to {args.data_base}{dataset}/")
 
 
 if __name__ == "__main__":
