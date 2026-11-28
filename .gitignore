@@ -12,7 +12,12 @@ __pycache__/
 !.env.example
 .git-credentials
 .netrc
+.aws/
+.ssh/
 *.key
+*.pem
+*.p12
+*.pfx
 *.log
 
 /out/
