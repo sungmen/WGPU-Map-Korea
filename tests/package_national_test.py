@@ -67,6 +67,18 @@ class NationalPackageTest(unittest.TestCase):
             self.assertEqual(tile, (external / "tile.gz").read_bytes())
             self.assertIn("https://example.org/maps/", config.read_text())
 
+            run("--site-only", "--data-base", "https://example.org/maps/")
+            self.assertFalse(bundled.exists())
+            self.assertEqual(tile, (external / "tile.gz").read_bytes())
+            self.assertIn("https://example.org/maps/", config.read_text())
+
+            asset = app / "DATA-LICENSE.txt"
+            asset.unlink()
+            asset.symlink_to(source / "manifest.json")
+            with self.assertRaisesRegex(ValueError, "Invalid site asset"):
+                run("--site-only", "--data-base", "https://example.org/maps/")
+            self.assertIn("https://example.org/maps/", config.read_text())
+
 
 if __name__ == "__main__":
     unittest.main()

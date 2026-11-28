@@ -23,7 +23,7 @@ cargo run --release --locked --manifest-path tools/data-prep/Cargo.toml -- \
 
 WebGPU 지원 브라우저에서 [전국 지도](http://127.0.0.1:8091/beta_3/)를 연다. 기준역은 `?place=local`, 서울 도심은 `?place=seoul`로 바로 열 수 있다.
 
-오른쪽 **내 위치**를 누르고 브라우저에서 위치 접근을 허용하면 현재 위치로 이동하고 파란 점이 표시된다. 브라우저가 전달한 좌표와 정확도는 현재 화면에서 사용한다.
+오른쪽 **내 위치**를 누르고 브라우저에서 위치 접근을 허용하면 현재 위치로 이동하고 파란 점이 표시된다. 앱은 좌표와 정확도를 브라우저 메모리에서 사용한다. 지도와 데이터 제공 서버에는 화면에 표시할 지역의 타일을 요청한다.
 
 ## 배포
 
@@ -45,7 +45,16 @@ python3 scripts/package-national.py --data-base https://maps.example.org/data/ko
 
 이 모드에서는 `out/`를 Pages에, `release-data/`의 **내용**을 지정한 HTTPS 디렉터리에 업로드한다. 데이터 호스트는 지도 사이트 출처의 CORS GET을 허용하고, `.gz`는 HTTP `Content-Encoding: gzip` 없이 원본 압축 바이트를 보내야 한다. 앱 호스트는 `.wasm`을 `application/wasm`으로 보낸다. 배포 후 지도 출처 메뉴에서 전체 파일 목록과 데이터 이용 조건을 열 수 있다. `files.json`의 각 `url`은 그 파일 목록 기준 상대 주소다.
 
+같은 데이터가 이미 호스팅되어 있고 화면 코드만 바뀌었다면 `python3 scripts/package-national.py --site-only --data-base https://maps.example.org/data/korea/`의 URL을 운영 주소로 바꿔 `out/`를 만든다. 이 모드는 로컬 데이터 폴더를 요구하지 않는다. Pages에는 이 출력만 올린다. 첫 배포 전에 데이터 서버의 manifest, 노드 JSON, 압축 타일, `files.json`에 실제 사이트 출처에서 접근할 수 있는지 확인한다. Pages 게시에는 저장소 쓰기 권한과 Pages 게시 소스를 설정할 권한이 필요하다. [GitHub Pages 게시 소스 설정](https://docs.github.com/en/pages/getting-started-with-github-pages/configuring-a-publishing-source-for-your-github-pages-site)
+
 위성지도는 기본 설정에서 꺼져 있다. 운영 계약에서 허용하는 지도 서비스·공개 사용 범위·필수 크레디트를 확인한 뒤 `dist/beta_3/deployment.js`의 `satellite`에 `{tileUrl, attribution}`을 설정하고 다시 패키징한다. `tileUrl`은 Web Mercator XYZ 템플릿이고 `attribution`은 제공자가 요구하는 표시 문구 및 링크다. 브라우저에 공개할 수 있는 정보만 넣는다.
+
+## 라이선스
+
+- 프로젝트 자체 코드는 권리자가 MIT 라이선스를 부여할 수 있다. 실제 적용에는 권리자의 승인과 저작권자 표기가 필요하다. [MIT 라이선스 원문](https://opensource.org/license/mit)
+- MapLibre GL JS와 함께 배포하는 구성 요소의 BSD·MIT·ISC·Apache 고지, Rust/WASM 의존성과 표준 라이브러리 고지를 배포본에 포함한다. [MapLibre 및 JS 의존성](dist/vendor/MAPLIBRE-LICENSE.txt) · [WASM 의존성](dist/vendor/THIRD_PARTY_NOTICES.txt) · [Rust 표준 라이브러리](dist/vendor/RUST-LIBRARY-COPYRIGHT.html)
+- 로컬 데이터 전처리 도구를 바이너리로 별도 배포하는 경우 해당 도구의 의존성 조건도 적용된다. `smartstring`에 포함된 MPL 적용 소스는 수신자가 확보할 수 있도록 안내해야 한다. [MPL 배포 안내](https://www.mozilla.org/en-US/MPL/2.0/FAQ/#q8)
+- 지도 데이터는 출처별 조건을 따른다. OSM 가공 데이터는 ODbL, Copernicus 지형은 출처와 면책 고지가 적용된다. 기본 배경 지도 타일의 이용 조건도 별도로 적용된다. [데이터 이용 조건](dist/beta_3/DATA-LICENSE.txt) · [OpenStreetMap 타일 이용 정책](https://operations.osmfoundation.org/policies/tiles/)
 
 ## 검증
 

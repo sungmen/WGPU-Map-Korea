@@ -3,7 +3,7 @@ import * as maplibre from '../vendor/maplibre-gl.mjs';
 import {skyAt} from '../sky.js';
 import {QUALITY_PRESETS,qualityDimensions} from '../quality.js';
 import {createRendererLifecycle} from '../renderer-lifecycle.js';
-import {createNationalStream} from './stream.js';
+import {createNationalStream} from './stream.js?v=korea-flat-ground';
 import {datasetUrl,fetchPage} from './resources.js';
 import {createNationalMetrics} from './performance.js';
 import {createFrameCamera} from './camera-frame.js';

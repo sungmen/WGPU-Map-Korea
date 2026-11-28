@@ -92,31 +92,39 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source", type=Path, default=DEFAULT_SOURCE)
     parser.add_argument("--data-base", help="HTTPS parent directory for versioned datasets on a separate host")
+    parser.add_argument("--site-only", action="store_true",
+                        help="Package only the web app for an already hosted dataset")
     args = parser.parse_args()
+    if args.site_only and not args.data_base:
+        parser.error("--site-only requires --data-base")
     if args.data_base:
         url = urlsplit(args.data_base)
         if (url.scheme != "https" or not url.hostname or url.username or url.password or
                 url.query or url.fragment or not url.path.endswith("/")):
             parser.error("--data-base requires an HTTPS directory URL ending in /")
-    release = ROOT / "out"
     with tempfile.TemporaryDirectory(prefix=".national-package-", dir=ROOT) as tmp:
         staged = Path(tmp) / "next"
         site = staged / "site"
+        dist = ROOT.resolve() / "dist"
         tracked = subprocess.check_output(["git", "ls-files", "-z", "--", "dist"], cwd=ROOT)
         for name in tracked.decode().split("\0"):
             if name:
+                source = ROOT / name
+                if source.is_symlink() or not source.resolve(strict=True).is_relative_to(dist):
+                    raise ValueError(f"Invalid site asset: {name}")
                 target = site / Path(name).relative_to("dist")
                 target.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copyfile(ROOT / name, target)
+                shutil.copyfile(source, target)
         if args.data_base:
             with (site / "beta_3/deployment.js").open("a", encoding="utf-8") as config:
                 config.write(f"\ndeployment.dataBase = {json.dumps(args.data_base)};\n")
-        data_root = (staged if args.data_base else site) / "data/korea"
-        package_data(args.source, data_root / DATASET)
         (site / ".nojekyll").touch()
-        outputs = [(site, release)]
-        if args.data_base:
-            outputs.insert(0, (data_root, ROOT / "release-data"))
+        outputs = [(site, ROOT / "out")]
+        if not args.site_only:
+            data_root = (staged if args.data_base else site) / "data/korea"
+            package_data(args.source, data_root / DATASET)
+            if args.data_base:
+                outputs.insert(0, (data_root, ROOT / "release-data"))
         installed, backups = [], []
         # Serialize the short rename sequence. Readers only see validated directories.
         with (ROOT / ".national-package.lock").open("a") as lock:
@@ -136,7 +144,7 @@ def main():
                     backup.rename(target)
                 raise
     print("Site ready in out/")
-    if args.data_base:
+    if args.data_base and not args.site_only:
         print(f"Upload release-data/{DATASET}/ to {args.data_base}{DATASET}/")
 
 
