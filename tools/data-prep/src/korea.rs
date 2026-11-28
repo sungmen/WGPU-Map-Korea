@@ -1559,7 +1559,13 @@ fn source_provenance(data: &Path, pbf: &Path) -> Result<Value> {
         json!({"snapshot":"2026-10-09","files":files,"osm":{"source":"© OpenStreetMap contributors / Geofabrik","license":"ODbL 1.0","url":"https://download.geofabrik.de/asia/south-korea.html"},"elevation":{"sourceUrl":SOURCE_URL,"attribution":ATTRIBUTION,"verticalDatum":"EGM2008","heightType":HEIGHT_TYPE}}),
     )
 }
-pub fn generate(data: &Path, out: &Path, resume: bool, subset: &[f64]) -> Result<()> {
+pub fn generate(
+    data: &Path,
+    out: &Path,
+    resume: bool,
+    subset: &[f64],
+    subway_source: Option<&Path>,
+) -> Result<()> {
     ensure!(
         subset.is_empty()
             || (subset.len() == 4
@@ -1579,6 +1585,12 @@ pub fn generate(data: &Path, out: &Path, resume: bool, subset: &[f64]) -> Result
                 .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'),
         "Dataset ID must use letters/numbers/hyphens/underscores"
     );
+    let subway = subway_source
+        .map(crate::korea_subway::Source::open)
+        .transpose()?;
+    if subway.is_none() {
+        crate::korea_subway::require_clean_output(out)?;
+    }
     fs::create_dir_all(out)?;
     // An interrupted regeneration never advertises a partly completed dataset.
     if out.join("manifest.json").exists() {
@@ -1752,8 +1764,7 @@ pub fn generate(data: &Path, out: &Path, resume: bool, subset: &[f64]) -> Result
     };
     let manifest = json!({"formatVersion":2,"version":"beta_3","datasetId":dataset_id,"snapshot":"2026-10-09","rootZoom":ROOT_Z,"leafZoom":LEAF_Z,"bounds":bounds,"geographicBounds":geographic,"roots":roots,"sourcesUrl":"sources.json","qualityUrl":"quality.json","canonicalBuildings":count,"grid":{"size":GRID,"fineMercatorStep":2f64.powi(-20),"haloSamples":HALO,"diagonal":"NW-SW-NE / NE-SW-SE","validity":"u8 row-major; zero means missing DSM; missing triangles are omitted","skirts":"depth-writing edge skirts; excluded from ground sampler"},"coordinates":"XYZ tile-relative normalized Web Mercator; origin f64[x,0,y], X east/Y up/Z south; altitude scaled per vertex latitude","mesh":{"stride":28,"format":"little-endian xyz f32[3],rgb f32[3],featureId u32"},"instances":{"stride":56,"format":"little-endian bounds f32[4],floor f32[4],roof f32[4] NW/SW/NE/SE,rgba u8[4],sourceSlot u32"},"heightPolicy":"OSM height; else building:levels*3m; else unknown 1.5m marker","detailMinZoom":14.3,"attribution":ATTRIBUTION});
     let mut manifest = manifest;
-    manifest["subway"] = json!(crate::korea_subway::generate(out)?);
-    manifest["subwayStationsUrl"] = json!("subway/seoul-stations.json");
+    crate::korea_subway::write_layer(out, subway, &mut manifest)?;
     write_json(out.join("manifest.pending.json"), &manifest)?;
     fs::rename(out.join("manifest.pending.json"), out.join("manifest.json"))?;
     db.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")?;

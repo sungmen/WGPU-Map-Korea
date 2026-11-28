@@ -52,6 +52,9 @@ enum Command {
         data: PathBuf,
         #[arg(long)]
         out: PathBuf,
+        /// Optional local directory with subway.json and subway.bin.gz.
+        #[arg(long)]
+        subway_source: Option<PathBuf>,
         /// Reuse a completed disk extraction index after verifying source hashes.
         #[arg(long)]
         resume: bool,
@@ -157,9 +160,10 @@ fn main() -> Result<()> {
         Command::Korea {
             data,
             out,
+            subway_source,
             resume,
             bounds,
-        } => korea::generate(&data, &out, resume, &bounds)?,
+        } => korea::generate(&data, &out, resume, &bounds, subway_source.as_deref())?,
         Command::Download {
             data,
             snapshot,
@@ -203,9 +207,35 @@ mod tests {
             "126.95,37.55,127.00,37.59",
         ])
         .unwrap();
-        let Command::Korea { bounds, .. } = cli.command else {
+        let Command::Korea {
+            bounds,
+            subway_source,
+            ..
+        } = cli.command
+        else {
             panic!("Expected Korea command")
         };
         assert_eq!(bounds, vec![126.95, 37.55, 127.00, 37.59]);
+        assert_eq!(subway_source, None);
+    }
+
+    #[test]
+    fn national_subway_input_requires_an_explicit_path() {
+        let cli = Cli::try_parse_from([
+            "wgpu-map-data",
+            "korea",
+            "--out",
+            "korea-v2-local",
+            "--subway-source",
+            ".local-data/seoul-subway",
+        ])
+        .unwrap();
+        let Command::Korea { subway_source, .. } = cli.command else {
+            panic!("Expected Korea command")
+        };
+        assert_eq!(
+            subway_source,
+            Some(PathBuf::from(".local-data/seoul-subway"))
+        );
     }
 }

@@ -392,6 +392,16 @@ pub fn derive(source: &Path, out: &Path) -> Result<()> {
         manifest["formatVersion"] == 2 && manifest["buildingRepresentation"].is_null(),
         "Expected the existing V2 source dataset"
     );
+    let has_subway = manifest["subway"]
+        .as_array()
+        .is_some_and(|resources| !resources.is_empty());
+    if !has_subway {
+        crate::korea_subway::require_clean_output(&out)?;
+        manifest
+            .as_object_mut()
+            .unwrap()
+            .remove("subwayStationsUrl");
+    }
     let db = Connection::open_with_flags(
         source.join("index.sqlite"),
         OpenFlags::SQLITE_OPEN_READ_ONLY,
@@ -399,8 +409,11 @@ pub fn derive(source: &Path, out: &Path) -> Result<()> {
     db.execute_batch("PRAGMA cache_size=-32768; PRAGMA temp_store=FILE;")?;
     let count = db.query_row("SELECT count(*) FROM buildings", [], |r| r.get::<_, i64>(0))? as u64;
     let mut reused = 0;
-    for directory in ["terrain", "ground", "subway"] {
+    for directory in ["terrain", "ground"] {
         reused += immutable_links(&source.join(directory), &out.join(directory))?;
+    }
+    if has_subway {
+        reused += immutable_links(&source.join("subway"), &out.join("subway"))?;
     }
     fs::copy(source.join("sources.json"), out.join("sources.json"))?;
     let keys = page_keys(&source)?;

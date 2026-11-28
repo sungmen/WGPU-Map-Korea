@@ -6,6 +6,7 @@ __pycache__/
 /tools/*/target/
 
 /.local-data/
+/tools/data-prep/fixtures/seoul-subway/
 
 .env
 .env.*

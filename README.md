@@ -7,7 +7,7 @@
 - [전국 외곽선 및 데이터 계약](KOREA_FOOTPRINT_IMPLEMENTATION.md)
 - [데이터 생성·검증](tools/data-prep/README.md)
 - [전국 지도 검증과 측정 환경](KOREA_CODE_REVIEW.md)
-- [기준 지역·서울 이전 버전 설명](BETA_2.md). 당시 배포 파일과 검사는 Git 이력의 `e33a38b`에서 열 수 있다.
+- [기준 지역·서울 이전 버전 설명](BETA_2.md)
 
 ## 로컬 실행
 
@@ -37,7 +37,7 @@ python3 -m http.server --bind 127.0.0.1 --directory out 8094
 
 [배포본 미리보기](http://127.0.0.1:8094/beta_3/)를 연다. 게시 폴더 `out/`에는 앱과 `data/korea/korea-261009-pages-shared-v1/`이 들어간다. GitHub Pages는 `out/` 전체를 게시한다. 패키징은 공개 manifest가 참조하는 노드와 압축 타일의 크기·SHA-256을 검증하며, 누락이나 불일치가 있으면 실패한다.
 
-공개 패키지는 서울 지하철 선로와 역 파일을 제외하고 화면에서도 해당 레이어를 숨긴다. `tools/data-prep/fixtures/seoul-subway/`와 이전 Git 이력의 가공 자료는 로컬 개발용이므로 공개 소스 스냅샷을 만들 때도 제외한다.
+공개 패키지는 서울 지하철 선로와 역 파일을 제외하고 화면에서도 해당 레이어를 숨긴다. 전처리 도구는 기본적으로 건물과 지형만 생성한다. 로컬 지하철 개발에 필요한 파일과 실행 방법은 [데이터 생성 안내](tools/data-prep/README.md)를 참고한다.
 
 전국 상세판을 같은 서버에서 운영할 때는 `python3 scripts/package-national.py --full`을 사용한다. 상세 자료는 약 7.12GB다. GitHub Pages의 게시 한도는 1GB이므로 전국 상세판을 Pages에서 사용할 때는 데이터를 분리한다. 아래 URL은 운영 데이터 서버의 HTTPS 주소로 바꾼다. [GitHub Pages 용량 한도](https://docs.github.com/en/pages/getting-started-with-github-pages/github-pages-limits)
 
@@ -50,6 +50,10 @@ python3 scripts/package-national.py --full --data-base https://maps.example.org/
 데이터가 이미 호스팅되어 있고 화면 코드만 바뀌었다면 `--site-only --data-base <운영 HTTPS 주소>`로 앱만 패키징할 수 있다. 이 모드는 로컬 데이터 폴더를 요구하지 않는다. 운영 서버에 전국 상세판이 있으면 `--full`을 함께 지정한다. 데이터 호스트에는 지하철 제외 후 생성한 공개 패키지의 `manifest.json`, `files.json`과 데이터만 올린다. 이전 데이터를 이미 올렸다면 지하철 파일이 계속 다운로드되지 않도록 공개 폴더 전체를 교체하거나 새 HTTPS 디렉터리를 사용한다. 처음 게시할 때 실제 사이트에서 manifest, 노드 JSON, 압축 타일, 파일 목록에 접근할 수 있는지 확인한다. Pages 게시에는 저장소 쓰기 권한과 Pages 게시 소스를 설정할 권한이 필요하다. [GitHub Pages 게시 소스 설정](https://docs.github.com/en/pages/getting-started-with-github-pages/configuring-a-publishing-source-for-your-github-pages-site)
 
 위성지도는 기본 설정에서 꺼져 있다. 운영 계약에서 허용하는 지도 서비스·공개 사용 범위·필수 크레디트를 확인한 뒤 `dist/beta_3/deployment.js`의 `satellite`에 `{tileUrl, attribution}`을 설정하고 다시 패키징한다. `tileUrl`은 Web Mercator XYZ 템플릿이고 `attribution`은 제공자가 요구하는 표시 문구 및 링크다. 브라우저에 공개할 수 있는 정보만 넣는다.
+
+## 공개용 소스
+
+개발 저장소의 과거 커밋에는 이전 베타 가공 데이터와 초기 빌드 파일이 남아 있다. 저장소 소스를 공개할 때는 검토한 커밋을 `git archive HEAD`로 내보낸 뒤 새 Git 저장소의 첫 커밋으로 만든다. 내보내기에서 로컬 데이터, 운영 연결 설정, 원시 성능 보고서는 제외된다. 코드와 현재 라이선스 고지는 포함된다. 사이트를 게시할 때는 위 배포 명령으로 만든 `out/`을 사용한다.
 
 ## 라이선스
 

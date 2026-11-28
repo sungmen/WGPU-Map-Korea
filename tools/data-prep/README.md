@@ -115,7 +115,7 @@ tools/data-prep/target/release/wgpu-map-data serve --dir dist --port 8091 \
 
 상위 노드 대표 건물은 8×8 공간 구간의 안정적 높이·면적·globalId 순위로 고른다. 실제 건물의 위치·높이는 유지하고 밀집 도심이 외곽 건물 후보를 모두 대체하지 않도록 한다. 높이 미상은 이전과 같은 1.5m 표시이며 작은 형상이 Float32로 소실되거나 높이가 overflow되면 해당 객체만 거부한다. 바닥은 이미 위도 변환된 표시 지형 삼각형 Y를 보간한 후 물리적 minHeight를 더한다.
 
-`fixtures/seoul-subway/`에 보관한 서울 지하철 근사 좌표와 40B 메시를 순차적으로 읽어 28B·4MiB 이하 파일로 변환하고 루트 manifest의 `subway` 목록에 넣는다. 원래 추정 선로 높이와 서울 투영 스케일을 유지하며 전국 공식 터널 위치로 해석하지 않는다. 생성 속도·RSS와 실제 데이터 개수는 실제 실행 결과로 별도 기록한다.
+기본 `korea` 명령은 건물과 지형을 생성한다. 서울 지하철을 로컬에서 재현하려면 `seoul-subway`로 생성했거나 별도로 보관한 `subway.json`과 `subway.bin.gz`를 같은 폴더에 두고 `korea --subway-source .local-data/seoul-subway`처럼 해당 폴더를 명시한다. 이 옵션은 40B 메시를 28B·4MiB 이하 파일로 변환해 루트 manifest의 `subway` 목록에 추가하며, 추정 선로 높이와 서울 투영 스케일을 유지한다. 지하철이 포함된 기존 결과 폴더에서 지하철 없는 결과를 만들 때는 별도 `--out` 경로를 사용한다. 공개 패키징은 지하철 파일을 제외한다.
 
 전국 생성 뒤 `wgpu-map-data verify-korea --dataset ../data/south-korea/derived/beta_3/korea-261009-v2 --sources ../data/south-korea`로 실제 전체 자료를 다시 검사한다. 원본 32개 SHA·크기, 모든 노드의 페이지 해시와 datasetId, 모든 gzip 파일의 압축/원문 해시·크기, 메시 인덱스와 선택 ID·색상·유한 좌표를 확인한다. 원래 SQLite의 건물 높이·source·detailPieceKeys·terrainKeys와 상세 메타데이터를 대조하고, 모든 상세 정점과 overview 모서리의 지형 접촉을 5mm 기준으로 검사한다. 국가 전체 ID는 디스크 임시 SQLite에 기록하고, 버퍼 4MiB·지면 캐시 4개·SQLite 캐시 32MiB로 제한한다. 결과 `validation-report.json`은 실제 확인한 개수·바이트 합계, 도시/도서 범위별 건물 개수, 접촉 오차와 검증 시간/RSS를 포함한다. 검증은 원본과 생성 메시를 수정하지 않는다.
 

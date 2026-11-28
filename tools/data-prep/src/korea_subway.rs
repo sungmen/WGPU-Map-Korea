@@ -1,6 +1,6 @@
-//! Preserve the existing public Seoul metro approximation in bounded V2 chunks.
+//! Convert explicitly supplied local Seoul metro meshes into bounded V2 chunks.
 use crate::common::*;
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use flate2::read::GzDecoder;
 use serde_json::{Value, json};
 use std::{fs, io::Read, path::Path};
@@ -15,25 +15,55 @@ fn save(out: &Path, index: usize, raw: &[u8], bounds: [f64; 4], origin: [f64; 3]
         json!({"key":format!("subway:{index}"),"origin":origin,"bounds":bounds,"mesh":{"url":url,"byteLength":raw.len(),"compressedByteLength":compressed.len(),"sha256":sha(&compressed),"uncompressedSha256":sha(raw)},"vertexStride":28,"vertexCount":raw.len()/28,"cpuBytes":cpu,"gpuBytes":raw.len(),"transientBytes":transient,"work":raw.len()/28}),
     )
 }
-pub fn generate(out: &Path) -> Result<Vec<Value>> {
-    generate_source(out, &seoul_subway_source())
+pub struct Source {
+    mesh: fs::File,
+    metadata: Value,
 }
-fn seoul_subway_source() -> std::path::PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/seoul-subway")
-}
-fn generate_source(out: &Path, folder: &Path) -> Result<Vec<Value>> {
-    let source = folder.join("subway.bin.gz");
-    if !source.is_file() {
-        return Ok(vec![]);
+
+impl Source {
+    pub fn open(folder: &Path) -> Result<Self> {
+        let mesh_path = folder.join("subway.bin.gz");
+        let metadata_path = folder.join("subway.json");
+        let mesh = fs::File::open(&mesh_path)
+            .with_context(|| format!("Open local subway mesh: {}", mesh_path.display()))?;
+        let metadata = read_json(&metadata_path)
+            .with_context(|| format!("Read local subway metadata: {}", metadata_path.display()))?;
+        ensure!(
+            metadata["origin"] == Projection::seoul().origin(),
+            "Legacy subway projection changed"
+        );
+        ensure!(
+            metadata["vertexCount"]
+                .as_u64()
+                .is_some_and(|count| count > 0 && count.is_multiple_of(3)),
+            "Invalid legacy subway vertex count"
+        );
+        Ok(Self { mesh, metadata })
     }
-    let metadata = read_json(folder.join("subway.json"))?;
-    let projection = Projection::seoul();
+}
+
+pub fn require_clean_output(out: &Path) -> Result<()> {
     ensure!(
-        metadata["origin"] == projection.origin(),
-        "Legacy subway projection changed"
+        !out.join("subway").try_exists()?,
+        "Output contains previous subway files; use a separate output directory for a subway-free dataset"
     );
+    Ok(())
+}
+
+pub fn write_layer(out: &Path, source: Option<Source>, manifest: &mut Value) -> Result<()> {
+    if let Some(source) = source {
+        manifest["subway"] = json!(generate_source(out, source)?);
+        manifest["subwayStationsUrl"] = json!("subway/seoul-stations.json");
+    } else {
+        manifest["subway"] = json!([]);
+    }
+    Ok(())
+}
+
+fn generate_source(out: &Path, Source { mesh, metadata }: Source) -> Result<Vec<Value>> {
+    let projection = Projection::seoul();
     let origin = [projection.ox, 0., projection.oz];
-    let mut reader = GzDecoder::new(fs::File::open(source)?);
+    let mut reader = GzDecoder::new(mesh);
     let mut triangle = [0u8; 120];
     let mut wire = Vec::with_capacity(MAX_CHUNK);
     let mut resources = Vec::new();
@@ -97,26 +127,58 @@ fn generate_source(out: &Path, folder: &Path) -> Result<Vec<Value>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[test]
-    fn preserved_seoul_subway_is_triangle_aligned_and_bounded() {
-        let folder = seoul_subway_source();
-        assert!(folder.join("subway.bin.gz").is_file());
-        let out = std::env::temp_dir().join(format!("wgpu-korea-subway-{}", std::process::id()));
-        fs::create_dir_all(&out).unwrap();
-        let resources = generate_source(&out, &folder).unwrap();
+    fn subway_manifest_and_chunking_work_with_synthetic_data() {
+        let temporary =
+            std::env::temp_dir().join(format!("wgpu-korea-subway-{}", std::process::id()));
+        let folder = temporary.join("source");
+        let out = temporary.join("out");
+        let mut manifest = json!({});
+        require_clean_output(&out).unwrap();
+        write_layer(&out, None, &mut manifest).unwrap();
+        assert_eq!(manifest, json!({"subway":[]}));
+        assert!(!out.exists());
+        assert!(Source::open(&folder).is_err());
+
+        let triangle: Vec<_> = [[0., -5., 0.], [10., -5., 0.], [0., -5., 10.]]
+            .into_iter()
+            .flat_map(|p| float_bytes(&[p[0], p[1], p[2], 0., 0., 0., 1., 0.5, 0.25, 0.]))
+            .collect();
+        let triangles = MAX_CHUNK / 84 + 1;
+        let stations = json!([{"name":"Test station","line":1}]);
+        write(
+            folder.join("subway.bin.gz"),
+            gzip(&triangle.repeat(triangles), 1).unwrap(),
+        )
+        .unwrap();
+        write_json(
+            folder.join("subway.json"),
+            &json!({"origin":Projection::seoul().origin(),"vertexCount":triangles * 3,"stations":stations}),
+        )
+        .unwrap();
+        write_layer(&out, Some(Source::open(&folder).unwrap()), &mut manifest).unwrap();
+        assert_eq!(manifest["subwayStationsUrl"], "subway/seoul-stations.json");
+        let resources = manifest["subway"].as_array().unwrap();
         assert_eq!(
             resources
                 .iter()
                 .map(|r| r["vertexCount"].as_u64().unwrap())
                 .sum::<u64>(),
-            293904
+            (triangles * 3) as u64
         );
-        assert!(
-            resources.iter().all(
-                |r| r["mesh"]["byteLength"].as_u64().unwrap() <= MAX_CHUNK as u64
-                    && r["mesh"]["byteLength"].as_u64().unwrap().is_multiple_of(84)
-            )
+        assert_eq!(
+            resources
+                .iter()
+                .map(|r| r["mesh"]["byteLength"].as_u64().unwrap())
+                .collect::<Vec<_>>(),
+            [MAX_CHUNK as u64, 84]
         );
-        fs::remove_dir_all(out).unwrap();
+        assert_eq!(
+            read_json(out.join("subway/seoul-stations.json")).unwrap()["stations"],
+            stations
+        );
+        assert!(require_clean_output(&out).is_err());
+        fs::remove_dir_all(temporary).unwrap();
     }
 }
