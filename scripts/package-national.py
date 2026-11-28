@@ -71,14 +71,15 @@ def package_data(source, data_root, expected_dataset):
     visited = set()
     while nodes:
         node = nodes.pop()
+        key = node["key"]
+        if key in visited:
+            raise ValueError(f"Duplicate node key: {key}")
+        visited.add(key)
         path = node["url"]
         save(path, node["pageBytes"], node["pageSha256"])
-        if path in visited:
-            continue
-        visited.add(path)
         page = json.loads((destination / path).read_bytes())
-        if page["datasetId"] != dataset or page["key"] != node["key"]:
-            raise ValueError(f"Node does not match manifest: {path}")
+        if page["datasetId"] != dataset or page["key"] != key:
+            raise ValueError(f"Node {key} does not match manifest: {path}")
         nodes.extend(page.pop("children"))
         payloads(page)
 
@@ -153,15 +154,18 @@ def main():
                 for prepared, target in outputs:
                     if target.exists():
                         backup = Path(tmp) / ("previous-" + target.name)
-                        target.rename(backup)
+                        # Keep rollback information even if interrupted just after rename.
                         backups.append((backup, target))
-                    prepared.rename(target)
+                        target.rename(backup)
                     installed.append((target, prepared))
-            except OSError:
+                    prepared.rename(target)
+            except (OSError, KeyboardInterrupt):
                 for current, original in reversed(installed):
-                    current.rename(original)
+                    if not original.exists():
+                        current.rename(original)
                 for backup, target in reversed(backups):
-                    backup.rename(target)
+                    if backup.exists():
+                        backup.rename(target)
                 raise
     print(f"Site ready in out/ ({dataset})")
     if args.data_base and not args.site_only:

@@ -31,9 +31,10 @@ let main=replaceOnce(originalMain,'await wasmReady;scope.signal.throwIfAborted()
   }return module;`);
 main=replaceOnce(main,'renderMisses=0;lifecycle.confirmFrame();','renderMisses=0;lifecycle.confirmFrame();window.__nationalBench?.frame();');
 if(config.background==='off'){
-  main=replaceOnce(main,"{id:'normal',type:'raster',source:'normal',paint:","{id:'normal',type:'raster',source:'normal',layout:{visibility:'none'},paint:");
-  // Startup and restored controls also apply visibility after style readiness.
-  main=replaceOnce(main,"if(mapReady)map.setLayoutProperty(id,'visibility',active?'visible':'none');","if(mapReady)map.setLayoutProperty(id,'visibility','none');");
+  // Removing the configured sources also keeps startup and restored controls
+  // from issuing requests to a raster provider during a geometry-only run.
+  main=replaceOnce(main,'const map=new maplibre.Map({',
+    'for(const id of Object.keys(sources))delete sources[id];\nconst map=new maplibre.Map({');
 }
 main+=`\n${probe.replace('export function installNationalMovementProbe','function installNationalMovementProbe')}\nwindow.__nationalBenchTimings=[];\ninstallNationalMovementProbe({map,getStream:()=>stream,getRuntime:()=>runtime,getCamera:()=>camera,getRenderer:()=>renderer,metrics,places:PLACES,getModule:()=>module});\nwindow.__nationalMap=map;window.__nationalPlaces=PLACES;\n`;
 let stream=replaceOnce(originalStream,'function applyFrame(plan,currentView) {','let benchDisplayed=null,benchRevision=0;\n  function applyFrame(plan,currentView) {\n    benchDisplayed=null;benchRevision++;');

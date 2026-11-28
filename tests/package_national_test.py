@@ -135,6 +135,43 @@ class NationalPackageTest(unittest.TestCase):
         self.assertFalse(bundled.exists())
         self.assert_selected(package.FULL_DATASET)
 
+    def test_rejects_reused_page_urls_and_duplicate_node_keys(self):
+        self.write_dataset(self.lite_source, package.LITE_DATASET)
+        self.package()
+        previous = self.config.read_bytes()
+        manifest_path = self.lite_source / "manifest.json"
+        manifest = json.loads(manifest_path.read_bytes())
+        root = manifest["roots"][0]
+        for key, error in [("7/111/50", "does not match manifest"),
+                           (root["key"], "Duplicate node key")]:
+            with self.subTest(key=key):
+                manifest["roots"] = [dict(root, key=key), root]
+                manifest_path.write_text(json.dumps(manifest))
+                with self.assertRaisesRegex(ValueError, error):
+                    self.package("--data-base", self.data_base)
+                self.assertEqual(self.config.read_bytes(), previous)
+                self.assertFalse((self.root / "release-data").exists())
+
+    def test_interrupted_install_restores_both_previous_directories(self):
+        self.write_dataset(self.lite_source, package.LITE_DATASET)
+        self.package("--data-base", self.data_base)
+        previous = self.config.read_bytes()
+        existing = self.root / "release-data/previous"
+        existing.write_text("retained")
+        rename = Path.rename
+
+        def interrupt_after_install(path, target):
+            result = rename(path, target)
+            if path.name == "site" and target == self.root / "out":
+                raise KeyboardInterrupt
+            return result
+
+        with patch.object(Path, "rename", interrupt_after_install), self.assertRaises(KeyboardInterrupt):
+            self.package("--data-base", "https://example.org/other/")
+
+        self.assertEqual(self.config.read_bytes(), previous)
+        self.assertEqual(existing.read_text(), "retained")
+
 
 if __name__ == "__main__":
     unittest.main()
