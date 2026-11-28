@@ -449,6 +449,7 @@ pub struct KoreaRuntime {
     protected_nodes: BTreeSet<String>,
     refined_nodes: BTreeSet<String>,
     budget_needs: BTreeMap<String, BudgetNeed>,
+    terrain_enabled: bool,
     lod_target: Option<u32>,
     details_active: bool,
     catalog_bytes: u64,
@@ -883,6 +884,14 @@ impl KoreaRuntime {
             return Err("Other enabled layers exceed submitted work budget".into());
         }
         self.tick = self.tick.wrapping_add(1);
+        if self.terrain_enabled != view.ground {
+            self.terrain_enabled = view.ground;
+            // Tile groups have different prerequisites in the two modes.
+            // Keep per-resource failures, but re-evaluate the affected groups.
+            self.blocked.retain(|key, _| !self.stubs.contains_key(key));
+            self.budget_needs
+                .retain(|key, _| !self.stubs.contains_key(key));
+        }
         let target = self.update_lod_target(view.zoom);
         if !view.buildings || view.zoom < DETAIL_EXIT_ZOOM {
             self.details_active = false;
@@ -895,7 +904,11 @@ impl KoreaRuntime {
         let mut hierarchy_view = view.clone();
         hierarchy_view.bounds = padded_bounds(view.bounds, VIEW_GUARD_BAND);
         self.discard_inactive_budget_blocks(&hierarchy_view);
-        let mut roots = self.roots.clone();
+        let mut roots = if view.ground || view.buildings {
+            self.roots.clone()
+        } else {
+            Vec::new()
+        };
         roots.sort_by(|a, b| {
             bounds_screen_distance(self.stubs[a].bounds, &view)
                 .total_cmp(&bounds_screen_distance(self.stubs[b].bounds, &view))
@@ -912,7 +925,6 @@ impl KoreaRuntime {
                 self.collect_node(&key, target, &hierarchy_view, &mut render, &mut wanted)?;
             }
         }
-        self.balance_neighbors(&mut render);
         let mut subway_work = 0u64;
         let mut subway_resources = BTreeSet::new();
         if view.subway {
@@ -942,17 +954,20 @@ impl KoreaRuntime {
                 }
             }
         }
-        self.bound_terrain_work(&mut render, view.other_work.saturating_add(subway_work));
+        if view.ground {
+            self.balance_neighbors(&mut render);
+            self.bound_terrain_work(&mut render, view.other_work.saturating_add(subway_work));
+        }
         let mut render_resources = BTreeSet::new();
         render_resources.extend(subway_resources);
         let mut base_work = view.other_work.saturating_add(subway_work);
         for key in &render {
             if let Some(node) = self.nodes.get(key) {
-                if let Some(terrain) = &node.terrain {
+                if view.ground
+                    && let Some(terrain) = &node.terrain
+                {
                     render_resources.insert(terrain.key.clone());
-                    if view.ground {
-                        base_work = base_work.saturating_add(terrain.work);
-                    }
+                    base_work = base_work.saturating_add(terrain.work);
                 }
                 if view.buildings && node.building_representation.is_empty() {
                     for overview in &node.overview {
@@ -1481,6 +1496,7 @@ impl KoreaRuntime {
             protected_nodes: BTreeSet::new(),
             refined_nodes: BTreeSet::new(),
             budget_needs: BTreeMap::new(),
+            terrain_enabled: true,
             lod_target: None,
             details_active: false,
             catalog_bytes: 0,
@@ -1586,12 +1602,10 @@ impl KoreaRuntime {
             .get(key)
             .is_some_and(|r| r.state == State::Ready)
     }
-    fn node_ready(&self, key: &str) -> bool {
-        self.nodes.get(key).is_some_and(|node| {
-            node_resources(node)
-                .iter()
-                .all(|key| self.resource_ready(key))
-        })
+    fn node_ready(&self, key: &str, terrain: bool) -> bool {
+        self.nodes
+            .get(key)
+            .is_some_and(|node| node_resources(node, terrain).all(|key| self.resource_ready(key)))
     }
     fn node_surface_ready(&self, key: &str) -> bool {
         self.nodes.get(key).is_some_and(|node| {
@@ -1600,71 +1614,39 @@ impl KoreaRuntime {
                 .is_none_or(|terrain| self.resource_ready(&terrain.key))
         })
     }
-    fn coverage_ready(&self, key: &str, target: u32) -> bool {
+    fn coverage_ready(&self, key: &str, target: u32, terrain: bool) -> bool {
         let Some(node) = self.nodes.get(key) else {
             return false;
         };
-        self.node_ready(key)
+        self.node_ready(key, terrain)
             || (node.z < target
                 && !node.children.is_empty()
                 && node
                     .children
                     .iter()
-                    .all(|child| self.coverage_ready(&child.key, target)))
+                    .all(|child| self.coverage_ready(&child.key, target, terrain)))
     }
-    fn viewport_coverage_ready(&self, key: &str, target: u32, view: &View) -> bool {
-        let Some(node) = self.nodes.get(key) else {
-            return false;
-        };
-        self.node_ready(key)
-            || (node.z < target
-                && self.refined_nodes.contains(key)
-                && !node.children.is_empty()
-                && node
-                    .children
-                    .iter()
-                    .filter(|child| intersects(&child.bounds, &view.bounds))
-                    .all(|child| self.viewport_coverage_ready(&child.key, target, view)))
-    }
-    fn retain_coverage(&self, key: &str, target: u32, wanted: &mut BTreeSet<String>) {
-        let Some(node) = self.nodes.get(key) else {
-            return;
-        };
-        if self.node_ready(key) {
-            wanted.extend(node_resources(node));
-        } else if node.z < target && !node.children.is_empty() {
-            if let Some(terrain) = &node.terrain
-                && self.resource_ready(&terrain.key)
-            {
-                wanted.insert(terrain.key.clone());
-            }
-            for child in &node.children {
-                self.retain_coverage(&child.key, target, wanted);
-            }
-        }
-    }
-    fn retain_viewport_coverage(
+    fn retain_coverage(
         &self,
         key: &str,
         target: u32,
-        view: &View,
+        terrain: bool,
         wanted: &mut BTreeSet<String>,
     ) {
         let Some(node) = self.nodes.get(key) else {
             return;
         };
-        if self.node_ready(key) {
-            wanted.extend(node_resources(node));
-        } else if node.z < target && self.refined_nodes.contains(key) {
-            if let Some(terrain) = &node.terrain
-                && self.resource_ready(&terrain.key)
+        if self.node_ready(key, terrain) {
+            wanted.extend(node_resources(node, terrain).cloned());
+        } else if node.z < target && !node.children.is_empty() {
+            if terrain
+                && let Some(surface) = &node.terrain
+                && self.resource_ready(&surface.key)
             {
-                wanted.insert(terrain.key.clone());
+                wanted.insert(surface.key.clone());
             }
             for child in &node.children {
-                if intersects(&child.bounds, &view.bounds) {
-                    self.retain_viewport_coverage(&child.key, target, view, wanted);
-                }
+                self.retain_coverage(&child.key, target, terrain, wanted);
             }
         }
     }
@@ -1900,29 +1882,26 @@ impl KoreaRuntime {
         let node = self.nodes.get(key).unwrap();
         let mut children = node.children.clone();
         let z = node.z;
-        let activated = self.refined_nodes.contains(key);
-        let children_ready = if activated {
-            children
-                .iter()
-                .filter(|child| intersects(&child.bounds, &view.bounds))
-                .all(|child| self.viewport_coverage_ready(&child.key, target, view))
-        } else {
-            children
-                .iter()
-                .all(|child| self.coverage_ready(&child.key, target))
-        };
+        let activated = view.ground && self.refined_nodes.contains(key);
         // A completed child coverage no longer depends on its parent's large
         // overview owner. Check it before parent readiness, otherwise evicting
         // an unused parent restarts the entire refinement/download sequence.
-        if z < target && !children.is_empty() && (children_ready || activated) {
+        if z < target
+            && !children.is_empty()
+            && (activated
+                || children
+                    .iter()
+                    .all(|child| self.coverage_ready(&child.key, target, view.ground)))
+        {
             // Keep the small ancestor terrain for work/neighbor coarsening,
             // while the children replace the ancestor overview allocation.
-            if let Some(terrain) = &node.terrain
+            if view.ground
+                && let Some(terrain) = &node.terrain
                 && self.resource_ready(&terrain.key)
             {
                 wanted.insert(terrain.key.clone());
             }
-            if !activated {
+            if view.ground && !activated {
                 let bytes = key.len() as u64 + 96;
                 self.check_owned_addition(bytes)?;
                 self.catalog_bytes += bytes;
@@ -1944,16 +1923,18 @@ impl KoreaRuntime {
             }
             return Ok(());
         }
-        if !self.node_ready(key) {
-            let keys = node_resources(node);
+        if !self.node_ready(key, view.ground) {
+            let keys = node_resources(node, view.ground)
+                .cloned()
+                .collect::<Vec<_>>();
             self.reserve_group(&keys, key);
             wanted.extend(keys);
-            if self.node_surface_ready(key) {
+            if !view.ground || self.node_surface_ready(key) {
                 render.insert(key.to_owned());
             }
             return Ok(());
         }
-        let parent_resources = node_resources(node);
+        let parent_resources = node_resources(node, view.ground).cloned();
         wanted.extend(parent_resources);
         if z >= target
             || children.is_empty()
@@ -1965,43 +1946,28 @@ impl KoreaRuntime {
             render.insert(key.to_owned());
             return Ok(());
         }
-        let needed_children = children
-            .iter()
-            .filter(|child| !activated || intersects(&child.bounds, &view.bounds))
-            .collect::<Vec<_>>();
-        if needed_children
-            .iter()
-            .any(|c| !self.nodes.contains_key(&c.key))
-        {
-            let mut pages = Vec::new();
-            for child in &needed_children {
-                if !self.nodes.contains_key(&child.key) {
-                    pages.push(self.ensure_page(&child.key)?);
-                }
+        let mut pages = Vec::new();
+        for child in &children {
+            if !self.nodes.contains_key(&child.key) {
+                pages.push(self.ensure_page(&child.key)?);
             }
+        }
+        if !pages.is_empty() {
             self.reserve_group(&pages, key);
             wanted.extend(pages);
-            render.insert(key.to_owned());
-            return Ok(());
-        }
-        if !children_ready {
+        } else {
             let mut keys = Vec::new();
-            for child in &needed_children {
-                if activated && self.viewport_coverage_ready(&child.key, target, view) {
-                    self.retain_viewport_coverage(&child.key, target, view, wanted);
-                } else if self.coverage_ready(&child.key, target) {
-                    self.retain_coverage(&child.key, target, wanted);
+            for child in &children {
+                if self.coverage_ready(&child.key, target, view.ground) {
+                    self.retain_coverage(&child.key, target, view.ground, wanted);
                 } else {
-                    keys.extend(node_resources(self.nodes.get(&child.key).unwrap()));
+                    keys.extend(node_resources(&self.nodes[&child.key], view.ground).cloned());
                 }
             }
             self.reserve_group(&keys, key);
             wanted.extend(keys);
-            render.insert(key.to_owned());
-            return Ok(());
         }
-        // The complete coverage path above handles the actual switch. A child
-        // group cannot become ready in the middle of this synchronous plan.
+        render.insert(key.to_owned());
         Ok(())
     }
 
@@ -2225,6 +2191,9 @@ impl KoreaRuntime {
     fn cached_cpu_needed(&self, resource: &Resource, view: &View) -> bool {
         if resource.spec.kind == Kind::Subway {
             return view.subway && intersects(&resource.spec.bounds, &view.bounds);
+        }
+        if resource.spec.kind == Kind::Terrain && !view.ground {
+            return false;
         }
         let Ok((z, x, y)) = parse_key(&resource.spec.node) else {
             return false;
@@ -2709,17 +2678,17 @@ fn validate_spec(spec: &ResourceSpec, limits: &RuntimeLimits) -> Result<(), Stri
     }
     Ok(())
 }
-fn node_resources(node: &NodePage) -> Vec<String> {
+fn node_resources(node: &NodePage, terrain: bool) -> impl Iterator<Item = &String> {
     node.terrain
         .iter()
-        .map(|t| t.key.clone())
+        .filter(move |_| terrain)
+        .map(|t| &t.key)
         .chain(
             node.overview
                 .iter()
                 .filter(|_| node.building_representation.is_empty())
-                .map(|o| o.key.clone()),
+                .map(|o| &o.key),
         )
-        .collect()
 }
 fn is_footprint_spec(spec: &ResourceSpec) -> bool {
     spec.kind == Kind::Overview && spec.payloads.iter().any(|p| p.role == "mesh")
@@ -3047,7 +3016,9 @@ mod tests {
         serde_json::from_str(&runtime.plan_view_json(view).unwrap()).unwrap()
     }
     fn ready_node(runtime: &mut KoreaRuntime, key: &str) {
-        let keys = node_resources(runtime.nodes.get(key).unwrap());
+        let keys = node_resources(&runtime.nodes[key], true)
+            .cloned()
+            .collect::<Vec<_>>();
         assert!(runtime.reserve_group(&keys, key));
         for key in keys {
             let r = &runtime.resources[&key];
@@ -3554,6 +3525,59 @@ mod tests {
                 .unwrap()
                 .contains(&json!("overview:7/112/50:0"))
         );
+    }
+
+    #[test]
+    fn terrain_failure_does_not_block_flat_building_refinement() {
+        let mut runtime = KoreaRuntime::new();
+        let root = stub(7, 112, 50);
+        let mut manifest: Value = serde_json::from_str(&manifest(vec![root.clone()])).unwrap();
+        manifest["buildingRepresentation"] = json!(FOOTPRINT_REPRESENTATION);
+        runtime
+            .register_manifest_json(&manifest.to_string())
+            .unwrap();
+        let parent = footprint_page(7, 112, 50, true, &[30]);
+        runtime.register_node_json(&parent.to_string()).unwrap();
+        let view = view(root["bounds"].clone(), 8.5);
+        let terrain = "terrain:7/112/50";
+        assert_eq!(plan(&mut runtime, &view)["requests"][0]["key"], terrain);
+        runtime
+            .mark_resource_failed(terrain, "missing tile")
+            .unwrap();
+        assert_eq!(plan(&mut runtime, &view)["renderNodes"], json!([]));
+
+        let mut flat: Value = serde_json::from_str(&view).unwrap();
+        flat["ground"] = json!(false);
+        let flat = flat.to_string();
+        let mut requested = BTreeSet::new();
+        let child_pages = parent["children"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|child| {
+                let key = child["key"].as_str().unwrap();
+                let (z, x, y) = parse_key(key).unwrap();
+                (key.to_owned(), footprint_page(z, x, y, false, &[30]))
+            })
+            .collect();
+        for _ in 0..10 {
+            let frame = plan(&mut runtime, &flat);
+            assert_eq!(frame["blocked"], json!({}));
+            assert_eq!(frame["baseWork"], 0);
+            for request in frame["requests"].as_array().unwrap() {
+                assert_ne!(request["kind"], "terrain");
+                requested.insert(request["key"].as_str().unwrap().to_owned());
+            }
+            if fulfill(&mut runtime, &frame, &child_pages) == 0 {
+                break;
+            }
+        }
+        let frame = plan(&mut runtime, &flat);
+        assert_eq!(frame["renderNodes"].as_array().unwrap().len(), 4);
+        assert!(requested.iter().any(|key| key.starts_with("overview:8/")));
+        assert_eq!(runtime.resources[terrain].state, State::Failed);
+        assert!(runtime.refined_nodes.is_empty());
+        assert_eq!(plan(&mut runtime, &view)["renderNodes"], json!([]));
     }
 
     #[test]

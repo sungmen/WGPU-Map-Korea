@@ -13,20 +13,32 @@ export function validateDescriptor(d,maxBytes=4*MIB) {
     !/^[0-9a-f]{64}$/.test(d.sha256??'')||!/^[0-9a-f]{64}$/.test(d.uncompressedSha256??''))throw new Error('자료 용량 또는 해시 명세가 유효하지 않습니다.');
   return d;
 }
-async function boundedBody(body,limit,expected,signal) {
+async function boundedBody(body,{limit,expected},signal) {
   if(!body)throw new Error('응답 내용이 없습니다.');
   const reader=body.getReader(),parts=[];let length=0;
   const destination=expected==null?null:new Uint8Array(expected);
+  const cancel=()=>{void reader.cancel().catch(()=>{});};
+  signal?.addEventListener('abort',cancel,{once:true});
   try {
     for(;;) {
-      signal?.throwIfAborted();const {value,done}=await reader.read();if(done)break;
+      signal?.throwIfAborted();
+      const {value,done}=await reader.read();
+      signal?.throwIfAborted();
+      if(done)break;
       if(length+value.byteLength>(expected??limit))throw new Error('자료가 허용 용량을 초과했습니다.');
       if(destination)destination.set(value,length);else parts.push(value);length+=value.byteLength;
     }
     if(expected!=null&&length!==expected)throw new Error('자료 용량이 명세와 다릅니다.');
     if(destination)return destination;
     const result=new Uint8Array(length);let offset=0;for(const part of parts){result.set(part,offset);offset+=part.byteLength;}return result;
-  }catch(error){await reader.cancel().catch(()=>{});throw error;}finally{reader.releaseLock();}
+  }catch(error){
+    cancel();
+    signal?.throwIfAborted();
+    throw error;
+  }finally{
+    signal?.removeEventListener('abort',cancel);
+    reader.releaseLock();
+  }
 }
 export async function sha256(bytes) {
   const digest=new Uint8Array(await crypto.subtle.digest('SHA-256',bytes));
@@ -37,27 +49,34 @@ function transferSignal(signal) {
   const deadline = AbortSignal.timeout(30_000);
   return signal ? AbortSignal.any([signal, deadline]) : deadline;
 }
+async function fetchBytes(base,path,signal,length,kind) {
+  const requestSignal=transferSignal(signal);
+  const response=await fetch(datasetUrl(base,path),{signal:requestSignal,cache:'no-cache'});
+  if(!response.ok){
+    void response.body?.cancel().catch(()=>{});
+    throw new Error(`${kind} 요청 실패 (${response.status})`);
+  }
+  return boundedBody(response.body,length,requestSignal);
+}
 export async function fetchCompressed(base,d,signal) {
   validateDescriptor(d);
-  signal=transferSignal(signal);
-  const response=await fetch(datasetUrl(base,d.url),{signal,cache:'no-cache'});
-  if(!response.ok)throw new Error(`자료 요청 실패 (${response.status})`);
-  const bytes=await boundedBody(response.body,d.compressedByteLength,d.compressedByteLength,signal);
-  if(await sha256(bytes)!==d.sha256)throw new Error('압축 자료 해시가 명세와 다릅니다.');
+  const bytes=await fetchBytes(base,d.url,signal,{expected:d.compressedByteLength},'자료');
+  const digest=await sha256(bytes);
+  signal?.throwIfAborted();
+  if(digest!==d.sha256)throw new Error('압축 자료 해시가 명세와 다릅니다.');
   return bytes;
 }
 export async function decodePayload(compressed,d,signal) {
   signal?.throwIfAborted();validateDescriptor(d);
   const body=new Blob([compressed]).stream().pipeThrough(new DecompressionStream('gzip'));
-  const bytes=await boundedBody(body,d.byteLength,d.byteLength,signal);
-  if(await sha256(bytes)!==d.uncompressedSha256)throw new Error('자료 해시가 명세와 다릅니다.');
+  const bytes=await boundedBody(body,{expected:d.byteLength},signal);
+  const digest=await sha256(bytes);
+  signal?.throwIfAborted();
+  if(digest!==d.uncompressedSha256)throw new Error('자료 해시가 명세와 다릅니다.');
   return bytes;
 }
 export async function fetchPageBytes(base,path,signal,maxBytes=4*MIB) {
-  signal=transferSignal(signal);
-  const response=await fetch(datasetUrl(base,path),{signal,cache:'no-cache'});
-  if(!response.ok)throw new Error(`목록 요청 실패 (${response.status})`);
-  return boundedBody(response.body,maxBytes,null,signal);
+  return fetchBytes(base,path,signal,{limit:maxBytes},'목록');
 }
 export async function fetchPage(base,path,signal,maxBytes=4*MIB) {
   const bytes=await fetchPageBytes(base,path,signal,maxBytes);

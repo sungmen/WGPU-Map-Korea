@@ -1,4 +1,4 @@
-import {MIB,fetchPageBytes,fetchCompressed,decodePayload,sha256,createSerialDecoder,importMesh} from './resources.js';
+import {MIB,fetchPageBytes,fetchCompressed,decodePayload,sha256,createSerialDecoder,importMesh} from './resources.js?v=korea-scene-recovery';
 // The native runtime makes coverage, LOD, admission and budget decisions. This
 // bridge owns asynchronous browser requests and the corresponding WASM handles.
 export function createNationalStream({module,runtime,atlas,base,onChange=()=>{},onError=()=>{},metrics,footprints=false,
@@ -8,19 +8,39 @@ export function createNationalStream({module,runtime,atlas,base,onChange=()=>{},
   let renderer=null,closed=false,view=null,lastPlan=null,lastAdmission=null,admissionSignature=null,pumping=false,again=false;
   const ownsRequest=item=>!closed&&pending.get(item.request.key)===item;
   const selected=()=>new Set(JSON.parse(runtime.selection_json()));
+  function removeLayer(target,id) {
+    try{target?.remove_layer(id);}catch{}
+  }
   function release(resource) {
-    try{if(resource.installedRenderer===renderer)renderer?.remove_layer(resource.gpuId);}catch{}
-    try{atlas.remove(resource.key);}finally{try{resource.compact?.free();resource.owner.free();}finally{runtime.unregister_candidates(resource.key);}}
+    if(resource.installedRenderer===renderer)removeLayer(renderer,resource.gpuId);
+    try{atlas.remove(resource.key);}finally{
+      try{resource.compact?.free();}finally{try{resource.owner.free();}finally{runtime.unregister_candidates(resource.key);}}
+    }
   }
   function flags(resource) {const ids=selected();return new Uint32Array((resource.metadata?.buildings??[]).filter(b=>ids.has(b.globalId)).map(b=>b.id));}
-  function install(resource) {
-    if(!renderer)return;
-    if(resource.kind==='overview'){resource.admissionKey=null;return;}
-    renderer.upload_cpu_layer(resource.gpuId,resource.owner,resource.kind==='terrain'?view?.groundOpacity??.18:resource.kind==='subway'?view?.subwayOpacity??1:view?.buildingOpacity??.92,resource.kind==='subway');
-    renderer.set_layer_origin(resource.gpuId,resource.origin[0],resource.origin[2]);renderer.set_layer_group(resource.gpuId,resource.kind==='subway'?20:0);
-    renderer.set_layer_visible(resource.gpuId,false);
-    resource.installedRenderer=renderer;
-    if(resource.kind==='detail')renderer.set_layer_selected_features(resource.gpuId,flags(resource));
+  function markReady(resource) {
+    if(resource.kind==='overview'){
+      resource.admissionKey=null;
+      runtime.mark_resource_ready(resource.key,resource.cpuBytes,resource.gpuBytes);
+      return;
+    }
+    const target=renderer;
+    try {
+      if(target){
+        const opacity=resource.kind==='terrain'?view?.groundOpacity??.18:resource.kind==='subway'?view?.subwayOpacity??1:view?.buildingOpacity??.92;
+        target.upload_cpu_layer(resource.gpuId,resource.owner,opacity,resource.kind==='subway');
+        target.set_layer_origin(resource.gpuId,resource.origin[0],resource.origin[2]);
+        target.set_layer_group(resource.gpuId,resource.kind==='subway'?20:0);
+        target.set_layer_visible(resource.gpuId,false);
+        if(resource.kind==='detail')target.set_layer_selected_features(resource.gpuId,flags(resource));
+      }
+      runtime.mark_resource_ready(resource.key,resource.cpuBytes,resource.gpuBytes);
+      resource.installedRenderer=target;
+    } catch(error) {
+      removeLayer(target,resource.gpuId);
+      resource.installedRenderer=null;
+      throw error;
+    }
   }
   async function download(item) {
     const {request,controller}=item;
@@ -55,7 +75,7 @@ export function createNationalStream({module,runtime,atlas,base,onChange=()=>{},
     update(view);onError(error,item.request);if(!closed)onChange();
   }
   async function decode(item) {
-    const {request,controller}=item;let owner=null,resource=null,groundInserted=false;
+    const {request,controller}=item;let owner=null,groundInserted=false;
     try {
       if(!ownsRequest(item))return;
       if(!runtime.begin_decode(request.key))return;
@@ -88,7 +108,7 @@ export function createNationalStream({module,runtime,atlas,base,onChange=()=>{},
             if(footprints)runtime.register_ground(request.key,request.origin,request.bounds,values,decoded.validity);
           }
         }
-        resource={key:request.key,kind:request.kind,gpuId:nextId[request.kind]++,origin:request.origin,bounds:request.bounds,owner,metadata,footprint,compact:null,
+        const resource={key:request.key,kind:request.kind,gpuId:nextId[request.kind]++,origin:request.origin,bounds:request.bounds,owner,metadata,footprint,compact:null,
           // Native candidate strings/catalogs are charged separately by Rust.
           cpuBytes:owner.cpu_bytes()+groundBytes+(decoded.metadata?.byteLength??0)*2,
           gpuBytes:request.gpuBytes,work:request.work,maxInstanceBytes:decoded.instances?.byteLength??0,
@@ -101,8 +121,7 @@ export function createNationalStream({module,runtime,atlas,base,onChange=()=>{},
         // workspace in the manifest covers serial anchor scratch, rather than
         // reserving that temporary peak again for every cached chunk.
         if(footprint)resource.cpuBytes=owner.cpu_bytes()+owner.byte_length()+(decoded.metadata?.byteLength??0)*3+metadata.buildings.length*512;
-        install(resource);
-        runtime.mark_resource_ready(request.key,resource.cpuBytes,resource.gpuBytes);
+        markReady(resource);
         resources.set(request.key,resource);owner=null;
       }
       pending.delete(request.key);item.compressed=null;update(view);if(!closed)onChange();
@@ -111,7 +130,6 @@ export function createNationalStream({module,runtime,atlas,base,onChange=()=>{},
       // still belongs here, but runtime/atlas may already be freed or replaced.
       if(owner)owner.free();
       if(!ownsRequest(item))return;
-      if(resource)try{renderer?.remove_layer(resource.gpuId);}catch{}
       if(groundInserted)atlas.remove(request.key);
       runtime.unregister_candidates(request.key);fail(item,error);
     }finally{item.queued=false;}
@@ -123,7 +141,7 @@ export function createNationalStream({module,runtime,atlas,base,onChange=()=>{},
     atlas.set_active(plan.renderResources.filter(key=>resources.get(key)?.kind==='terrain'));
     // Download/decode callbacks can change request state without changing the
     // actual frame. Reuse the native admission until projection or submitted
-    // resource coverage changes; opacity/selection never change this ranking.
+    // resource coverage or selection changes. Opacity alone reuses admission.
     const signature=JSON.stringify([currentView.bounds,currentView.zoom,currentView.matrix,
       currentView.width,currentView.height,currentView.buildings,terrainEnabled,plan.baseWork,plan.renderResources,runtime.selection_json()]);
     const admission=signature===admissionSignature&&lastAdmission?lastAdmission:
@@ -165,7 +183,7 @@ export function createNationalStream({module,runtime,atlas,base,onChange=()=>{},
           }catch(error){
             // Do not retain a visible GPU layer with a freed picking owner.
             // Drop the failed replacement instead of doubling cached meshes.
-            try{renderer.remove_layer(resource.gpuId);}catch{}
+            removeLayer(renderer,resource.gpuId);
             resource.installedRenderer=null;resource.visibleCount=0;resource.roofCount=0;resource.compact=null;
             throw error;
           }finally{if(compact&&resource.compact!==compact)compact.free();}
@@ -180,15 +198,30 @@ export function createNationalStream({module,runtime,atlas,base,onChange=()=>{},
     }
     admissionSignature=signature;lastAdmission=admission;
   }
+  function scheduleTransfers(plan) {
+    // Native planning already marks these transfers requested. Hand them to
+    // the browser before frame application, which can fail on a lost device.
+    for(const request of plan.requests)if(!pending.has(request.key)) {
+      const item={request,controller:new AbortController(),compressed:null,queued:false};
+      pending.set(request.key,item);
+      void download(item);
+    }
+    for(const key of plan.decodeReady) {
+      const item=pending.get(key);
+      if(item?.compressed&&!item.queued){item.queued=true;void decoder.run(()=>decode(item)).catch(error=>fail(item,error));}
+    }
+  }
   function update(currentView) {
-    if(closed||!currentView||!renderer)return;
+    if(closed||!currentView)return;
     view=currentView;
+    if(!renderer)return;
     if(pumping){again=true;return;}
     pumping=true;const started=performance.now();
     try {
       do {
         again=false;
-        const plan=JSON.parse(runtime.plan_view_json(JSON.stringify(view)));
+        const frameView=view;
+        const plan=JSON.parse(runtime.plan_view_json(JSON.stringify(frameView)));
         for(const key of plan.evictions) {
           const item=pending.get(key);
           if(item){pending.delete(key);item.controller.abort();item.compressed=null;}
@@ -200,15 +233,11 @@ export function createNationalStream({module,runtime,atlas,base,onChange=()=>{},
           runtime.evict_resource(key);
           again=true;
         }
-        applyFrame(plan,view);lastPlan=plan;
-        for(const request of plan.requests)if(!pending.has(request.key)) {
-          const item={request,controller:new AbortController(),compressed:null,queued:false};pending.set(request.key,item);void download(item);
-        }
+        scheduleTransfers(plan);
+        applyFrame(plan,frameView);lastPlan=plan;
         for(const key of plan.decodeReady) {
           const existing=resources.get(key);
-          if(existing){install(existing);runtime.mark_resource_ready(key,existing.cpuBytes,existing.gpuBytes);again=true;continue;}
-          const item=pending.get(key);
-          if(item?.compressed&&!item.queued){item.queued=true;void decoder.run(()=>decode(item)).catch(error=>fail(item,error));}
+          if(existing){markReady(existing);again=true;}
         }
       }while(again&&!closed);
     }catch(error){onError(error);}
@@ -216,7 +245,7 @@ export function createNationalStream({module,runtime,atlas,base,onChange=()=>{},
   }
   return {
     update,
-    install(next){renderer=next;admissionSignature=null;runtime.gpu_reset();for(const resource of resources.values()){resource.admissionKey=null;resource.visibleCount=0;}update(view);},
+    install(next){if(closed)return;renderer=next;admissionSignature=null;runtime.gpu_reset();for(const resource of resources.values()){resource.admissionKey=null;resource.visibleCount=0;}update(view);},
     forget(old){if(renderer===old)renderer=null;},
     retry(){
       if(closed)return;

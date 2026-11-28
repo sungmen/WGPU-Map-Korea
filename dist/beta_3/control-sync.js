@@ -1,6 +1,6 @@
 // History can restore form values after a new document initializes its map.
 // A fresh document applies those values; BFCache keeps the existing app state.
-const layers=['ground','buildings','subway'];
+export const mapLayerIds=Object.freeze(['ground','buildings','subway']);
 const qualities=new Set(['economy','balanced','sharp']);
 export function createMapControlSync({query,getState,apply,scope,
   schedule=callback=>setTimeout(callback,0),cancel=clearTimeout}) {
@@ -10,7 +10,7 @@ export function createMapControlSync({query,getState,apply,scope,
   function sync() {
     if(!active())return false;
     const state=getState();
-    for(const id of layers) {
+    for(const id of mapLayerIds) {
       query('#'+id).checked=state.layers[id];
       const value=transparency(state.opacity[id]);
       query('#'+id+'-opacity').value=String(value);
@@ -39,8 +39,12 @@ export function createMapControlSync({query,getState,apply,scope,
         pending=null;if(!active())return;
         if(!persisted) {
           const state=getState(),quality=query('#quality').value;
-          apply({transparency:Object.fromEntries(layers.map(id=>[id,range(id+'-opacity',100,transparency(state.opacity[id]))])),
-            quality:qualities.has(quality)?quality:state.quality,pitch:range('pitch',80,state.pitch)});
+          apply({
+            layers:Object.fromEntries(mapLayerIds.map(id=>[id,query('#'+id).checked])),
+            transparency:Object.fromEntries(mapLayerIds.map(id=>[id,range(id+'-opacity',100,transparency(state.opacity[id]))])),
+            slope:query('#slope').checked,
+            quality:qualities.has(quality)?quality:state.quality,pitch:range('pitch',80,state.pitch)
+          });
         }
         sync();
       });

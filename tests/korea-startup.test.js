@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {connectNationalStartup,createReadyFrameHandler} from '../dist/beta_3/startup.js';
+import {connectNationalStartup,createReadyFrameHandler,disposeNationalDataset,prepareNationalDataset} from '../dist/beta_3/startup.js';
 import {createRendererLifecycle} from '../dist/renderer-lifecycle.js';
 
 const deferred=()=>{let resolve,reject;const promise=new Promise((yes,no)=>{resolve=yes;reject=no;});return {promise,resolve,reject};};
@@ -14,6 +14,56 @@ function fakeMap() {
     fire(name){for(const handler of events.get(name)??[])handler();}
   };
 }
+
+function fakeDatasetStartup() {
+  const events=[],renderer={};
+  const options={dataset:'local',base:'https://maps.example.test/data/local/',renderer,
+    manifest:{datasetId:'local',canonicalBuildings:12,filesUrl:'files.json'},
+    module:{
+      KoreaRuntime:class {
+        constructor(){events.push('runtime');}
+        register_manifest_json(raw){assert.equal(JSON.parse(raw).datasetId,'local');events.push('manifest');}
+        free(){events.push('free runtime');}
+      },
+      GroundAtlas:class {
+        constructor(){events.push('atlas');}
+        free(){events.push('free atlas');}
+      }
+    },
+    createStream:()=>{
+      events.push('stream');
+      return {
+        install(value){assert.equal(value,renderer);events.push('install');},
+        dispose(){events.push('dispose stream');}
+      };
+    }
+  };
+  return {events,options};
+}
+
+test('an invalid manifest is rejected before startup reserves any native dataset resources',()=>{
+  const {events,options}=fakeDatasetStartup();
+  const {manifest}=options;
+  assert.throws(()=>prepareNationalDataset({...options,manifest:{...manifest,datasetId:'other'}}),/식별자/);
+  assert.throws(()=>prepareNationalDataset({...options,manifest:{...manifest,filesUrl:'../files.json'}}),/자료 경로/);
+  assert.throws(()=>prepareNationalDataset({...options,manifest:{...manifest,canonicalBuildings:null}}),/건물 개수/);
+  assert.deepEqual(events,[]);
+  const ready=prepareNationalDataset(options);
+  assert.equal(ready.filesHref,'https://maps.example.test/data/local/files.json');
+  assert.match(ready.buildingDetail,/전국 12개/);
+  disposeNationalDataset(ready);
+  assert.deepEqual(events,['runtime','atlas','manifest','stream','install','dispose stream','free runtime','free atlas']);
+});
+
+test('failed renderer installation releases every provisional owner before a dataset retry',()=>{
+  const {events,options}=fakeDatasetStartup();
+  assert.throws(()=>prepareNationalDataset({...options,createStream:()=>{
+    const stream=options.createStream();
+    stream.install=()=>{throw new Error('lost renderer');};
+    return stream;
+  }}),/lost renderer/);
+  assert.deepEqual(events,['runtime','atlas','manifest','stream','dispose stream','free runtime','free atlas']);
+});
 
 test('national initialization starts from style readiness while raster sources never finish',async()=>{
   const map=fakeMap(),calls=[];

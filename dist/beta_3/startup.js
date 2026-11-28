@@ -1,3 +1,33 @@
+import {datasetUrl} from './resources.js?v=korea-scene-recovery';
+
+export function disposeNationalDataset({stream,runtime,atlas}) {
+  try{stream?.dispose();}
+  finally{try{runtime?.free();}finally{atlas?.free();}}
+}
+
+export function prepareNationalDataset({module,manifest,dataset,base,renderer,createStream}) {
+  if(manifest?.datasetId!==dataset)throw new Error('요청한 데이터와 목록의 식별자가 다릅니다.');
+  const count=manifest.canonicalBuildings;
+  if(!Number.isSafeInteger(count)||count<0)throw new Error('건물 개수 명세가 유효하지 않습니다.');
+  const filesHref=manifest.filesUrl?datasetUrl(base,manifest.filesUrl):null;
+  const regions=Object.keys(manifest.previewCoverage?.regions??{});
+  const buildingDetail=regions.length
+    ?`수록 ${count.toLocaleString()}개 · 전국 기본 · ${regions.join('·')} 상세`
+    :`전국 ${count.toLocaleString()}개 · 원본 외곽선 · 가까이서 선택`;
+  const prepared={filesHref,buildingDetail};
+  try{
+    prepared.runtime=new module.KoreaRuntime();
+    prepared.atlas=new module.GroundAtlas();
+    prepared.runtime.register_manifest_json(JSON.stringify(manifest));
+    prepared.stream=createStream(prepared.runtime,prepared.atlas);
+    if(renderer)prepared.stream.install(renderer);
+    return prepared;
+  }catch(error){
+    disposeNationalDataset(prepared);
+    throw error;
+  }
+}
+
 // A style can accept a custom layer before its external raster tiles finish.
 // Keep one renderer/data startup, but reinstall the overlay after a style swap.
 export function connectNationalStartup({map,install,start,complete=()=>{},isClosed=()=>false,onError=()=>{}}) {

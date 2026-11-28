@@ -190,7 +190,7 @@ test('terrain starts off and toggling it moves the building base without changin
   assert.equal(ground,false);
 
   const h=harness(t,{minHeight:5}),flat={...h.data.view,ground};await h.load(flat);
-  const downloads=h.downloads.length;
+  assert.ok(h.downloads.every(path=>!path.startsWith('terrain/')),'flat startup loads buildings without terrain');
   const terrain=()=>h.renderer.layers.get(100);
   function roofDepth(){
     const [id,layer]=[...h.renderer.layers].find(([id])=>id>=1000000);
@@ -203,9 +203,11 @@ test('terrain starts off and toggling it moves the building base without changin
   const expectedRoof=(renderHeight-minHeight)/scale;
   const flatDepth=roofDepth();
   assert.ok(Math.abs(flatDepth-(.5-25000*expectedRoof))<1e-7,'flat roof retains its source height');
-  assert.equal(terrain().visible,false);assert.equal(terrain().occluder,false);
+  assert.equal(terrain(),undefined);
 
   h.update(h.data.view);
+  await h.until(()=>terrain()?.visible&&h.stream.stats.pending===0,'terrain loads when enabled');
+  const downloads=h.downloads.length;
   assert.ok(Math.abs(roofDepth()-(flatDepth-25000*(1e-6+minHeight/scale)))<1e-7,
     'terrain-enabled geometry includes sampled ground and its original minimum height');
   assert.equal(terrain().visible,true);assert.equal(terrain().occluder,true);

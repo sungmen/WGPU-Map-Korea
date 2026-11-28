@@ -256,6 +256,51 @@ test('GPU recovery reuploads actual cached owners before selection or picking an
   assert.deepEqual(JSON.parse(h.runtime.selection_json()),['way/12345']);assert.equal(h.errors.length,0);
 });
 
+test('a failed frame still starts transfers already reserved by the runtime',async t=>{
+  const h=harness(t,{subwayCount:1});await h.load();
+  const setOpacity=h.renderer.set_layer_opacity;
+  h.renderer.set_layer_opacity=()=>{throw new Error('Injected frame failure');};
+  const nextView={...h.data.view,subway:true};
+  h.stream.update(nextView);
+  assert.match(String(h.errors.at(-1)?.error),/Injected frame failure/);
+  assert.ok(h.downloads.some(request=>request.path==='subway/0.gz'),'native Requested entries must have a matching browser request');
+
+  h.renderer.set_layer_opacity=setOpacity;h.errors.length=0;
+  h.stream.update(nextView);
+  await h.until(()=>h.stream.stats.pending===0&&h.stream.stats.plan.renderResources.includes('subway:fixture:0'),'subway after failed frame');
+  assert.equal(JSON.parse(h.runtime.usage_json()).network,0);
+  assert.equal(h.errors.length,0);
+});
+
+test('a failed cached upload removes its partial layer and keeps the owner for retry',async t=>{
+  const h=harness(t);await h.load();
+  const replacement=fakeRenderer(),setOrigin=replacement.set_layer_origin;
+  const downloadCount=h.downloads.length,ownerCount=h.owners.length;
+  replacement.set_layer_origin=()=>{throw new Error('Injected configuration failure');};
+  h.stream.forget(h.renderer);
+  h.stream.install(replacement);
+  assert.match(String(h.errors.at(-1)?.error),/Injected configuration failure/);
+  assert.equal(replacement.layers.size,0,'partially configured GPU layers must be removed');
+
+  replacement.set_layer_origin=setOrigin;h.errors.length=0;
+  await h.load();
+  assert.equal(h.downloads.length,downloadCount);
+  assert.equal(h.owners.length,ownerCount);
+  assert.ok(h.owners.every(owner=>owner.freed===0));
+  assert.equal(h.errors.length,0);
+});
+
+test('GPU recovery applies the latest view received while the renderer was detached',async t=>{
+  const h=harness(t);await h.load();
+  const replacement=fakeRenderer();
+  h.stream.forget(h.renderer);
+  h.stream.update(h.data.far);
+  h.stream.install(replacement);
+  assert.deepEqual(h.stream.stats.plan.renderResources,[]);
+  assert.equal(replacement.layers.size,0,'the replacement avoids uploads for the previous view');
+  assert.equal(h.errors.length,0);
+});
+
 test('lost GPU removal cannot retain real CPU owners, ground grids or overview candidate strings',async t=>{
   const h=harness(t,{renderer:fakeRenderer({removeThrows:true})});await h.load();
   assert.ok(h.atlas.cpu_bytes()>80000);assert.ok(JSON.parse(h.runtime.usage_json()).candidateBytes>0);

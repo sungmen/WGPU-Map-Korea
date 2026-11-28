@@ -38,6 +38,34 @@ test('HTTP failures, invalid JSON, length limits and cancellation remain retryab
   const controller=new AbortController();controller.abort();
   await assert.rejects(decodePayload(compressed,d,controller.signal),{name:'AbortError'});
 });
+test('HTTP error responses release the body without waiting for it to finish',async t=>{
+  let cancelled=0;
+  t.mock.method(globalThis,'fetch',async()=>new Response(new ReadableStream({
+    cancel(){cancelled++;}
+  }),{status:503}));
+
+  const base='http://localhost/data/korea/snapshot/';
+  await assert.rejects(fetchCompressed(base,payload().d),/503/);
+  await assert.rejects(fetchPage(base,'manifest.json'),/503/);
+  assert.equal(cancelled,2);
+});
+test('aborting a pending decompression read cancels the underlying stream',async t=>{
+  let started,cancelled;
+  const reading=new Promise(resolve=>{started=resolve;});
+  const cancellation=new Promise(resolve=>{cancelled=resolve;});
+  t.mock.method(Blob.prototype,'stream',()=>new ReadableStream({
+    pull(){started();return new Promise(()=>{});},
+    cancel(){cancelled();}
+  },{highWaterMark:0}));
+
+  const {compressed,d}=payload();
+  const controller=new AbortController();
+  const result=decodePayload(compressed,d,controller.signal);
+  await reading;
+  controller.abort();
+  await assert.rejects(result,{name:'AbortError'});
+  await cancellation;
+});
 test('only one decode/import runs and one failure does not strand later resources',async()=>{
   const queue=createSerialDecoder(),calls=[];let release;
   const gate=new Promise(resolve=>{release=resolve;});
