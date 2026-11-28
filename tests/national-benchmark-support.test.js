@@ -9,9 +9,10 @@ const row=overrides=>({label:'cached',round:1,settled:true,timedOut:false,firstN
 
 test('benchmark options reject zero, invalid, fractional, and unbounded tours before browser launch',()=>{
   for(const value of ['0','-1','1.5','Infinity','nope','9007199254740992'])assert.throws(()=>benchmarkConfig({BENCH_ROUNDS:value}),/positive safe integer/);
-  assert.deepEqual(benchmarkConfig({BENCH_ROUNDS:'2',BENCH_URL:'http://localhost:8091/'}),{rounds:2,base:'http://localhost:8091',background:'on'});
+  assert.deepEqual(benchmarkConfig({BENCH_ROUNDS:'2',BENCH_URL:'http://localhost:8091/'}),{rounds:2,base:'http://localhost:8091'});
   for(const url of ['file:///tmp/map','https://example.com/path','http://user:pass@localhost/'])assert.throws(()=>benchmarkConfig({BENCH_URL:url}));
-  assert.throws(()=>benchmarkConfig({BENCH_BACKGROUND:'false'}));
+  assert.deepEqual(benchmarkConfig({BENCH_BACKGROUND:'off'}),benchmarkConfig());
+  for(const value of ['on','false'])assert.throws(()=>benchmarkConfig({BENCH_BACKGROUND:value}),/only BENCH_BACKGROUND=off/);
 });
 
 test('cached frames and budget-limited coverage are valid without a new canonical building',()=>{

@@ -9,7 +9,7 @@ import {benchmarkConfig,classifySample,requestIssue,verifyServedAssets,withBench
 
 const root=resolve(dirname(fileURLToPath(import.meta.url)),'..');
 const config=benchmarkConfig(process.env),{base}=config;
-const isRasterUrl=url=>['tile.openstreetmap.org','server.arcgisonline.com'].includes(url.hostname);
+const isExternalRequest=url=>['http:','https:'].includes(url.protocol)&&url.origin!==base;
 const output=resolve(process.env.BENCH_OUTPUT??resolve(root,'reports',`national-movement-${new Date().toISOString().replaceAll(':','-')}`));
 const playwright=process.env.PLAYWRIGHT_MODULE??'playwright-core';
 const {chromium}=await import(playwright.startsWith('/')?pathToFileURL(playwright).href:playwright);
@@ -30,12 +30,9 @@ let main=replaceOnce(originalMain,'await wasmReady;scope.signal.throwIfAborted()
     for(const name of ['update_cpu_footprints','upload_cpu_layer'])wrap(module.MapRenderer.prototype,name,'gpu.'+name);
   }return module;`);
 main=replaceOnce(main,'renderMisses=0;lifecycle.confirmFrame();','renderMisses=0;lifecycle.confirmFrame();window.__nationalBench?.frame();');
-if(config.background==='off'){
-  // Removing the configured sources also keeps startup and restored controls
-  // from issuing requests to a raster provider during a geometry-only run.
-  main=replaceOnce(main,'const map=new maplibre.Map({',
-    'for(const id of Object.keys(sources))delete sources[id];\nconst map=new maplibre.Map({');
-}
+// Remove configured raster sources before map creation for every run.
+main=replaceOnce(main,'const map=new maplibre.Map({',
+  'for(const id of Object.keys(sources))delete sources[id];\nconst map=new maplibre.Map({');
 main+=`\n${probe.replace('export function installNationalMovementProbe','function installNationalMovementProbe')}\nwindow.__nationalBenchTimings=[];\ninstallNationalMovementProbe({map,getStream:()=>stream,getRuntime:()=>runtime,getCamera:()=>camera,getRenderer:()=>renderer,metrics,places:PLACES,getModule:()=>module});\nwindow.__nationalMap=map;window.__nationalPlaces=PLACES;\n`;
 let stream=replaceOnce(originalStream,'function applyFrame(plan,currentView) {','let benchDisplayed=null,benchRevision=0;\n  function applyFrame(plan,currentView) {\n    benchDisplayed=null;benchRevision++;');
 stream=replaceOnce(stream,'transport={fetchPageBytes,fetchCompressed,decodePayload}',`transport=Object.fromEntries(Object.entries({fetchPageBytes,fetchCompressed,decodePayload}).map(([name,original])=>[name,async(...args)=>{const startedAt=performance.now();try{return await original(...args);}finally{window.__nationalBenchTimings.push({phase:'transport.'+name+'Elapsed',startedAt,durationMs:performance.now()-startedAt});}}]))`);
@@ -54,7 +51,7 @@ stream=replaceOnce(stream,'    get hasPlan(){return lastPlan!==null;},',`    ben
     get hasPlan(){return lastPlan!==null;},`);
 
 const errors=[],failedRequests=[],httpFailures=[],events=[],rows=[];
-const report={createdAt:new Date().toISOString(),host:{platform:os.platform(),release:os.release(),arch:os.arch(),cpu:os.cpus()[0]?.model,memoryBytes:os.totalmem()},browser:null,viewport:{width:1440,height:1000,deviceScaleFactor:1},base,method:{animationMs:800,quietWindowMs:350,timeoutMs:30000,renderMilestone:'successful CPU submission; not GPU completion or pixel presentation',cache:'fresh browser context; Playwright routing disables browser HTTP cache; app cache retained within a tour; OS cache not flushed',background:config.background==='off'?'raster layers hidden: isolates local terrain/building pipeline; not complete map page startup':'live OpenStreetMap raster tiles; requests only for displayed view',instrumentation:'test-only routed JS; served originals verified against checkout before run; WASM and dataset unchanged'},sourceSha256:{},rows,errors,failedRequests,httpFailures,events,plannedSamples:process.env.BENCH_SMOKE==='1'?1:config.rounds*15};
+const report={createdAt:new Date().toISOString(),host:{platform:os.platform(),release:os.release(),arch:os.arch(),cpu:os.cpus()[0]?.model,memoryBytes:os.totalmem()},browser:null,viewport:{width:1440,height:1000,deviceScaleFactor:1},base,method:{animationMs:800,quietWindowMs:350,timeoutMs:30000,renderMilestone:'successful CPU submission; not GPU completion or pixel presentation',cache:'fresh browser context; Playwright routing disables browser HTTP cache; app cache retained within a tour; OS cache not flushed',background:'no raster sources; measures the terrain and building pipeline',instrumentation:'test-only routed JS; served originals verified against checkout before run; WASM and dataset unchanged'},sourceSha256:{},rows,errors,failedRequests,httpFailures,events,plannedSamples:process.env.BENCH_SMOKE==='1'?1:config.rounds*15};
 const save=async()=>{const temporary=resolve(output,'results.json.tmp');await writeFile(temporary,JSON.stringify(report,null,2)+'\n');await rename(temporary,resolve(output,'results.json'));};
 await mkdir(output,{recursive:true});
 // Existing evidence must survive an accidental rerun with the same output path.
@@ -74,12 +71,12 @@ await withBenchmarkBrowser({report,save,
   const context=await browser.newContext({viewport:{width:1440,height:1000},deviceScaleFactor:1,reducedMotion:'no-preference',serviceWorkers:'block'});
   await context.route(url=>url.origin===base&&url.pathname==='/beta_3/main.js',route=>route.fulfill({status:200,contentType:'text/javascript',body:main}));
   await context.route(url=>url.origin===base&&url.pathname==='/beta_3/stream.js',route=>route.fulfill({status:200,contentType:'text/javascript',body:stream}));
-  if(config.background==='off')await context.route(isRasterUrl,route=>route.abort('blockedbyclient'));
+  await context.route(isExternalRequest,route=>route.abort('blockedbyclient'));
   for(let round=1;round<=config.rounds;round++){
     const page=await context.newPage();
     let action='national-initial',eventCursor=events.length;
     const record=issue=>{const event={round,action,at:new Date().toISOString(),...issue};events.push(event);return event;};
-    if(config.background==='off')page.on('request',request=>{const url=new URL(request.url());if(isRasterUrl(url))record({kind:'unexpected-raster-request',url:url.href,fatal:true});});
+    page.on('request',request=>{const url=new URL(request.url());if(isExternalRequest(url))record({kind:'unexpected-external-request',url:url.href,fatal:true});});
     page.on('pageerror',error=>errors.push(record({kind:'pageerror',fatal:true,message:String(error),stack:error.stack})));
     page.on('console',message=>{if(message.type()==='error')errors.push(record({kind:'console',message:message.text(),fatal:message.text().startsWith('Korea 3D')}));});
     page.on('requestfailed',request=>failedRequests.push(record(requestIssue({kind:'requestfailed',url:request.url(),error:request.failure()?.errorText},base))));

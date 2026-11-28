@@ -6,8 +6,8 @@ export function benchmarkConfig(env={}) {
   const url=new URL(env.BENCH_URL??'http://127.0.0.1:8091');
   if(!['http:','https:'].includes(url.protocol)||url.username||url.password||url.search||url.hash||url.pathname!=='/')
     throw new Error('BENCH_URL must be an HTTP(S) origin without credentials, query, or path');
-  if(env.BENCH_BACKGROUND!==undefined&&!['on','off'].includes(env.BENCH_BACKGROUND))throw new Error('BENCH_BACKGROUND must be on or off');
-  return {rounds,base:url.origin,background:env.BENCH_BACKGROUND??'on'};
+  if(env.BENCH_BACKGROUND!==undefined&&env.BENCH_BACKGROUND!=='off')throw new Error('The movement benchmark supports only BENCH_BACKGROUND=off');
+  return {rounds,base:url.origin};
 }
 
 export function requestIssue({url,error,status,kind},base) {
