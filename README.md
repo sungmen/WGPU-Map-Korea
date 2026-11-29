@@ -25,6 +25,18 @@ WebGPU 지원 브라우저에서 [전국 지도](http://127.0.0.1:8091/beta_3/)�
 
 오른쪽 **내 위치**를 누르고 브라우저에서 위치 접근을 허용하면 현재 위치로 이동하고 파란 점이 표시된다. 앱은 좌표와 정확도를 브라우저 메모리에서 사용한다. 지도와 데이터 제공 서버에는 화면에 표시할 지역의 타일을 요청한다.
 
+### 전국 도시철도 미리보기
+
+`out/`을 만든 뒤 전국 상세 건물 데이터와 로컬 도시철도 GeoJSON을 지정한다. GeoJSON의 선로·역에는 `properties.routes` 배열이 필요하다. 각 항목은 호선 ID, 이름, OSM 색상을 담는 `id`, `name`, `color`를 사용한다.
+
+```sh
+python3 scripts/preview-national.py --out out \
+  --dataset ../data/south-korea/derived/beta_3/korea-261009-footprint-v3 \
+  --metro /path/to/national-metro.geojson
+```
+
+[로컬 도시철도 미리보기](http://127.0.0.1:8099/beta_3/?place=local)에서 호선별 색상과 역의 환승 정보를 볼 수 있다. 여러 호선이 공유하는 선로는 색이 나란히 표시된다. 이 화면은 선로와 역의 평면 위치를 사용한다.
+
 ## 배포
 
 기본 패키지는 전국 기본 지도와 서울·부산·제주 상세 지도(건물 482,632개)를 포함하며, 압축 해제 기준 약 658MB다. 기본 데이터 위치는 `.local-data/pages-size-2026-11-25/site/data/korea/korea-261009-pages-shared-v1/`이다. 경량 데이터를 다른 곳에 보관했다면 패키징 명령에 `--source <데이터 폴더>`를 추가한다. macOS 또는 Linux의 Python 3.9 이상과 Rust 표준 라이브러리 고지(`rustup component add rust-docs`)가 필요하다.
