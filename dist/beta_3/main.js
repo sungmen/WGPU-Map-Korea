@@ -13,7 +13,7 @@ const $=s=>document.querySelector(s),scope=new AbortController(),listen=(target,
 const PLACES={
   korea:{center:[127.6,35.95],zoom:7.2,pitch:40,bearing:0},
   seoul:{center:[126.978,37.5665],zoom:15.5,pitch:60,bearing:-20},
-  local:{center:[126.97797,37.56630],zoom:15.7,pitch:60,bearing:-20},
+  local:{center:[126.97797,37.56630],zoom:15.7,pitch:40,bearing:-20},
   busan:{center:[129.0756,35.1796],zoom:15.4,pitch:60,bearing:-20},
   daejeon:{center:[127.3845,36.3504],zoom:15.3,pitch:60,bearing:-20},
   gwangju:{center:[126.8526,35.1595],zoom:15.3,pitch:60,bearing:-20},
