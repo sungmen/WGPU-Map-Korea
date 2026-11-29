@@ -1,7 +1,8 @@
-import {MIB,fetchPageBytes,fetchCompressed,decodePayload,sha256,createSerialDecoder,importMesh} from './resources.js?v=korea-scene-recovery';
+import {MIB,fetchPageBytes,fetchCompressed,decodePayload,sha256,createSerialDecoder,importMesh} from './resources.js?v=estimated-buildings';
+import {applyEstimatedBuildingHeights} from './estimated-buildings.js';
 // The native runtime makes coverage, LOD, admission and budget decisions. This
 // bridge owns asynchronous browser requests and the corresponding WASM handles.
-export function createNationalStream({module,runtime,atlas,base,onChange=()=>{},onError=()=>{},metrics,footprints=false,
+export function createNationalStream({module,runtime,atlas,base,onChange=()=>{},onError=()=>{},metrics,footprints=false,isApartment,
   transport={fetchPageBytes,fetchCompressed,decodePayload}}) {
   const resources=new Map(),pending=new Map(),decoder=createSerialDecoder();
   const nextId={terrain:100,overview:1000000,detail:2000000,subway:3000000};
@@ -89,14 +90,16 @@ export function createNationalStream({module,runtime,atlas,base,onChange=()=>{},
           if(!ownsRequest(item))return;
           controller.signal.throwIfAborted();
         }
-        const metadataText=decoded.metadata?new TextDecoder('utf-8',{fatal:true}).decode(decoded.metadata):null;
+        let metadataText=decoded.metadata?new TextDecoder('utf-8',{fatal:true}).decode(decoded.metadata):null;
         const metadata=metadataText?JSON.parse(metadataText):null;
         let groundBytes=0;
         const footprint=request.kind==='overview'&&!!decoded.mesh;
         if(request.kind==='overview') {
           const bytes=decoded.instances;
-          if(footprint)owner=module.FootprintMesh.from_packed(decoded.mesh,new Uint32Array(decoded.indices.buffer,decoded.indices.byteOffset,decoded.indices.byteLength/4),metadataText,4*MIB);
-          else owner=new module.CpuInstancesV2(bytes,bytes.byteLength,bytes.byteLength/56,4*MIB);
+          if(footprint) {
+            if(applyEstimatedBuildingHeights(metadata,decoded.mesh,bytes,isApartment))metadataText=JSON.stringify(metadata);
+            owner=module.FootprintMesh.from_packed(decoded.mesh,new Uint32Array(decoded.indices.buffer,decoded.indices.byteOffset,decoded.indices.byteLength/4),metadataText,4*MIB);
+          }else owner=new module.CpuInstancesV2(bytes,bytes.byteLength,bytes.byteLength/56,4*MIB);
           runtime.register_candidates_json(metadataText,bytes);
         } else {
           const bytes=decoded.vertices??decoded.mesh;

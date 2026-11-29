@@ -1,6 +1,7 @@
 """Prepare the deployable site and the data actually reachable from its manifest."""
 import argparse
 import fcntl
+import gzip
 import hashlib
 import json
 import re
@@ -13,6 +14,8 @@ from urllib.parse import urlsplit
 ROOT = Path(__file__).resolve().parents[1]
 LITE_DATASET = "korea-261009-pages-shared-v1"
 FULL_DATASET = "korea-261009-footprint-v3"
+APARTMENT_IDS = "apartment-ids.json.gz"
+MAX_APARTMENT_IDS_BYTES = 4 * 1024 * 1024
 
 
 def default_source(dataset):
@@ -60,7 +63,7 @@ def package_data(source, data_root, expected_dataset):
         path = path.lower()
         return path in subway_paths or "subway" in path.split("/")
 
-    def save(path, size=None, digest=None):
+    def save(path, size=None, digest=None, max_bytes=None):
         if not re.fullmatch(r"[A-Za-z0-9_./-]+", path) or any(
                 part in ("", ".", "..") for part in path.split("/")):
             raise ValueError(f"Invalid dataset path: {path}")
@@ -72,6 +75,8 @@ def package_data(source, data_root, expected_dataset):
                 raise ValueError(f"File outside dataset: {path}")
             if is_subway_path(src.relative_to(source).as_posix()):
                 raise ValueError(f"Subway data cannot be packaged: {path}")
+            if max_bytes is not None and src.stat().st_size > max_bytes:
+                raise ValueError(f"Dataset file exceeds its size limit: {path}")
             raw = src.read_bytes()
             files[path] = dict(url=path, byteLength=len(raw), sha256=hashlib.sha256(raw).hexdigest())
             target = destination / path
@@ -102,6 +107,25 @@ def package_data(source, data_root, expected_dataset):
     save(manifest["sourcesUrl"])
     if dataset == FULL_DATASET or "qualityUrl" in manifest:
         save(manifest["qualityUrl"])
+
+    manifest.pop("apartmentIds", None)
+    if (source / APARTMENT_IDS).exists():
+        save(APARTMENT_IDS, max_bytes=MAX_APARTMENT_IDS_BYTES + 65536)
+        with gzip.open(destination / APARTMENT_IDS, "rb") as stream:
+            apartment_ids = stream.read(MAX_APARTMENT_IDS_BYTES + 1)
+        if not 0 < len(apartment_ids) <= MAX_APARTMENT_IDS_BYTES:
+            raise ValueError("Apartment ID data exceeds its size limit or is empty")
+        groups = json.loads(apartment_ids)
+        if not isinstance(groups, dict) or groups.keys() != {"way", "relation"}:
+            raise ValueError("Invalid apartment ID groups")
+        for ids in groups.values():
+            if (not isinstance(ids, list) or any(type(i) is not int or not 0 < i < 2**53 for i in ids)
+                    or any(a >= b for a, b in zip(ids, ids[1:]))):
+                raise ValueError("Apartment IDs must be sorted unique positive integers")
+        entry = files[APARTMENT_IDS]
+        manifest["apartmentIds"] = dict(url=APARTMENT_IDS, byteLength=len(apartment_ids),
+                                        compressedByteLength=entry["byteLength"], sha256=entry["sha256"],
+                                        uncompressedSha256=hashlib.sha256(apartment_ids).hexdigest())
 
     manifest.update(licenseUrl="DATA-LICENSE.txt", filesUrl="files.json")
     write_json(destination / "manifest.json", manifest)

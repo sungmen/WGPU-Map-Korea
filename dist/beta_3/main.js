@@ -3,11 +3,11 @@ import * as maplibre from '../vendor/maplibre-gl.mjs';
 import {skyAt} from '../sky.js';
 import {QUALITY_PRESETS,qualityDimensions} from '../quality.js';
 import {createRendererLifecycle} from '../renderer-lifecycle.js';
-import {createNationalStream} from './stream.js?v=korea-scene-recovery';
-import {fetchPage} from './resources.js?v=korea-scene-recovery';
+import {createNationalStream} from './stream.js?v=estimated-buildings';
+import {fetchPage,loadApartmentIds} from './resources.js?v=estimated-buildings';
 import {createNationalMetrics} from './performance.js';
 import {createFrameCamera} from './camera-frame.js';
-import {connectNationalStartup,createReadyFrameHandler,disposeNationalDataset,prepareNationalDataset} from './startup.js?v=korea-public-release';
+import {connectNationalStartup,createReadyFrameHandler,disposeNationalDataset,prepareNationalDataset} from './startup.js?v=estimated-buildings';
 import {createMapControlSync,mapLayerIds} from './control-sync.js?v=korea-scene-recovery';
 const $=s=>document.querySelector(s),scope=new AbortController(),listen=(target,type,fn)=>target.addEventListener(type,fn,{signal:scope.signal});
 const PLACES={
@@ -91,9 +91,15 @@ async function loadData(restart=false){
   loadPromise=(async()=>{
     await ensureWasm();signal.throwIfAborted();
     const {value:next}=await fetchPage(base,'manifest.json',signal,256*1024);signal.throwIfAborted();
+    const isApartment=await loadApartmentIds(base,next.apartmentIds,signal).catch(error=>{
+      signal.throwIfAborted();
+      console.warn('아파트 분류 자료를 불러오지 못했습니다.',error);
+      return ()=>false;
+    });
+    signal.throwIfAborted();
     const prepared=prepareNationalDataset({module,manifest:next,dataset,base,renderer,allowSubway:deployment.subway,
       createStream:(runtime,atlas)=>createNationalStream({module,runtime,atlas,base,metrics,
-        footprints:next.buildingRepresentation==='footprint-v3',
+        footprints:next.buildingRepresentation==='footprint-v3',isApartment,
         onChange:()=>{if(!closed){updateStatus();map.triggerRepaint();}},onError:onStreamError})});
     const previous={stream,runtime,atlas};
     ({stream,runtime,atlas}=prepared);
@@ -143,7 +149,7 @@ function showSelection(){
   $('#selection-count').textContent=`선택한 건물 ${selected.size}개 · 중복 선택 가능`;$('#selection-open').textContent=`건물 선택 목록 (${selected.size})`;$('#candidates').replaceChildren();
   for(const b of combined.values()){
     const row=document.createElement('label');row.className='building-choice';const input=document.createElement('input');input.type='checkbox';input.checked=selected.has(b.globalId);input.setAttribute('aria-label',(b.name||'이름 없는 건물')+' 선택');
-    const text=document.createElement('span');text.textContent=b.name||'이름 없는 건물';const detail=document.createElement('small');detail.textContent=b.source==='unknown'?'높이 미상 · 1.5m 표식':`약 ${Math.round(b.height??b.renderHeight)}m · ${b.source==='OSM height'?'OSM 높이 태그':'층수 × 3m 추정'}`;text.append(detail);row.append(input,text);$('#candidates').append(row);
+    const text=document.createElement('span');text.textContent=b.name||'이름 없는 건물';const detail=document.createElement('small');detail.textContent=b.source==='unknown'?'데이터 없음':`약 ${Math.round(b.height??b.renderHeight)}m · ${b.source==='OSM height'?'OSM 높이 태그':'층수 × 3m 추정'}`;text.append(detail);row.append(input,text);$('#candidates').append(row);
     input.addEventListener('change',()=>{if(runtime.toggle_selection(b.globalId))selectedInfo.set(b.globalId,b);else selectedInfo.delete(b.globalId);stream.syncSelection();showSelection();map.triggerRepaint();},{signal:scope.signal});
   }
   $('#clear-selection').disabled=!selected.size;

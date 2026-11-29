@@ -82,6 +82,31 @@ export async function fetchPage(base,path,signal,maxBytes=4*MIB) {
   const bytes=await fetchPageBytes(base,path,signal,maxBytes);
   return {value:JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes)),byteLength:bytes.byteLength};
 }
+export async function loadApartmentIds(base,descriptor,signal) {
+  if(!descriptor)return ()=>false;
+  // A slow optional classification file must not hold up the map for a full tile timeout.
+  const deadline=AbortSignal.timeout(5_000),classificationSignal=signal?AbortSignal.any([signal,deadline]):deadline;
+  const compressed=await fetchCompressed(base,descriptor,classificationSignal);
+  const raw=await decodePayload(compressed,descriptor,classificationSignal);
+  const data=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(raw));
+  const {way,relation}=data??{};
+  for(const ids of [way,relation]) {
+    if(!Array.isArray(ids)||ids.some((id,i)=>!Number.isSafeInteger(id)||id<=0||(i>0&&id<=ids[i-1])))
+      throw new Error('아파트 식별자 목록이 유효하지 않습니다.');
+  }
+  const ways=Float64Array.from(way),relations=Float64Array.from(relation);
+  return globalId=>{
+    const [type,key]=globalId.split('/',2),id=Number(key);
+    const ids=type==='way'?ways:type==='relation'?relations:null;
+    if(!ids||!Number.isSafeInteger(id))return false;
+    let start=0,end=ids.length;
+    while(start<end) {
+      const mid=(start+end)>>>1;
+      if(ids[mid]<id)start=mid+1;else end=mid;
+    }
+    return ids[start]===id;
+  };
+}
 export function createSerialDecoder() {
   let previous=Promise.resolve(),closed=false;
   return {

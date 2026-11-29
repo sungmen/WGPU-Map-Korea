@@ -1,8 +1,10 @@
 """Exercise both deployment layouts and failed repackaging with a small dataset."""
+import gzip
 import hashlib
 import importlib.util
 import json
 from pathlib import Path
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -13,6 +15,10 @@ spec = importlib.util.spec_from_file_location("package_national", Path(__file__)
                                              / "scripts/package-national.py")
 package = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(package)
+export_spec = importlib.util.spec_from_file_location("export_apartment_ids", Path(__file__).resolve().parents[1]
+                                                    / "scripts/export-apartment-ids.py")
+exporter = importlib.util.module_from_spec(export_spec)
+export_spec.loader.exec_module(exporter)
 
 
 class NationalPackageTest(unittest.TestCase):
@@ -188,6 +194,92 @@ class NationalPackageTest(unittest.TestCase):
                     self.package("--data-base", self.data_base)
                 self.assert_no_subway(self.root / "out/data/korea" / package.LITE_DATASET)
                 self.assertFalse((self.root / "release-data").exists())
+
+    def test_apartment_ids_are_indexed_and_stale_descriptor_is_removed(self):
+        self.write_dataset(self.lite_source, package.LITE_DATASET)
+        raw = b'{"way":[1,23],"relation":[2]}\n'
+        compressed = gzip.compress(raw, mtime=0)
+        sidecar = self.lite_source / package.APARTMENT_IDS
+        sidecar.write_bytes(compressed)
+        self.package()
+        bundled = self.root / "out/data/korea" / package.LITE_DATASET
+        manifest = json.loads((bundled / "manifest.json").read_bytes())
+        self.assertEqual(manifest["apartmentIds"], dict(url=package.APARTMENT_IDS, byteLength=len(raw),
+                         compressedByteLength=len(compressed), sha256=hashlib.sha256(compressed).hexdigest(),
+                         uncompressedSha256=hashlib.sha256(raw).hexdigest()))
+        files = json.loads((bundled / "files.json").read_bytes())["files"]
+        self.assertIn(dict(url=package.APARTMENT_IDS, byteLength=len(compressed),
+                           sha256=hashlib.sha256(compressed).hexdigest()), files)
+        self.assertEqual((bundled / package.APARTMENT_IDS).read_bytes(), compressed)
+        sidecar.write_bytes(gzip.compress(b'{"way":[2,1],"relation":[]}'))
+        with self.assertRaisesRegex(ValueError, "sorted"):
+            self.package()
+        self.assertEqual((bundled / package.APARTMENT_IDS).read_bytes(), compressed)
+        manifest_path = self.lite_source / "manifest.json"
+        input_manifest = json.loads(manifest_path.read_bytes())
+        input_manifest["apartmentIds"] = manifest["apartmentIds"]
+        manifest_path.write_text(json.dumps(input_manifest))
+        sidecar.unlink()
+        self.package()
+        self.assertNotIn("apartmentIds", json.loads((bundled / "manifest.json").read_bytes()))
+        self.assertFalse((bundled / package.APARTMENT_IDS).exists())
+
+    def test_apartment_ids_export_matches_snapshot_and_is_deterministic(self):
+        self.write_dataset(self.lite_source, package.LITE_DATASET)
+        self.write_dataset(self.full_source, package.FULL_DATASET, quality=True)
+        index = self.root / "index.sqlite"
+        source_hash = "a" * 64
+        provenance = dict(files=[dict(file="test.osm.pbf", sha256=source_hash)])
+        (self.lite_source / "sources.json").write_text(json.dumps(provenance))
+        (self.full_source / "sources.json").write_text(json.dumps(dict(files=[])))
+        with sqlite3.connect(index) as db:
+            db.executescript("""
+                CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT);
+                CREATE TABLE objects(kind INTEGER, id INTEGER, data BLOB, building INTEGER);
+                CREATE TABLE buildings(gid TEXT PRIMARY KEY, properties BLOB);
+            """)
+            db.execute("INSERT INTO meta VALUES ('source', ?)", (source_hash,))
+            for kind, osm_id, building_type, height_source in ((1, 23, "apartments", "unknown"),
+                    (1, 1, "apartments", "unknown"), (2, 2, "apartments", "unknown"),
+                    (2, 3, "apartments", "OSM height"), (1, 5, "commercial", "unknown")):
+                wrapper = "Way" if kind == 1 else "Relation"
+                obj = json.dumps({wrapper: {"tags": {"building": building_type}}}).encode()
+                db.execute("INSERT INTO objects VALUES (?, ?, ?, 1)", (kind, osm_id, obj))
+                props = json.dumps(dict(source=height_source)).encode()
+                db.execute("INSERT INTO buildings VALUES (?, ?)", (f"{wrapper.lower()}/{osm_id}", props))
+        destinations = [self.lite_source, self.full_source]
+        manifest_paths = [dataset / "manifest.json" for dataset in destinations]
+        originals = [path.read_bytes() for path in manifest_paths]
+        with self.assertRaisesRegex(ValueError, "snapshot differs"):
+            exporter.export_apartment_ids(index, destinations)
+        for dataset in destinations:
+            self.assertFalse((dataset / exporter.APARTMENT_IDS).exists())
+            (dataset / "sources.json").write_text(json.dumps(provenance))
+        manifest_paths[1].unlink()
+        with self.assertRaisesRegex(FileNotFoundError, "manifest.json"):
+            exporter.export_apartment_ids(index, destinations)
+        self.assertEqual(manifest_paths[0].read_bytes(), originals[0])
+        for dataset in destinations:
+            self.assertFalse((dataset / exporter.APARTMENT_IDS).exists())
+        manifest_paths[1].write_bytes(originals[1])
+
+        exporter.export_apartment_ids(index, destinations)
+        compressed = (self.lite_source / exporter.APARTMENT_IDS).read_bytes()
+        raw = gzip.decompress(compressed)
+        self.assertEqual(json.loads(raw), dict(way=[1, 23], relation=[2]))
+        self.assertEqual((self.full_source / exporter.APARTMENT_IDS).read_bytes(), compressed)
+        expected = dict(url=exporter.APARTMENT_IDS, byteLength=len(raw), compressedByteLength=len(compressed),
+                        sha256=hashlib.sha256(compressed).hexdigest(), uncompressedSha256=hashlib.sha256(raw).hexdigest())
+        updated = [path.read_bytes() for path in manifest_paths]
+        for before, after in zip(originals, updated):
+            manifest = json.loads(after)
+            self.assertEqual(manifest.pop("apartmentIds"), expected)
+            self.assertEqual(manifest, json.loads(before))
+
+        exporter.export_apartment_ids(index, destinations)
+        for dataset, manifest_bytes in zip(destinations, updated):
+            self.assertEqual((dataset / exporter.APARTMENT_IDS).read_bytes(), compressed)
+            self.assertEqual((dataset / "manifest.json").read_bytes(), manifest_bytes)
 
     def test_interrupted_install_restores_both_previous_directories(self):
         self.write_dataset(self.lite_source, package.LITE_DATASET)

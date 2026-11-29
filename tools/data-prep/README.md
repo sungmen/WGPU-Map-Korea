@@ -113,7 +113,7 @@ tools/data-prep/target/release/wgpu-map-data serve --dir dist --port 8091 \
 
 지형 및 상세 건물 메시 정점은 little-endian `position f32[3],color f32[3],featureId u32` 28B다. 지형에는 별도 u32 인덱스가 있다. 건물 인스턴스는 `bounds f32[4],floor f32[4],roof f32[4],RGBA u8[4],sourceSlot u32` 56B이며 모서리 순서는 NW/SW/NE/SE다. 파일마다 압축·원문 SHA와 바이트 수를 기록한다. 상세 메시·메타데이터·개별 overview 파일은 각각 4MiB 이하이고 상세 shard는 최대 900개 원래 객체다. 초과 건물의 삼각형 분할에도 원래 globalId와 전체 `detailPieceKeys`·`terrainKeys` 완료 그룹을 유지한다. sourceSlot은 chunk 안의 1..1023 번호이며 전국 공통 카탈로그 번호가 아니다.
 
-상위 노드 대표 건물은 8×8 공간 구간의 안정적 높이·면적·globalId 순위로 고른다. 실제 건물의 위치·높이는 유지하고 밀집 도심이 외곽 건물 후보를 모두 대체하지 않도록 한다. 높이 미상은 이전과 같은 1.5m 표시이며 작은 형상이 Float32로 소실되거나 높이가 overflow되면 해당 객체만 거부한다. 바닥은 이미 위도 변환된 표시 지형 삼각형 Y를 보간한 후 물리적 minHeight를 더한다.
+상위 노드 대표 건물은 8×8 공간 구간의 안정적 높이·면적·globalId 순위로 고른다. 실제 건물의 위치·높이는 유지하고 밀집 도심이 외곽 건물 후보를 모두 대체하지 않도록 한다. 높이 미상은 전처리에서 1.5m로 저장된다. 작은 형상이 Float32로 소실되거나 높이가 overflow되면 해당 객체만 거부한다. 바닥은 이미 위도 변환된 표시 지형 삼각형 Y를 보간한 후 물리적 minHeight를 더한다. 전국 `footprint-v3` 화면에서는 높이 미상 건물의 외곽선에 [유형별 추정 높이](../../README.md)를 적용한다.
 
 기본 `korea` 명령은 건물과 지형을 생성한다. 서울 지하철을 로컬에서 재현하려면 `seoul-subway`로 생성했거나 별도로 보관한 `subway.json`과 `subway.bin.gz`를 같은 폴더에 두고 `korea --subway-source .local-data/seoul-subway`처럼 해당 폴더를 명시한다. 이 옵션은 40B 메시를 28B·4MiB 이하 파일로 변환해 루트 manifest의 `subway` 목록에 추가하며, 추정 선로 높이와 서울 투영 스케일을 유지한다. 지하철이 포함된 기존 결과 폴더에서 지하철 없는 결과를 만들 때는 별도 `--out` 경로를 사용한다. 공개 패키징은 지하철 파일을 제외한다.
 
