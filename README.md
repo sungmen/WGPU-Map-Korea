@@ -37,6 +37,8 @@ python3 scripts/preview-national.py --out out \
 
 [로컬 도시철도 미리보기](http://127.0.0.1:8099/beta_3/?place=local)에서 호선별 색상과 역의 환승 정보를 볼 수 있다. 여러 호선이 공유하는 선로는 색이 나란히 표시된다. 이 화면은 선로와 역의 평면 위치를 사용한다.
 
+잠실역 주변의 같은 시점에서 [2호선만 보기](http://127.0.0.1:8099/beta_3/?place=jamsil&line=2)와 [8호선만 보기](http://127.0.0.1:8099/beta_3/?place=jamsil&line=8)를 비교할 수 있다.
+
 ## 배포
 
 기본 패키지는 전국 기본 지도와 서울·부산·제주 상세 지도(건물 482,632개)를 포함하며, 압축 해제 기준 약 658MB다. 기본 데이터 위치는 `.local-data/pages-size-2026-11-25/site/data/korea/korea-261009-pages-shared-v1/`이다. 경량 데이터를 다른 곳에 보관했다면 패키징 명령에 `--source <데이터 폴더>`를 추가한다. macOS 또는 Linux의 Python 3.9 이상과 Rust 표준 라이브러리 고지(`rustup component add rust-docs`)가 필요하다.

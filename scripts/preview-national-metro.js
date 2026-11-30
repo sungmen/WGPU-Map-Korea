@@ -7,11 +7,12 @@ const railPaint = {
   'line-offset': ['interpolate', ['linear'], ['zoom'], 7, ['*', ['get', 'offset'], 2], 15, ['*', ['get', 'offset'], 5]]
 };
 
-export function installMetroOverlay(map, maplibre, check, attribution) {
+export function installMetroOverlay(map, maplibre, check, attribution, view) {
+  if (view) check.nextElementSibling.textContent = view.label;
   map.once('style.load', () => {
     const filter = geometry => ['==', ['geometry-type'], geometry];
     const joins = {'line-join': 'round', 'line-cap': 'round'};
-    map.addSource(source, {type: 'geojson', data: '/local-metro.geojson', attribution});
+    map.addSource(source, {type: 'geojson', data: view?.url ?? '/local-metro.geojson', attribution});
     map.addLayer({id: railLayers[0], type: 'line', source, filter: filter('LineString'), layout: joins, paint: {
       ...railPaint, 'line-color': '#fff', 'line-opacity': 0.82,
       'line-width': ['interpolate', ['linear'], ['zoom'], 7, 3, 15, 7]

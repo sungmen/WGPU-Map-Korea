@@ -15,6 +15,7 @@ DATA_PATH = "/data/korea/"
 DATA_FOLDERS = {"nodes", "overview", "terrain", "ground"}
 DATA_FILES = {"sources.json", "quality.json", "apartment-ids.json.gz"}
 MIME = {"js": "text/javascript; charset=utf-8", "html": "text/html; charset=utf-8", "json": "application/geo+json"}
+METRO_PREVIEW_ROUTES = {"2": "수도권 전철:2", "8": "수도권 전철:8"}
 
 
 def edit_once(text, before, after):
@@ -55,16 +56,22 @@ def shared_track_directions(features):
     return directions
 
 
-def metro_display_data(rail):
+def metro_display_data(rail, route_id=None):
     data = json.loads(rail.read_bytes())
-    features = [(feature, sorted(feature["properties"]["routes"], key=lambda route: route["id"]))
-                for feature in data["features"]]
+    features = []
+    for feature in data["features"]:
+        props = feature["properties"]
+        routes = sorted(props["routes"], key=lambda route: route["id"])
+        if not routes or any(not re.fullmatch(r"#[0-9a-fA-F]{6}", route["color"] or "") for route in routes):
+            raise ValueError(f"Missing route color at OSM object {props['osm_id']}")
+        if route_id is not None:
+            routes = [route for route in routes if route["id"] == route_id]
+        if routes:
+            features.append((feature, routes))
     directions = shared_track_directions(features)
     display_features = []
     for feature_index, (feature, routes) in enumerate(features):
         props = feature["properties"]
-        if not routes or any(not re.fullmatch(r"#[0-9a-fA-F]{6}", route["color"] or "") for route in routes):
-            raise ValueError(f"Missing route color at OSM object {props['osm_id']}")
         if feature["geometry"]["type"] == "LineString":
             for index, route in enumerate(routes):
                 display_features.append({**feature, "properties": {
@@ -76,6 +83,8 @@ def metro_display_data(rail):
                 "name": props["name"], "color": routes[0]["color"] if len(routes) == 1 else "#344556",
                 "routes": json.dumps([{"name": route["name"], "color": route["color"]} for route in routes], ensure_ascii=False),
             }})
+    if route_id is not None:
+        data.pop("coverage", None)
     return json.dumps({**data, "features": display_features}, ensure_ascii=False, separators=(",", ":")).encode()
 
 
@@ -90,8 +99,16 @@ def preview_files(out, dataset, rail):
 
     app = out / "beta_3"
     html = (app / "index.html").read_text(encoding="utf-8")
+    metro_views = {
+        line: {"url": f"/local-metro-{line}.geojson", "label": f"서울 지하철 {line}호선"}
+        for line in METRO_PREVIEW_ROUTES
+    }
+    route_links = ''.join(f'<a href="?place=jamsil&amp;line={line}">{line}호선</a>' for line in metro_views)
     html = edit_once(html, '<label class="option"><input id="slope"',
-                     '<label class="option"><input id="national-metro" type="checkbox" checked>전국 도시철도 노선·역</label>\n      <label class="option"><input id="slope"')
+                     '<label class="option"><input id="national-metro" type="checkbox" checked>'
+                     '<span>전국 도시철도 노선·역</span></label>\n'
+                     f'      <nav class="option" aria-label="잠실역 호선 비교">{route_links}'
+                     '<a href="?place=jamsil">전체 노선</a></nav>\n      <label class="option"><input id="slope"')
     daejeon_button = '<button data-place="daejeon">대전</button>'
     html = edit_once(html, daejeon_button, daejeon_button + '<button data-place="daegu">대구</button><button data-place="dogok">도곡로</button>')
     terrain_note = '원본 자료가 없는 지형은 표시하지 않습니다.'
@@ -99,11 +116,16 @@ def preview_files(out, dataset, rail):
                      ' 도시철도 선로와 역 위치, 호선별 색상은 OpenStreetMap 자료를 사용합니다.')
     source = (app / "main.js").read_text(encoding="utf-8")
     source = edit_once(source, 'const PLACES={',
-                       'const PLACES={\n  dogok:{center:[127.042,37.4946],zoom:16,pitch:40,bearing:0},\n  daegu:{center:[128.6014,35.8714],zoom:14.8,pitch:40,bearing:-20},')
+                       'const PLACES={\n'
+                       '  jamsil:{center:[127.1012,37.514],zoom:innerWidth<700?13.25:14.15,pitch:30,bearing:0},\n'
+                       '  dogok:{center:[127.042,37.4946],zoom:16,pitch:40,bearing:0},\n'
+                       '  daegu:{center:[128.6014,35.8714],zoom:14.8,pitch:40,bearing:-20},')
     source = edit_once(source, 'gwangju:{center:[126.8526,35.1595],',
                        'gwangju:{center:[126.84864,35.14677],')
     line = 'map.addControl(new maplibre.ScaleControl'
-    source = edit_once(source, line, "installMetroOverlay(map,maplibre,document.querySelector('#national-metro'),osmCredit);\n" + line)
+    views = json.dumps(list(metro_views.items()), ensure_ascii=False)
+    source = edit_once(source, line, f"const metroView=new Map({views}).get(params.get('line'));\n"
+                       "installMetroOverlay(map,maplibre,document.querySelector('#national-metro'),osmCredit,metroView);\n" + line)
     building_click = "map.on('click',event=>{"
     source = edit_once(source, building_click, building_click +
                        "if(map.getLayer('metro-station')&&map.queryRenderedFeatures(event.point,{layers:['metro-station']}).length)return;")
@@ -114,6 +136,8 @@ def preview_files(out, dataset, rail):
         "/beta_3/main.js": (MIME["js"], source.encode()),
         "/preview-national-metro.js": (MIME["js"], (SCRIPT_DIR / "preview-national-metro.js").read_bytes()),
         "/local-metro.geojson": (MIME["json"], metro_display_data(rail)),
+        **{metro_views[line]["url"]: (MIME["json"], metro_display_data(rail, route_id))
+           for line, route_id in METRO_PREVIEW_ROUTES.items()},
         DATA_PATH + dataset.name + "/manifest.json": ("application/json", json.dumps(manifest).encode()),
     }
 
