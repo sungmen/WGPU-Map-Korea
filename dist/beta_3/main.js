@@ -23,6 +23,7 @@ const PLACES={
   baengnyeong:{center:[124.718,37.966],zoom:14,pitch:60,bearing:-20}
 };
 const params=new URLSearchParams(location.search),requestedDataset=params.get('dataset')??deployment.defaultDataset;
+const requestedPlace=params.get('place'),initialPlace=Object.hasOwn(PLACES,requestedPlace)?requestedPlace:'korea';
 const dataset=/^[a-zA-Z0-9_-]{1,80}$/.test(requestedDataset)?requestedDataset:deployment.defaultDataset;
 const base=new URL(dataset+'/',new URL(deployment.dataBase,import.meta.url)).href,canvas=$('#overlays'),metrics=createNationalMetrics(),selectedInfo=new Map();
 const opacity={ground:.18,buildings:.92,subway:1};
@@ -43,8 +44,9 @@ if(satellite?.tileUrl && satellite.attribution){
 }
 $('#satellite').disabled=!sources.satellite;
 $('#satellite').title=sources.satellite?'위성지도':'이 배포에서는 위성지도를 제공하지 않습니다.';
+$('#background-controls').hidden=!sources.satellite;
 const map=new maplibre.Map({
-  container:'basemap',...(PLACES[params.get('place')]??PLACES.korea),minZoom:6,maxZoom:19,maxPitch:80,
+  container:'basemap',...PLACES[initialPlace],minZoom:6,maxZoom:19,maxPitch:80,
   maxBounds:[[123.8,32.05],[132.75,39.05]],pixelRatio:Math.min(devicePixelRatio||1,2),renderWorldCopies:false,fadeDuration:0,attributionControl:false,
   style:{version:8,projection:{type:'mercator'},sky:skyAt(),sources,
     layers:Object.keys(sources).map(id=>({id,type:'raster',source:id,layout:{visibility:id==='normal'?'visible':'none'},paint:{'raster-fade-duration':0}}))}
@@ -125,11 +127,12 @@ function updateStatus(){
   if(closed)return;
   const stats=stream?.stats,plan=stats?.plan,pending=stats?.pending??0,blocked=Object.values(plan?.blocked??{}),failed=blocked.filter(reason=>reason.startsWith('failed')).length;
   $('#status').textContent=dataError?'전국 자료 연결 확인 필요':lifecycle.state==='failed'?'배경지도 사용 가능 · 3D 복원 필요':manifest?'대한민국 · 지형과 건물 · 화면별 자료 불러오기':'전국 지도 · 3D 준비 중';
-  $('#stream-state').textContent=dataError?'자료 연결 확인 후 다시 불러오세요':failed?'일부 자료 불러오기 실패 · 재시도 가능':pending?'보이는 지역을 불러오는 중':blocked.some(reason=>reason==='budget')?'넓은 지역의 형상 유지 중':'현재 화면에 맞춰 표시 중';
+  $('#stream-state').textContent=dataError?'지도 데이터 연결 확인':lifecycle.state==='failed'?'3D 복원 필요':failed?'일부 타일 재시도 필요':pending||!manifest?'지도 데이터 불러오는 중':blocked.some(reason=>reason==='budget')?'넓은 지역의 형상 유지 중':'지도 표시 중';
   $('#stream-detail').textContent=`타일 ${plan?.renderNodes.length??0}개 · 건물 ${((stats?.overviewCount??0)+(stats?.detailCount??0)).toLocaleString()}개 · 요청 ${pending}개`;
   if(stats)$('#stream-detail').textContent+=` · 지붕 ${(stats.overviewCount??0).toLocaleString()} / 입체 ${(stats.detailCount??0).toLocaleString()}`;
-  const center=map.getCenter();
-  const height=layerVisibility.ground?atlas?.sample_ground(center.lng,center.lat):0;
+  const center=map.getCenter(),showGround=layerVisibility.ground;
+  $('#ground-readout').hidden=!showGround;
+  const height=showGround?atlas?.sample_ground(center.lng,center.lat):null;
   $('#ground-height').textContent=height==null?'—':Math.round(height)+' m';
   if(renderer&&lifecycle.state==='ready'){
     const gpu=renderer.stats(),usage=runtime?JSON.parse(runtime.usage_json()):null;
@@ -143,10 +146,14 @@ function updateStatus(){
         lodTransitions:stats?.admission?.transitions,lodTransitionCount:stats?.admission?.transitionCount,viewTrace},null,2):'';
   }
 }
+function setSelectionOpen(open){
+  $('#selection').hidden=!open;
+  $('#selection-open').setAttribute('aria-expanded',String(open));
+}
 function showSelection(){
   const selected=new Set(runtime?JSON.parse(runtime.selection_json()):[]),combined=new Map(candidates.map(b=>[b.globalId,b]));
   for(const id of selected)if(!combined.has(id)&&selectedInfo.has(id))combined.set(id,selectedInfo.get(id));
-  $('#selection-count').textContent=`선택한 건물 ${selected.size}개 · 중복 선택 가능`;$('#selection-open').textContent=`건물 선택 목록 (${selected.size})`;$('#candidates').replaceChildren();
+  $('#selection-count').textContent=`선택한 건물 ${selected.size}개`;$('#selection-open').textContent=`건물 선택 목록 (${selected.size})`;$('#candidates').replaceChildren();
   for(const b of combined.values()){
     const row=document.createElement('label');row.className='building-choice';const input=document.createElement('input');input.type='checkbox';input.checked=selected.has(b.globalId);input.setAttribute('aria-label',(b.name||'이름 없는 건물')+' 선택');
     const text=document.createElement('span');text.textContent=b.name||'이름 없는 건물';const detail=document.createElement('small');detail.textContent=b.source==='unknown'?'데이터 없음':`약 ${Math.round(b.height??b.renderHeight)}m · ${b.source==='OSM height'?'OSM 높이 태그':'층수 × 3m 추정'}`;text.append(detail);row.append(input,text);$('#candidates').append(row);
@@ -171,12 +178,20 @@ const startup=connectNationalStartup({map,isClosed:()=>closed,
   complete(){updateStreams();map.triggerRepaint();},
   onError(error){notice('입체 지도 레이어를 준비하지 못했습니다. 페이지를 다시 열어 주세요.');console.error('Korea startup:',error);}
 });
-for(const button of document.querySelectorAll('[data-place]'))button.classList.toggle('active',button.dataset.place===(params.get('place')??'korea'));
+const placeButtons=document.querySelectorAll('[data-place]');
+function setActivePlace(place){
+  for(const button of placeButtons){
+    const active=button.dataset.place===place;
+    button.classList.toggle('active',active);
+    button.setAttribute('aria-pressed',String(active));
+  }
+}
+setActivePlace(initialPlace);
 function syncCameraControls(){const pitch=Math.round(map.getPitch());$('#pitch').value=String(pitch);$('#pitch-value').value=pitch+'°';for(const [id,active]of[['flat',pitch<1],['tilt',pitch>=1]]){$('#'+id).classList.toggle('active',active);$('#'+id).setAttribute('aria-pressed',String(active));}}
 syncCameraControls();
 map.on('move',()=>{if(closed)return;camera.invalidate();syncCameraControls();scheduleStreams();});
 map.on('moveend',()=>{metrics.resetMovement();camera.invalidate();scheduleStreams();});map.on('resize',()=>{camera.invalidate();resize();scheduleStreams();});
-map.on('click',event=>{if(!ready()||!stream||!layerVisibility.buildings)return;candidates=stream.pick(event.point.x,event.point.y,map.getCanvas().clientWidth,map.getCanvas().clientHeight);if(!candidates.length){notice('입체 건물을 누르면 선택할 수 있습니다. 지붕 형태가 보이면 조금 더 확대해 주세요.');return;}const first=candidates[0];if(runtime.toggle_selection(first.globalId))selectedInfo.set(first.globalId,first);else selectedInfo.delete(first.globalId);stream.syncSelection();$('#selection').hidden=false;showSelection();map.triggerRepaint();});
+map.on('click',event=>{if(!ready()||!stream||!layerVisibility.buildings)return;candidates=stream.pick(event.point.x,event.point.y,map.getCanvas().clientWidth,map.getCanvas().clientHeight);if(!candidates.length){notice('입체 건물을 누르면 선택할 수 있습니다. 지붕 형태가 보이면 조금 더 확대해 주세요.');return;}const first=candidates[0];if(runtime.toggle_selection(first.globalId))selectedInfo.set(first.globalId,first);else selectedInfo.delete(first.globalId);stream.syncSelection();setSelectionOpen(true);showSelection();map.triggerRepaint();});
 map.on('error',event=>{if(!closed)console.error('Korea map:',event.error);});
 for(const id of mapLayerIds){
   listen($('#'+id),'change',event=>{layerVisibility[id]=event.target.checked;updateStreams();});
@@ -189,7 +204,12 @@ function applyBackground(type){
   for(const id of ['normal','satellite']){const active=id===type;if(mapReady && sources[id])map.setLayoutProperty(id,'visibility',active?'visible':'none');$('#'+id).classList.toggle('active',active);$('#'+id).setAttribute('aria-pressed',String(active));}
 }
 for(const type of ['normal','satellite'])listen($('#'+type),'click',()=>applyBackground(type));
-for(const button of document.querySelectorAll('[data-place]'))listen(button,'click',()=>{document.querySelectorAll('[data-place]').forEach(b=>b.classList.toggle('active',b===button));$('#selection').hidden=true;map.easeTo({...PLACES[button.dataset.place],duration:reduced?0:800});});
+for(const button of placeButtons)listen(button,'click',()=>{
+  const place=button.dataset.place;
+  setActivePlace(place);
+  setSelectionOpen(false);
+  map.easeTo({...PLACES[place],duration:reduced?0:800});
+});
 listen($('#pitch'),'input',event=>map.setPitch(Number(event.target.value)));listen($('#flat'),'click',()=>map.easeTo({pitch:0,bearing:0,duration:reduced?0:400}));listen($('#tilt'),'click',()=>map.easeTo({pitch:60,duration:reduced?0:400}));
 listen($('#zoom-in'),'click',()=>map.zoomIn({duration:reduced?0:200}));listen($('#zoom-out'),'click',()=>map.zoomOut({duration:reduced?0:200}));listen($('#north'),'click',()=>map.easeTo({bearing:0,duration:reduced?0:400}));
 const locateButton = $('#locate');
@@ -238,7 +258,7 @@ async function locateUser() {
       locationMarker.setLngLat(center);
     }
 
-    for (const button of document.querySelectorAll('[data-place].active')) button.classList.remove('active');
+    setActivePlace(null);
     const accuracyBounds = maplibre.LngLatBounds.fromLngLat(center, Math.max(accuracy, 20));
     map.fitBounds(accuracyBounds, {
       maxZoom: 16,
@@ -259,10 +279,19 @@ async function locateUser() {
 }
 
 listen(locateButton, 'click', locateUser);
-listen($('#selection-close'),'click',()=>{$('#selection').hidden=true;});listen($('#selection-open'),'click',()=>{showSelection();$('#selection').hidden=false;});listen($('#clear-selection'),'click',()=>{runtime?.clear_selection();selectedInfo.clear();stream?.syncSelection();showSelection();map.triggerRepaint();});
+listen($('#selection-close'),'click',()=>{setSelectionOpen(false);if(!$('#layer-controls').hidden)$('#selection-open').focus();});
+listen($('#selection-open'),'click',()=>{showSelection();setSelectionOpen(true);$('#selection-close').focus();});
+listen($('#clear-selection'),'click',()=>{runtime?.clear_selection();selectedInfo.clear();stream?.syncSelection();showSelection();map.triggerRepaint();});
 listen($('#settings-toggle'),'click',()=>{const hidden=!$('#settings').hidden;$('#settings').hidden=hidden;$('#settings-toggle').setAttribute('aria-expanded',String(!hidden));updateStatus();});
 listen($('#diagnostics'),'toggle',updateStatus);
-listen($('#layers-toggle'),'click',()=>{const hidden=!$('#layer-controls').hidden;$('#layer-controls').hidden=hidden;$('#layers-toggle').textContent=hidden?'+':'−';$('#layers-toggle').setAttribute('aria-expanded',String(!hidden));});
+const layerToggle=$('#layers-toggle'),layerPanel=$('#layer-controls'),compactLayout=matchMedia('(max-width: 700px)');
+function setLayerPanelOpen(open){
+  layerPanel.hidden=!open;
+  layerToggle.setAttribute('aria-expanded',String(open));
+}
+setLayerPanelOpen(!compactLayout.matches);
+listen(compactLayout,'change',event=>setLayerPanelOpen(!event.matches));
+listen(layerToggle,'click',()=>setLayerPanelOpen(layerPanel.hidden));
 function applyQuality(value){
   if(!QUALITY_PRESETS[value])return;
   quality=value;
