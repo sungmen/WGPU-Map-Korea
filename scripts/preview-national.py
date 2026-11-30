@@ -7,15 +7,37 @@ from collections import defaultdict
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path, PurePosixPath
-from urllib.parse import unquote, urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 DATA_PATH = "/data/korea/"
 DATA_FOLDERS = {"nodes", "overview", "terrain", "ground"}
 DATA_FILES = {"sources.json", "quality.json", "apartment-ids.json.gz"}
-MIME = {"js": "text/javascript; charset=utf-8", "html": "text/html; charset=utf-8", "json": "application/geo+json"}
+MIME = {"js": "text/javascript; charset=utf-8", "html": "text/html; charset=utf-8",
+        "css": "text/css; charset=utf-8", "json": "application/geo+json"}
+METRO_PATH = "/local-metro.geojson"
+METRO_QUERY_LIMIT = 16 * 1024
 METRO_PREVIEW_ROUTES = {"2": "수도권 전철:2", "8": "수도권 전철:8"}
+METRO_TRIGGER = """<button type="button" class="metro-trigger" popovertarget="metro-picker" aria-label="도시철도 호선 선택">
+        <span class="metro-trigger-icon" aria-hidden="true"></span>
+        <span class="metro-trigger-text"><strong>도시철도</strong><small id="metro-trigger-count"></small></span>
+        <span class="metro-trigger-arrow" aria-hidden="true"></span>
+      </button>"""
+METRO_PICKER = """  <section id="metro-picker" class="metro-picker" popover aria-labelledby="metro-picker-title">
+    <header class="metro-picker-header">
+      <div><h2 id="metro-picker-title">도시철도 호선</h2><p id="metro-picker-count" class="metro-picker-count" role="status"></p></div>
+      <button type="button" class="metro-picker-close" popovertarget="metro-picker" popovertargetaction="hide" aria-label="호선 선택 닫기">×</button>
+    </header>
+    <div id="metro-regions" class="metro-regions" role="group" aria-label="도시철도 권역"></div>
+    <div class="metro-actions">
+      <button type="button" id="metro-select-all">전체 선택</button>
+      <button type="button" id="metro-clear">모두 해제</button>
+    </div>
+    <div id="metro-lines" class="metro-lines"></div>
+    <p id="metro-error" class="metro-error" role="status" hidden></p>
+  </section>
+"""
 
 
 def edit_once(text, before, after):
@@ -56,39 +78,76 @@ def shared_track_directions(features):
     return directions
 
 
-def metro_display_data(rail, route_id=None):
-    data = json.loads(rail.read_bytes())
-    features = []
-    for feature in data["features"]:
-        props = feature["properties"]
-        routes = sorted(props["routes"], key=lambda route: route["id"])
-        if not routes or any(not re.fullmatch(r"#[0-9a-fA-F]{6}", route["color"] or "") for route in routes):
-            raise ValueError(f"Missing route color at OSM object {props['osm_id']}")
-        if route_id is not None:
-            routes = [route for route in routes if route["id"] == route_id]
-        if routes:
-            features.append((feature, routes))
-    directions = shared_track_directions(features)
-    display_features = []
-    for feature_index, (feature, routes) in enumerate(features):
-        props = feature["properties"]
-        if feature["geometry"]["type"] == "LineString":
-            for index, route in enumerate(routes):
+class MetroData:
+    def __init__(self, rail):
+        self.metadata = json.loads(rail.read_bytes())
+        self.features = []
+        self.catalog = {}
+        for feature in self.metadata.pop("features"):
+            props = feature["properties"]
+            routes = props["routes"]
+            if not routes or any(not re.fullmatch(r"#[0-9a-fA-F]{6}", route["color"] or "") for route in routes):
+                raise ValueError(f"Missing route color at OSM object {props['osm_id']}")
+            for route in routes:
+                route_id = route["id"]
+                if not isinstance(route_id, str) or not route_id.strip():
+                    raise ValueError(f"Invalid route ID at OSM object {props['osm_id']}")
+                prefix, separator, _ = route_id.partition(":")
+                item = dict(id=route_id, name=route["name"], color=route["color"],
+                            network=route.get("network") or (prefix if separator else "기타"))
+                if self.catalog.setdefault(route_id, item) != item:
+                    raise ValueError(f"Conflicting route details for {route_id}")
+            self.features.append((feature, sorted(routes, key=lambda route: route["id"])))
+        self.catalog = dict(sorted(self.catalog.items()))
+
+    def selected_routes(self, query):
+        if len(query) > METRO_QUERY_LIMIT:
+            raise ValueError("Metro route query is too long")
+        fields = parse_qs(query, keep_blank_values=True, errors="strict", max_num_fields=len(self.catalog) + 8)
+        if "route" not in fields:
+            return None
+        route_ids = frozenset(fields["route"])
+        if route_ids == {""}:
+            return frozenset()
+        if not route_ids <= self.catalog.keys():
+            raise ValueError("Unknown metro route selection")
+        return route_ids
+
+    def display(self, route_ids=None):
+        features = self.features
+        if route_ids is not None:
+            features = []
+            for feature, routes in self.features:
+                selected = [route for route in routes if route["id"] in route_ids]
+                if selected:
+                    features.append((feature, selected))
+        directions = shared_track_directions(features)
+        display_features = []
+        for feature_index, (feature, routes) in enumerate(features):
+            props = feature["properties"]
+            if feature["geometry"]["type"] == "LineString":
+                for index, route in enumerate(routes):
+                    display_features.append({**feature, "properties": {
+                        "name": route["name"], "routeId": route["id"], "color": route["color"],
+                        "offset": (index - (len(routes) - 1) / 2) * directions.get(feature_index, 1),
+                    }})
+            else:
                 display_features.append({**feature, "properties": {
-                    "name": route["name"], "routeId": route["id"], "color": route["color"],
-                    "offset": (index - (len(routes) - 1) / 2) * directions.get(feature_index, 1),
+                    "name": props["name"], "color": routes[0]["color"] if len(routes) == 1 else "#344556",
+                    "routes": json.dumps([{"name": route["name"], "color": route["color"]}
+                                          for route in routes], ensure_ascii=False),
                 }})
-        else:
-            display_features.append({**feature, "properties": {
-                "name": props["name"], "color": routes[0]["color"] if len(routes) == 1 else "#344556",
-                "routes": json.dumps([{"name": route["name"], "color": route["color"]} for route in routes], ensure_ascii=False),
-            }})
-    if route_id is not None:
-        data.pop("coverage", None)
-    return json.dumps({**data, "features": display_features}, ensure_ascii=False, separators=(",", ":")).encode()
+        data = {**self.metadata, "features": display_features}
+        if route_ids is not None:
+            data.pop("coverage", None)
+        return json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode()
 
 
-def preview_files(out, dataset, rail):
+def metro_display_data(rail, route_id=None):
+    return MetroData(rail).display(None if route_id is None else {route_id})
+
+
+def preview_files(out, dataset, metro):
     manifest = json.loads((dataset / "manifest.json").read_bytes())
     if manifest.get("buildingRepresentation") != "footprint-v3" or manifest["datasetId"] != dataset.name:
         raise ValueError("Expected the versioned nationwide footprint dataset")
@@ -99,16 +158,10 @@ def preview_files(out, dataset, rail):
 
     app = out / "beta_3"
     html = (app / "index.html").read_text(encoding="utf-8")
-    metro_views = {
-        line: {"url": f"/local-metro-{line}.geojson", "label": f"서울 지하철 {line}호선"}
-        for line in METRO_PREVIEW_ROUTES
-    }
-    route_links = ''.join(f'<a href="?place=jamsil&amp;line={line}">{line}호선</a>' for line in metro_views)
-    html = edit_once(html, '<label class="option"><input id="slope"',
-                     '<label class="option"><input id="national-metro" type="checkbox" checked>'
-                     '<span>전국 도시철도 노선·역</span></label>\n'
-                     f'      <nav class="option" aria-label="잠실역 호선 비교">{route_links}'
-                     '<a href="?place=jamsil">전체 노선</a></nav>\n      <label class="option"><input id="slope"')
+    selection_button = '<button id="selection-open"'
+    html = edit_once(html, selection_button, METRO_TRIGGER + '\n      ' + selection_button)
+    html = edit_once(html, '</head>', '  <link rel="stylesheet" href="/preview-national-metro.css">\n</head>')
+    html = edit_once(html, '</body>', METRO_PICKER + '</body>')
     daejeon_button = '<button data-place="daejeon">대전</button>'
     html = edit_once(html, daejeon_button, daejeon_button + '<button data-place="daegu">대구</button><button data-place="dogok">도곡로</button>')
     terrain_note = '원본 자료가 없는 지형은 표시하지 않습니다.'
@@ -123,9 +176,10 @@ def preview_files(out, dataset, rail):
     source = edit_once(source, 'gwangju:{center:[126.8526,35.1595],',
                        'gwangju:{center:[126.84864,35.14677],')
     line = 'map.addControl(new maplibre.ScaleControl'
-    views = json.dumps(list(metro_views.items()), ensure_ascii=False)
-    source = edit_once(source, line, f"const metroView=new Map({views}).get(params.get('line'));\n"
-                       "installMetroOverlay(map,maplibre,document.querySelector('#national-metro'),osmCredit,metroView);\n" + line)
+    catalog = json.dumps(list(metro.catalog.values()), ensure_ascii=False, separators=(",", ":"))
+    source = edit_once(source, line, f"const metroRoutes={catalog};\n"
+                       "installMetroOverlay(map,maplibre,document.querySelector('#metro-picker'),osmCredit,metroRoutes,params);\n"
+                       + line)
     building_click = "map.on('click',event=>{"
     source = edit_once(source, building_click, building_click +
                        "if(map.getLayer('metro-station')&&map.queryRenderedFeatures(event.point,{layers:['metro-station']}).length)return;")
@@ -135,8 +189,9 @@ def preview_files(out, dataset, rail):
         "/beta_3/index.html": (MIME["html"], html.encode()),
         "/beta_3/main.js": (MIME["js"], source.encode()),
         "/preview-national-metro.js": (MIME["js"], (SCRIPT_DIR / "preview-national-metro.js").read_bytes()),
-        "/local-metro.geojson": (MIME["json"], metro_display_data(rail)),
-        **{metro_views[line]["url"]: (MIME["json"], metro_display_data(rail, route_id))
+        "/preview-national-metro.css": (MIME["css"], (SCRIPT_DIR / "preview-national-metro.css").read_bytes()),
+        METRO_PATH: (MIME["json"], metro.display()),
+        **{f"/local-metro-{line}.geojson": (MIME["json"], metro.display({route_id}))
            for line, route_id in METRO_PREVIEW_ROUTES.items()},
         DATA_PATH + dataset.name + "/manifest.json": ("application/json", json.dumps(manifest).encode()),
     }
@@ -145,17 +200,28 @@ def preview_files(out, dataset, rail):
 class PreviewHandler(SimpleHTTPRequestHandler):
     extensions_map = {**SimpleHTTPRequestHandler.extensions_map, ".mjs": "text/javascript", ".wasm": "application/wasm"}
 
-    def __init__(self, *args, out, dataset, responses, **kwargs):
+    def __init__(self, *args, out, dataset, responses, metro, **kwargs):
         self.dataset = dataset
         self.responses = responses
+        self.metro = metro
         super().__init__(*args, directory=str(out), **kwargs)
 
     def send_head(self):
-        request_path = urlsplit(self.path).path
+        request = urlsplit(self.path)
+        request_path = request.path
         if request_path == "/beta_3/":
             request_path += "index.html"
-        if request_path in self.responses:
-            content_type, body = self.responses[request_path]
+        response = self.responses.get(request_path)
+        if request_path == METRO_PATH and request.query:
+            try:
+                route_ids = self.metro.selected_routes(request.query)
+            except ValueError:
+                self.send_error(400, "Invalid metro route selection")
+                return None
+            if route_ids is not None:
+                response = (MIME["json"], self.metro.display(route_ids))
+        if response is not None:
+            content_type, body = response
             self.send_response(200)
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(body)))
@@ -190,8 +256,8 @@ def main():
     parser.add_argument("--port", type=int, default=8099)
     args = parser.parse_args()
     out, dataset = args.out.resolve(strict=True), args.dataset.resolve(strict=True)
-    rail = args.metro.resolve(strict=True)
-    handler = partial(PreviewHandler, out=out, dataset=dataset, responses=preview_files(out, dataset, rail))
+    metro = MetroData(args.metro.resolve(strict=True))
+    handler = partial(PreviewHandler, out=out, dataset=dataset, responses=preview_files(out, dataset, metro), metro=metro)
     with ThreadingHTTPServer(("127.0.0.1", args.port), handler) as server:
         print(f"http://127.0.0.1:{args.port}/beta_3/", flush=True)
         server.serve_forever()

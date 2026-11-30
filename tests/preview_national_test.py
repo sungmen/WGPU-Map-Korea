@@ -1,9 +1,15 @@
 """Check how the local metro preview colors tracks and station markers."""
+from contextlib import closing
+from functools import partial
+from http.client import HTTPConnection
 import importlib.util
 import json
 import tempfile
+from threading import Thread
 import unittest
 from pathlib import Path
+from unittest.mock import patch
+from urllib.parse import urlencode
 
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "preview-national.py"
@@ -75,6 +81,67 @@ class PreviewMetroTest(unittest.TestCase):
     def test_unknown_route_returns_no_features(self):
         self.assertEqual(self.display(self.feature(LINE, ROUTES), self.feature(POINT, ROUTES),
                                       route_id="1"), [])
+
+    @patch.object(preview.PreviewHandler, "log_message")
+    def test_preview_serves_catalog_and_filters_explicit_route_requests(self, _log):
+        subway_2 = {"id": "수도권 전철:2", "name": "서울 지하철 2호선", "color": "#00A84D", "network": "수도권 전철"}
+        subway_8 = {"id": "수도권 전철:8", "name": "서울 지하철 8호선", "color": "#E6186C"}
+        daegu_1 = {"id": "대구 도시철도:1", "name": "대구 도시철도 1호선", "color": "#D93F5C"}
+        routes = [subway_2, subway_8, daegu_1]
+        features = [self.feature(LINE, routes[:2]), self.feature(POINT, routes[:2]), self.feature(LINE, routes[2:])]
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        dataset = Path(temporary.name)
+        rail = dataset / "metro.geojson"
+        rail.write_text(json.dumps({"type": "FeatureCollection", "coverage": {}, "features": features}))
+        (dataset / "manifest.json").write_text(json.dumps({"datasetId": dataset.name,
+                                                           "buildingRepresentation": "footprint-v3"}))
+        metro = preview.MetroData(rail)
+        out = SCRIPT.parents[1] / "dist"
+        responses = preview.preview_files(out, dataset, metro)
+        handler = partial(preview.PreviewHandler, out=out, dataset=dataset, responses=responses, metro=metro)
+        server = preview.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+        worker = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
+        worker.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(worker.join)
+        self.addCleanup(server.shutdown)
+
+        def get(path):
+            with closing(HTTPConnection(*server.server_address, timeout=5)) as client:
+                client.request("GET", path)
+                with client.getresponse() as response:
+                    return response.status, response.getheader("Content-Type"), response.read()
+
+        status, _, script = get("/beta_3/main.js")
+        self.assertEqual(status, 200)
+        catalog_json = script.decode().split("const metroRoutes=", 1)[1].split(";\n", 1)[0]
+        self.assertEqual(json.loads(catalog_json), [dict(daegu_1, network="대구 도시철도"),
+                                                   subway_2, dict(subway_8, network="수도권 전철")])
+        self.assertEqual(get("/preview-national-metro.css")[:2], (200, "text/css; charset=utf-8"))
+        self.assertIn(b'popover aria-labelledby="metro-picker-title"', get("/beta_3/")[2])
+
+        endpoint = "/local-metro.geojson"
+        status, content_type, raw = get(endpoint)
+        self.assertEqual((status, content_type), (200, "application/geo+json"))
+        self.assertEqual(len(json.loads(raw)["features"]), 4)
+        self.assertEqual(get(endpoint + "?unrelated=1")[2], raw)
+
+        selection = urlencode([("route", subway_2["id"]), ("route", daegu_1["id"])])
+        status, _, raw = get(endpoint + "?" + selection)
+        self.assertEqual(status, 200)
+        selected = json.loads(raw)["features"]
+        self.assertEqual([feature["properties"]["routeId"] for feature in selected
+                          if feature["geometry"]["type"] == "LineString"], [subway_2["id"], daegu_1["id"]])
+        self.assertEqual(selected[1]["properties"]["color"], subway_2["color"])
+        self.assertEqual(json.loads(get(endpoint + "?route=")[2])["features"], [])
+        self.assertEqual(get(endpoint + "?route=unknown")[0], 400)
+        self.assertEqual(get(endpoint + "?route=%FF")[0], 400)
+        self.assertEqual(get(endpoint + "?route=" + "x" * preview.METRO_QUERY_LIMIT)[0], 400)
+        for line, route in ((2, subway_2), (8, subway_8)):
+            status, _, raw = get(f"/local-metro-{line}.geojson")
+            self.assertEqual(status, 200)
+            self.assertEqual(raw, get(endpoint + "?" + urlencode({"route": route["id"]}))[2])
 
     def test_reversed_adjacent_track_preserves_route_sides_at_join(self):
         reversed_track = {"type": "LineString", "coordinates": [[127.02, 37.52], LINE["coordinates"][-1]]}
