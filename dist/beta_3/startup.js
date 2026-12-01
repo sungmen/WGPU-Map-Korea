@@ -1,4 +1,4 @@
-import {datasetUrl} from './resources.js?v=estimated-buildings';
+import {datasetUrl} from './resources.js?v=measurement';
 
 export function disposeNationalDataset({stream,runtime,atlas}) {
   try{stream?.dispose();}

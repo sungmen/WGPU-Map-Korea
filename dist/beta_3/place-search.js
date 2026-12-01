@@ -1,4 +1,4 @@
-import {decodePayload, fetchCompressed, fetchPage, validateDescriptor} from './resources.js?v=estimated-buildings';
+import {decodePayload, fetchCompressed, fetchPage, validateDescriptor} from './resources.js?v=measurement';
 
 const indexPath = 'search/index.json';
 const publicTypes = new Set(['building', 'address']);

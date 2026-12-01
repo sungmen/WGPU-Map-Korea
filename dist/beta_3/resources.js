@@ -87,6 +87,11 @@ export async function decodePayload(compressed,d,signal) {
 export async function fetchPageBytes(base,path,signal,maxBytes=4*MIB) {
   return fetchBytes(base,path,signal,{limit:maxBytes},'목록');
 }
+export async function verifyPageBytes(bytes,byteLength,digest,signal) {
+  if(bytes.byteLength!==byteLength)throw new Error('목록 용량이 명세와 다릅니다.');
+  if(digest&&await sha256(bytes)!==digest)throw new Error('목록 해시가 명세와 다릅니다.');
+  signal?.throwIfAborted();
+}
 export async function fetchPage(base,path,signal,maxBytes=4*MIB) {
   const bytes=await fetchPageBytes(base,path,signal,maxBytes);
   return {value:JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes)),byteLength:bytes.byteLength};

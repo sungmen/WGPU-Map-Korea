@@ -1,4 +1,4 @@
-import {MIB,fetchPageBytes,fetchCompressed,decodePayload,sha256,createSerialDecoder,importMesh} from './resources.js?v=estimated-buildings';
+import {MIB,fetchPageBytes,fetchCompressed,decodePayload,verifyPageBytes,createSerialDecoder,importMesh} from './resources.js?v=measurement';
 import {applyEstimatedBuildingHeights} from './estimated-buildings.js';
 // The native runtime makes coverage, LOD, admission and budget decisions. This
 // bridge owns asynchronous browser requests and the corresponding WASM handles.
@@ -50,8 +50,7 @@ export function createNationalStream({module,runtime,atlas,base,onChange=()=>{},
         const d=request.payloads[0].payload;
         const bytes=await transport.fetchPageBytes(base,d.url,controller.signal,Math.min(4*MIB,d.byteLength));
         if(!ownsRequest(item))return;
-        if(bytes.byteLength!==d.byteLength)throw new Error('목록 용량이 명세와 다릅니다.');
-        if(d.sha256&&await sha256(bytes)!==d.sha256)throw new Error('목록 해시가 명세와 다릅니다.');
+        await verifyPageBytes(bytes,d.byteLength,d.sha256,controller.signal);
         if(!ownsRequest(item))return;
         item.compressed={page:bytes};metrics?.transfer(bytes.byteLength);
       } else {

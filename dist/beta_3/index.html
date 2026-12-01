@@ -5,10 +5,10 @@
   <meta name="theme-color" content="#fdfdfc">
   <title>대한민국 입체지도</title>
   <link rel="stylesheet" href="../vendor/maplibre-gl.css">
-  <link rel="stylesheet" href="./style.css?v=dataset-coverage">
+  <link rel="stylesheet" href="./style.css?v=measurement">
 </head>
 <body>
-  <main id="map-shell" aria-label="대한민국 입체지도"><div id="basemap"></div><canvas id="overlays" aria-hidden="true"></canvas></main>
+  <main id="map-shell" aria-label="대한민국 입체지도"><div id="basemap"></div><canvas id="overlays" aria-hidden="true"></canvas><span id="measure-crosshair" aria-hidden="true" hidden></span></main>
   <header class="topbar">
     <h1>대한민국 입체지도</h1>
     <button id="place-toggle" class="place-toggle" type="button" aria-label="지역 이동" aria-describedby="place-name" aria-expanded="false" aria-controls="region-picker" popovertarget="region-picker">
@@ -20,6 +20,7 @@
         <button id="pin-toggle" type="button" aria-label="지도에 핀 놓기" aria-pressed="false">핀</button>
         <button id="pin-clear" type="button" aria-label="지도 핀 지우기" title="핀 지우기" hidden>×</button>
         <button id="share-toggle" type="button" aria-label="현재 지도 공유" aria-expanded="false" aria-controls="share-panel">공유</button>
+        <button id="measure-toggle" type="button" aria-pressed="false" aria-controls="measure-panel">측정</button>
       </div>
       <div class="segmented" role="group" aria-label="지도 시점"><button id="flat" type="button" aria-pressed="false">2D</button><button id="tilt" type="button" class="active" aria-pressed="true">3D</button></div>
     </div>
@@ -103,6 +104,31 @@
     <div class="panel-heading"><h2 id="selection-title">건물 선택</h2><button id="selection-close" type="button" aria-label="건물 선택 닫기">×</button></div>
     <p id="selection-count"></p><div id="candidates"></div><button id="clear-selection" type="button">선택 모두 해제</button>
   </section>
+  <section id="measure-panel" class="panel measure-panel" aria-labelledby="measure-title" hidden>
+    <div class="panel-heading"><h2 id="measure-title">거리·고도 측정</h2><button id="measure-exit" type="button">종료</button></div>
+    <p id="measure-help">지도 또는 중심점 추가로 측정을 시작하세요.</p>
+    <div class="measure-actions">
+      <button id="measure-center" type="button">중심점 추가</button>
+      <button id="measure-undo" type="button">되돌리기</button>
+      <button id="measure-reset" type="button">초기화</button>
+    </div>
+    <dl class="measure-results">
+      <div><dt>수평 거리</dt><dd><output id="measure-distance">—</output></dd></div>
+      <div><dt>고도 차 <span>(끝−시작)</span></dt><dd><output id="measure-elevation-difference">—</output></dd></div>
+    </dl>
+    <p id="measure-profile-status" role="status"></p><button id="measure-retry" type="button" hidden>고도 다시 불러오기</button>
+    <svg id="measure-profile" viewBox="0 0 280 100" role="img" aria-labelledby="measure-profile-title measure-profile-summary" hidden>
+      <title id="measure-profile-title">추정 지면 고도 단면</title><desc id="measure-profile-summary"></desc>
+      <path class="measure-axes" d="M32 10V77H273"></path>
+      <text x="29" y="13" id="measure-high" text-anchor="end"></text><text x="29" y="77" id="measure-low" text-anchor="end"></text>
+      <text x="33" y="94">0 m</text><text x="272" y="94" id="measure-profile-end" text-anchor="end"></text>
+      <path id="measure-profile-line"></path><g id="measure-profile-dots"></g>
+    </svg>
+    <details id="measure-sample-table" hidden><summary>단면 수치</summary>
+      <table aria-label="거리별 추정 지면 고도"><thead><tr><th scope="col">거리</th><th scope="col">고도</th><th scope="col">타일 수준</th></tr></thead><tbody id="measure-samples"></tbody></table>
+    </details>
+    <p class="measure-source">Copernicus GLO-30 DSM 기반 추정 지면 · EGM2008</p>
+  </section>
   <!-- preview-metro-legend -->
   <aside class="coverage-legend panel" id="coverage-legend" aria-label="3D 자료 범위 범례" hidden>
     <p id="coverage-status" role="status"></p>
@@ -120,6 +146,6 @@
     </div>
   </details>
   <div id="message" role="status" hidden></div>
-  <script type="module" src="./main.js?v=dataset-coverage"></script>
+  <script type="module" src="./main.js?v=measurement"></script>
 </body>
 </html>

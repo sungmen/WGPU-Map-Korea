@@ -3,15 +3,16 @@ import * as maplibre from '../vendor/maplibre-gl.mjs';
 import {skyAt} from '../sky.js';
 import {QUALITY_PRESETS,qualityDimensions} from '../quality.js';
 import {createRendererLifecycle} from '../renderer-lifecycle.js';
-import {createNationalStream} from './stream.js?v=estimated-buildings';
-import {fetchPage,loadApartmentIds} from './resources.js?v=estimated-buildings';
+import {createNationalStream} from './stream.js?v=measurement';
+import {fetchPage,loadApartmentIds} from './resources.js?v=measurement';
 import {createNationalMetrics} from './performance.js';
 import {createFrameCamera} from './camera-frame.js';
-import {connectNationalStartup,createReadyFrameHandler,disposeNationalDataset,prepareNationalDataset} from './startup.js?v=estimated-buildings';
+import {connectNationalStartup,createReadyFrameHandler,disposeNationalDataset,prepareNationalDataset} from './startup.js?v=measurement';
 import {createMapControlSync,mapLayerIds} from './control-sync.js?v=map-sharing';
-import {connectPlaceSearch,createPlaceSearch} from './place-search.js';
+import {connectPlaceSearch,createPlaceSearch} from './place-search.js?v=measurement';
 import {MAP_VIEW_LIMITS,createMapClickMode,inMapBounds,makeViewLink,readViewLink} from './map-view-link.js';
 import {buildingDetails,createDetailList} from './feature-details.js';
+import {connectMeasurement} from './measurement.js';
 const $=s=>document.querySelector(s),scope=new AbortController(),listen=(target,type,fn)=>target.addEventListener(type,fn,{signal:scope.signal});
 const PLACES={
   korea:{center:[127.6,35.95],zoom:7.2,pitch:40,bearing:0},
@@ -71,7 +72,7 @@ const coverageControls=$('#coverage-controls'),coveragePanelStatus=$('#coverage-
 listen(coverageControls,'change',()=>{
   if(coverageModule||!coverageControls.querySelector('input:checked'))return;
   coveragePanelStatus.textContent='3D 자료 범위를 준비하는 중';
-  coverageModule=import('./coverage.js').then(({connectCoverage})=>{
+  coverageModule=import('./coverage.js?v=measurement').then(({connectCoverage})=>{
     if(closed)return;
     connectCoverage({map,controls:coverageControls,legend:$('#coverage-legend'),status:$('#coverage-status'),
       panelStatus:coveragePanelStatus,key:$('#coverage-key'),retry:$('#coverage-retry'),base,dataset,
@@ -250,7 +251,7 @@ for(const [picker,trigger] of [[regionPicker,placeToggle],[layerPanel,layerToggl
   listen(picker,'beforetoggle',event=>trigger.setAttribute('aria-expanded',String(event.newState==='open')));
 }
 const pinToggle=$('#pin-toggle'),pinClear=$('#pin-clear'),mapShell=$('#map-shell');
-let pin,pinMarker;
+let pin,pinMarker,pinPlacement=false;
 function setMapPin(result){
   const {name,lng,lat}=result;
   if(!inMapBounds(lng,lat))return false;
@@ -280,6 +281,8 @@ function handlePinClick(event){
   notice('지도에 핀을 놓았습니다.');
 }
 function setPinPlacement(active){
+  if(pinPlacement===active)return;
+  pinPlacement=active;
   mapClickMode.set(active?handlePinClick:null);
   pinToggle.setAttribute('aria-pressed',String(active));
   mapShell.classList.toggle('pin-placement',active);
@@ -289,19 +292,24 @@ function cancelPinPlacement(){
   notice('핀 놓기를 취소했습니다.');
 }
 if(sharedView.pin)placePinAt(sharedView.pin);
+const measurement=connectMeasurement({map,panel:$('#measure-panel'),toggle:$('#measure-toggle'),
+  crosshair:$('#measure-crosshair'),base,dataset,getManifest:()=>manifest,isMapReady:()=>mapReady,
+  getModule:async()=>{await ensureWasm();return module;},signal:scope.signal,
+  onStart(handler){setPinPlacement(false);mapClickMode.set(handler);mapShell.classList.add('measurement-active');setSelectionOpen(false);},
+  onExit(){mapClickMode.set(null);mapShell.classList.remove('measurement-active');}});
 listen(pinToggle,'click',()=>{
-  if(mapClickMode.active)cancelPinPlacement();
+  if(pinPlacement)cancelPinPlacement();
   else{
+    measurement.exit();
     setPinPlacement(true);
     notice('지도에서 핀을 놓을 위치를 누르세요. 핀 버튼이나 Esc로 취소할 수 있습니다.');
   }
 });
 listen(window,'keydown',event=>{
-  if(event.key==='Escape'&&mapClickMode.active&&!event.defaultPrevented){
-    event.preventDefault();
-    cancelPinPlacement();
-    pinToggle.focus({preventScroll:true});
-  }
+  if(event.key!=='Escape'||event.defaultPrevented||!mapClickMode.active)return;
+  event.preventDefault();
+  if(measurement.active)measurement.exit(true);
+  else if(pinPlacement){cancelPinPlacement();pinToggle.focus({preventScroll:true});}
 });
 listen(pinClear,'click',()=>{
   setPinPlacement(false);
@@ -384,7 +392,7 @@ const shareToggle=$('#share-toggle'),sharePanel=$('#share-panel'),shareLink=$('#
 let shareAttempt=0;
 listen(sharePanel,'beforetoggle',event=>shareToggle.setAttribute('aria-expanded',String(event.newState==='open')));
 listen(shareToggle,'click',async()=>{
-  if(mapClickMode.active)cancelPinPlacement();
+  if(pinPlacement)cancelPinPlacement();
   const attempt=++shareAttempt;
   const href=makeViewLink(location.href,{center:map.getCenter(),zoom:map.getZoom(),
     bearing:map.getBearing(),pitch:map.getPitch()},pin,{...layerVisibility,slope});

@@ -1,4 +1,4 @@
-import {DatasetRequestError,decodePayload,fetchCompressed,fetchPage} from './resources.js?v=dataset-coverage';
+import {DatasetRequestError,decodePayload,fetchCompressed,fetchPage} from './resources.js?v=measurement';
 
 const MODES = ['buildings', 'terrain'];
 const LABELS = {buildings: '건물', terrain: '지형'};

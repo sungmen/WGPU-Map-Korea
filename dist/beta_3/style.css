@@ -713,6 +713,168 @@ select {
   background: #137184;
 }
 
+.measure-panel {
+  position: absolute;
+  z-index: 6;
+  right: auto;
+  bottom: calc(var(--map-attribution-clearance) + 58px);
+  left: var(--map-gutter);
+  width: min(296px, calc(100vw - 2 * var(--map-gutter) - 51px));
+  max-height: min(390px, calc(100dvh - var(--map-panel-top) - var(--map-attribution-clearance) - 58px));
+  padding: 9px 10px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+
+.measure-panel .panel-heading {
+  margin-bottom: 3px;
+}
+
+.measure-panel button {
+  min-height: 30px;
+  padding-inline: 6px;
+  border-color: var(--line);
+  font-size: 11px;
+}
+
+.measure-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 6px;
+}
+
+#measure-center {
+  background: var(--selected);
+  color: var(--teal);
+  font-weight: 650;
+}
+
+.measure-results {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+  margin: 7px 0 4px;
+  padding-top: 5px;
+  border-top: 1px solid var(--line);
+}
+
+.measure-results dt,
+#measure-help,
+#measure-profile-status,
+.measure-source {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.measure-results dt span {
+  white-space: nowrap;
+}
+
+.measure-results dd {
+  margin: 0;
+  color: var(--ink);
+  font-size: 15px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+#measure-profile {
+  display: block;
+  width: 100%;
+  margin: 4px 0 1px;
+  border-radius: 5px;
+  background: var(--soft);
+  color: var(--accent);
+}
+
+#measure-profile text {
+  fill: var(--muted);
+  font-size: 8px;
+  font-variant-numeric: tabular-nums;
+}
+
+.measure-axes,
+#measure-profile-line {
+  fill: none;
+}
+
+.measure-axes {
+  stroke: #91a4a7;
+  stroke-width: 1px;
+}
+
+#measure-profile-line {
+  stroke: currentColor;
+  stroke-width: 2px;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+#measure-profile-dots {
+  fill: currentColor;
+}
+
+#measure-profile-status:empty {
+  display: none;
+}
+
+#measure-retry {
+  margin-top: 4px;
+}
+
+#measure-sample-table {
+  margin: 4px 0 3px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+#measure-sample-table summary {
+  color: var(--accent);
+  cursor: pointer;
+}
+
+#measure-sample-table table {
+  width: 100%;
+  border-collapse: collapse;
+  text-align: left;
+  font-variant-numeric: tabular-nums;
+}
+
+#measure-sample-table :is(th, td) {
+  padding: 3px 2px;
+  border-bottom: 1px solid var(--line);
+}
+
+.measure-source {
+  margin-top: 4px;
+}
+
+#measure-crosshair {
+  position: absolute;
+  z-index: 3;
+  top: 50%;
+  left: 50%;
+  width: 18px;
+  height: 18px;
+  transform: translate(-50%, -50%);
+  border: 2px solid #fff;
+  border-radius: 50%;
+  background: linear-gradient(var(--teal), var(--teal)) center / 2px 10px no-repeat,
+    linear-gradient(var(--teal), var(--teal)) center / 10px 2px no-repeat, #fff;
+  box-shadow: 0 0 0 1px var(--teal);
+  pointer-events: none;
+}
+
+#map-shell.measurement-active .maplibregl-canvas-container.maplibregl-interactive {
+  cursor: crosshair;
+}
+
+#map-shell.measurement-active .place-search-marker {
+  pointer-events: none;
+}
+
 .source-note {
   position: absolute;
   z-index: 7;
@@ -973,6 +1135,19 @@ select {
   .map-tools #north {
     border-top-color: transparent;
     border-left-color: var(--line);
+  }
+}
+
+@media (max-width: 400px) {
+  .toolbar-controls {
+    gap: 6px;
+  }
+
+  .toolbar-actions button,
+  .segmented button {
+    min-width: 29px;
+    padding-inline: 4px;
+    font-size: 11px;
   }
 }
 

@@ -200,7 +200,7 @@ function createStationLabels(map) {
   size.font = `${font.fontWeight} ${font.fontSize} ${font.fontFamily}`;
   const nameWidths = new Map();
   const controls = [...doc.querySelectorAll('.map-tools, .source-note, .maplibregl-ctrl-scale, .maplibregl-ctrl-attrib, ' +
-    '#selection, #message, #metro-legend, #coverage-legend, #region-picker, #layer-controls, #share-panel, #metro-picker')];
+    '#selection, #message, #metro-legend, #coverage-legend, #measure-panel, #region-picker, #layer-controls, #share-panel, #metro-picker')];
   const observed = new ResizeObserver(schedule);
   controls.forEach(element => observed.observe(element));
   let stations = [];
