@@ -224,6 +224,43 @@ class NationalPackageTest(unittest.TestCase):
         self.assertNotIn("apartmentIds", json.loads((bundled / "manifest.json").read_bytes()))
         self.assertFalse((bundled / package.APARTMENT_IDS).exists())
 
+    def test_public_search_only_packages_verified_building_and_address_shards(self):
+        self.write_dataset(self.lite_source, package.LITE_DATASET)
+        source_hash = "a" * 64
+        (self.lite_source / "sources.json").write_text(json.dumps({"files": [
+            {"file": "sample.osm.pbf", "sha256": source_hash}]}))
+        search = self.lite_source / "search"
+        search.mkdir()
+        (search / "local-stations.json").write_text("[]")
+
+        def index(records):
+            raw = json.dumps(records, ensure_ascii=False).encode()
+            compressed = gzip.compress(raw, mtime=0)
+            checksum = hashlib.sha256(compressed).hexdigest()
+            url = f"search/000-{checksum[:16]}.json.gz"
+            (self.lite_source / url).write_bytes(compressed)
+            descriptor = dict(url=url, byteLength=len(raw), compressedByteLength=len(compressed),
+                              sha256=checksum, uncompressedSha256=hashlib.sha256(raw).hexdigest())
+            (search / "index.json").write_text(json.dumps(dict(version=1, sourceSha256=source_hash,
+                                                              shards={"000": descriptor})))
+            return url
+
+        url = index([["building", "way/1", "시청", 127, 37, "세종대로 110"],
+                     ["address", "way/1", "세종대로 110", 127, 37, "서울"]])
+        self.package()
+        bundled = self.root / "out/data/korea" / package.LITE_DATASET
+        manifest = json.loads((bundled / "manifest.json").read_bytes())
+        files = {entry["url"] for entry in json.loads((bundled / "files.json").read_bytes())["files"]}
+        self.assertEqual(manifest["searchIndexUrl"], "search/index.json")
+        self.assertEqual({path for path in files if path.startswith("search/")}, {"search/index.json", url})
+        self.assertFalse((bundled / "search/local-stations.json").exists())
+        self.assertEqual((bundled / url).read_bytes(), (self.lite_source / url).read_bytes())
+
+        index([["station", "node/1", "시청", 127, 37, "수도권 전철"]])
+        with self.assertRaisesRegex(ValueError, "Invalid public search record"):
+            self.package()
+        self.assertTrue((bundled / url).is_file())
+
     def test_apartment_ids_export_matches_snapshot_and_is_deterministic(self):
         self.write_dataset(self.lite_source, package.LITE_DATASET)
         self.write_dataset(self.full_source, package.FULL_DATASET, quality=True)

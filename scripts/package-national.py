@@ -16,6 +16,8 @@ LITE_DATASET = "korea-261009-pages-shared-v1"
 FULL_DATASET = "korea-261009-footprint-v3"
 APARTMENT_IDS = "apartment-ids.json.gz"
 MAX_APARTMENT_IDS_BYTES = 4 * 1024 * 1024
+SEARCH_INDEX = "search/index.json"
+SEARCH_SHARD_BYTES = 4 * 1024 * 1024
 
 
 def default_source(dataset):
@@ -27,6 +29,47 @@ def default_source(dataset):
 def write_json(path, value):
     path.write_text(json.dumps(value, ensure_ascii=False, separators=(",", ":")) + "\n",
                     encoding="utf-8")
+
+
+def package_search(source, destination, sources_url, save):
+    if not (source / SEARCH_INDEX).exists():
+        return False
+    save(SEARCH_INDEX, max_bytes=256 * 1024)
+    catalog = json.loads((destination / SEARCH_INDEX).read_bytes())
+    provenance = json.loads((destination / sources_url).read_bytes())
+    hashes = [entry["sha256"] for entry in provenance["files"] if entry["file"].endswith(".osm.pbf")]
+    if (not isinstance(catalog, dict) or catalog.keys() != {"version", "sourceSha256", "shards"}
+            or catalog["version"] != 1 or hashes != [catalog["sourceSha256"]]
+            or not re.fullmatch(r"[0-9a-f]{64}", catalog["sourceSha256"])
+            or not isinstance(catalog["shards"], dict) or len(catalog["shards"]) > 512):
+        raise ValueError("Invalid search index or OSM snapshot")
+    for key, entry in catalog["shards"].items():
+        if (not isinstance(entry, dict)
+                or entry.keys() != {"url", "byteLength", "compressedByteLength", "sha256", "uncompressedSha256"}
+                or not re.fullmatch(r"[01][0-9a-f]{2}", key)
+                or not re.fullmatch(r"[0-9a-f]{64}", entry["sha256"])
+                or not re.fullmatch(r"[0-9a-f]{64}", entry["uncompressedSha256"])
+                or entry["url"] != f"search/{key}-{entry['sha256'][:16]}.json.gz"
+                or type(entry["byteLength"]) is not int or not 0 < entry["byteLength"] <= SEARCH_SHARD_BYTES
+                or type(entry["compressedByteLength"]) is not int
+                or not 0 < entry["compressedByteLength"] <= SEARCH_SHARD_BYTES + 65536):
+            raise ValueError("Invalid search shard descriptor")
+        save(entry["url"], entry["compressedByteLength"], entry["sha256"], SEARCH_SHARD_BYTES + 65536)
+        with gzip.open(destination / entry["url"], "rb") as stream:
+            raw = stream.read(SEARCH_SHARD_BYTES + 1)
+        if len(raw) != entry["byteLength"] or hashlib.sha256(raw).hexdigest() != entry["uncompressedSha256"]:
+            raise ValueError("Search shard integrity mismatch")
+        records = json.loads(raw)
+        if not isinstance(records, list):
+            raise ValueError("Invalid search shard records")
+        for record in records:
+            if (not isinstance(record, list) or len(record) != 6 or record[0] not in ("building", "address")
+                    or not isinstance(record[1], str) or not re.fullmatch(r"(?:way|relation)/[0-9]+", record[1])
+                    or not isinstance(record[2], str) or not record[2] or not isinstance(record[5], str)
+                    or type(record[3]) not in (int, float) or not -180 <= record[3] <= 180
+                    or type(record[4]) not in (int, float) or not -90 <= record[4] <= 90):
+                raise ValueError("Invalid public search record")
+    return True
 
 
 def package_data(source, data_root, expected_dataset):
@@ -107,6 +150,9 @@ def package_data(source, data_root, expected_dataset):
     save(manifest["sourcesUrl"])
     if dataset == FULL_DATASET or "qualityUrl" in manifest:
         save(manifest["qualityUrl"])
+    manifest.pop("searchIndexUrl", None)
+    if package_search(source, destination, manifest["sourcesUrl"], save):
+        manifest["searchIndexUrl"] = SEARCH_INDEX
 
     manifest.pop("apartmentIds", None)
     if (source / APARTMENT_IDS).exists():

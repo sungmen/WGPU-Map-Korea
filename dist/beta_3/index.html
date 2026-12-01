@@ -5,7 +5,7 @@
   <meta name="theme-color" content="#fdfdfc">
   <title>대한민국 입체지도</title>
   <link rel="stylesheet" href="../vendor/maplibre-gl.css">
-  <link rel="stylesheet" href="./style.css?v=top-toolbar">
+  <link rel="stylesheet" href="./style.css?v=place-search">
 </head>
 <body>
   <main id="map-shell" aria-label="대한민국 입체지도"><div id="basemap"></div><canvas id="overlays" aria-hidden="true"></canvas></main>
@@ -21,6 +21,12 @@
   </header>
   <nav class="panel places" id="region-picker" aria-labelledby="regions-title" popover>
     <div class="panel-heading"><h2 id="regions-title">지역 이동</h2><button class="panel-close" type="button" aria-label="지역 이동 닫기" popovertarget="region-picker" popovertargetaction="hide">×</button></div>
+    <div class="place-search">
+      <label for="place-search">지도 검색</label>
+      <input id="place-search" type="search" placeholder="장소 · 도로명 주소" autocomplete="off" maxlength="120" aria-controls="place-search-results">
+      <p id="place-search-status" role="status"></p>
+      <ul id="place-search-results" aria-label="지도 검색 결과" role="list"></ul>
+    </div>
     <div class="region-options">
       <button data-place="korea" class="active" aria-pressed="true">전국</button>
       <button data-place="seoul">서울</button>
@@ -88,6 +94,6 @@
     </div>
   </details>
   <div id="message" role="status" hidden></div>
-  <script type="module" src="./main.js?v=top-toolbar"></script>
+  <script type="module" src="./main.js?v=place-search"></script>
 </body>
 </html>

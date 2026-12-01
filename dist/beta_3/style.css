@@ -166,8 +166,11 @@ select {
 }
 
 .place-toggle strong {
+  max-width: min(24vw, 220px);
+  overflow: hidden;
   color: var(--ink);
   font-weight: 640;
+  text-overflow: ellipsis;
 }
 
 .place-chevron {
@@ -252,6 +255,76 @@ select {
   min-height: 36px;
   padding-inline: 4px;
   text-align: left;
+}
+
+.place-search {
+  padding: 7px 0 8px;
+  border-bottom: 1px solid var(--line);
+}
+
+.place-search > label {
+  display: block;
+  margin-bottom: 4px;
+  color: var(--ink);
+  font-weight: 650;
+}
+
+.place-search > input {
+  width: 100%;
+  min-height: 36px;
+  padding: 5px 8px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+  font-size: 16px;
+}
+
+#place-search-status {
+  margin-top: 6px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+#place-search-status:empty,
+#place-search-results:empty {
+  display: none;
+}
+
+#place-search-results {
+  max-height: min(34dvh, 240px);
+  margin: 4px 0 0;
+  padding: 2px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  list-style: none;
+  scrollbar-width: thin;
+}
+
+#place-search-results button {
+  display: block;
+  width: 100%;
+  min-height: 38px;
+  padding: 5px 6px;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+
+#place-search-results small {
+  display: block;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.place-search-marker {
+  z-index: 3;
+  width: 17px;
+  height: 17px;
+  border: 3px solid white;
+  border-radius: 50%;
+  background: var(--teal, #18565c);
+  box-shadow: 0 0 0 1px var(--teal, #18565c), 0 0 0 5px #18565c32;
 }
 
 .panel-close {
@@ -706,6 +779,10 @@ select {
 
   .place-toggle {
     justify-self: end;
+  }
+
+  .place-toggle strong {
+    max-width: min(40vw, 174px);
   }
 
   .toolbar-controls {

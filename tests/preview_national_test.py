@@ -91,11 +91,13 @@ class PreviewMetroTest(unittest.TestCase):
         features = [self.feature(LINE, routes[:2]), self.feature(POINT, routes[:2]), self.feature(LINE, routes[2:])]
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
-        dataset = Path(temporary.name)
+        dataset = Path(temporary.name).resolve()
         rail = dataset / "metro.geojson"
         rail.write_text(json.dumps({"type": "FeatureCollection", "coverage": {}, "features": features}))
         (dataset / "manifest.json").write_text(json.dumps({"datasetId": dataset.name,
                                                            "buildingRepresentation": "footprint-v3"}))
+        (dataset / "search").mkdir()
+        (dataset / "search/index.json").write_text('{"version":1,"shards":{}}')
         metro = preview.MetroData(rail)
         out = SCRIPT.parents[1] / "dist"
         responses = preview.preview_files(out, dataset, metro)
@@ -126,6 +128,11 @@ class PreviewMetroTest(unittest.TestCase):
         self.assertIn('popover aria-labelledby="metro-picker-title"', html)
         self.assertIn('<button data-place="jamsil" data-region="서울">잠실</button>', html)
         self.assertLess(html.index('id="metro-legend"'), html.index('<details class="source-note">'))
+        self.assertEqual(get(f"/data/korea/{dataset.name}/search/index.json")[0], 200)
+        status, _, station_data = get("/local-stations.json")
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(station_data), [["station", "node/1", "환승역", *POINT["coordinates"],
+                                                    "수도권 전철 · 서울 지하철 2호선 · 서울 지하철 8호선"]])
 
         endpoint = "/local-metro.geojson"
         status, content_type, raw = get(endpoint)

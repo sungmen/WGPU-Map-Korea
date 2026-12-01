@@ -9,6 +9,7 @@ import {createNationalMetrics} from './performance.js';
 import {createFrameCamera} from './camera-frame.js';
 import {connectNationalStartup,createReadyFrameHandler,disposeNationalDataset,prepareNationalDataset} from './startup.js?v=estimated-buildings';
 import {createMapControlSync,mapLayerIds} from './control-sync.js?v=korea-scene-recovery';
+import {connectPlaceSearch,createPlaceSearch} from './place-search.js';
 const $=s=>document.querySelector(s),scope=new AbortController(),listen=(target,type,fn)=>target.addEventListener(type,fn,{signal:scope.signal});
 const PLACES={
   korea:{center:[127.6,35.95],zoom:7.2,pitch:40,bearing:0},
@@ -182,14 +183,14 @@ const startup=connectNationalStartup({map,isClosed:()=>closed,
   complete(){updateStreams();map.triggerRepaint();},
   onError(error){notice('입체 지도 레이어를 준비하지 못했습니다. 페이지를 다시 열어 주세요.');console.error('Korea startup:',error);}
 });
-function setActivePlace(place){
+function setActivePlace(place, name){
   for(const button of placeButtons){
     const active=button.dataset.place===place;
     button.classList.toggle('active',active);
     button.setAttribute('aria-pressed',String(active));
   }
   const selected=placeButtons.find(button=>button.dataset.place===place);
-  $('#place-name').textContent=selected?.textContent??(place?'전국':'내 위치');
+  $('#place-name').textContent=selected?.textContent??name??(place?'전국':'내 위치');
   const parent=$('#place-parent');
   parent.textContent=selected?.dataset.region??'';
   parent.parentElement.hidden=!parent.textContent;
@@ -198,6 +199,41 @@ setActivePlace(initialPlace);
 for(const [picker,trigger] of [[regionPicker,placeToggle],[layerPanel,layerToggle]]){
   listen(picker,'beforetoggle',event=>trigger.setAttribute('aria-expanded',String(event.newState==='open')));
 }
+let searchMarker;
+function showPlaceSearchResult(result){
+  const {type,id,name,lng,lat}=result;
+  const center=new maplibre.LngLat(lng,lat);
+  if(!map.getMaxBounds().contains(center)){
+    notice('검색 위치가 지도 이동 범위 밖에 있습니다.');
+    return;
+  }
+  const preset=type==='place'?PLACES[id]:null;
+  setActivePlace(preset?id:null,name);
+  regionPicker.hidePopover();
+  setSelectionOpen(false);
+  if(!searchMarker){
+    const dot=document.createElement('div');
+    dot.className='place-search-marker';
+    dot.setAttribute('role','img');
+    searchMarker=new maplibre.Marker({element:dot});
+  }
+  const dot=searchMarker.getElement();
+  dot.setAttribute('aria-label',name);
+  dot.title=name;
+  searchMarker.setLngLat(center).addTo(map);
+  map.easeTo({...preset,center,zoom:preset?.zoom??Math.max(16,map.getZoom()),duration:reduced?0:650});
+  placeToggle.focus({preventScroll:true});
+}
+const stationFile=deployment.stationSearchFile;
+if(stationFile)$('#place-search').placeholder='장소 · 역 · 도로명 주소';
+const search=createPlaceSearch({base,stationFile,stationBase:new URL('../',import.meta.url),
+  presets:placeButtons.map(button=>{
+    const id=button.dataset.place,[lng,lat]=PLACES[id].center;
+    return {type:'place',id,name:button.textContent.trim(),lng,lat,detail:button.dataset.region??''};
+  })});
+connectPlaceSearch({panel:regionPicker,input:$('#place-search'),results:$('#place-search-results'),
+  status:$('#place-search-status'),search,getCenter:()=>map.getCenter(),onSelect:showPlaceSearchResult,
+  onDismiss:()=>placeToggle.focus({preventScroll:true}),signal:scope.signal});
 function syncCameraControls(){const pitch=Math.round(map.getPitch());$('#pitch').value=String(pitch);$('#pitch-value').value=pitch+'°';for(const [id,active]of[['flat',pitch<1],['tilt',pitch>=1]]){$('#'+id).classList.toggle('active',active);$('#'+id).setAttribute('aria-pressed',String(active));}}
 syncCameraControls();
 map.on('move',()=>{if(closed)return;camera.invalidate();syncCameraControls();scheduleStreams();});
@@ -346,5 +382,5 @@ listen(window,'pagehide',event=>{
   closed=true;scope.abort();startup.dispose();controlSync.dispose();
   clearInterval(statusTimer);clearInterval(skyTimer);clearTimeout(streamTimer);clearTimeout(noticeTimer);
   try{disposeNationalDataset({stream,runtime,atlas});}
-  finally{void lifecycle.dispose();locationMarker?.remove();map.remove();}
+  finally{void lifecycle.dispose();locationMarker?.remove();searchMarker?.remove();map.remove();}
 });

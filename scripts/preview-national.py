@@ -12,7 +12,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 DATA_PATH = "/data/korea/"
-DATA_FOLDERS = {"nodes", "overview", "terrain", "ground"}
+DATA_FOLDERS = {"nodes", "overview", "terrain", "ground", "search"}
 DATA_FILES = {"sources.json", "quality.json", "apartment-ids.json.gz"}
 MIME = {"js": "text/javascript; charset=utf-8", "html": "text/html; charset=utf-8",
         "css": "text/css; charset=utf-8", "json": "application/geo+json"}
@@ -98,6 +98,21 @@ class MetroData:
             self.features.append((feature, sorted(routes, key=lambda route: route["id"])))
         self.catalog = dict(sorted(self.catalog.items()))
 
+    def station_search(self):
+        stations = []
+        for feature, routes in self.features:
+            if feature["geometry"]["type"] != "Point":
+                continue
+            props = feature["properties"]
+            if not props["name"]:
+                continue
+            lng, lat = feature["geometry"]["coordinates"]
+            osm_id = f"{props.get('osm_type', 'node')}/{props['osm_id']}"
+            networks = dict.fromkeys(self.catalog[route["id"]]["network"] for route in routes)
+            label = " · ".join([*networks, *(route["name"] for route in routes)])
+            stations.append(["station", osm_id, props["name"], lng, lat, label])
+        return json.dumps(stations, ensure_ascii=False, separators=(",", ":")).encode()
+
     def selected_routes(self, query):
         if len(query) > METRO_QUERY_LIMIT:
             raise ValueError("Metro route query is too long")
@@ -152,7 +167,8 @@ def preview_files(out, dataset, metro):
     manifest.pop("subwayStationsUrl", None)
     manifest.pop("filesUrl", None)
     manifest["subway"] = []
-    config = {"dataBase": "../data/korea/", "defaultDataset": dataset.name, "subway": False, "satellite": None}
+    config = {"dataBase": "../data/korea/", "defaultDataset": dataset.name, "subway": False, "satellite": None,
+              "stationSearchFile": "local-stations.json"}
 
     app = out / "beta_3"
     html = (app / "index.html").read_text(encoding="utf-8")
@@ -191,6 +207,7 @@ def preview_files(out, dataset, metro):
         "/beta_3/main.js": (MIME["js"], source.encode()),
         "/preview-national-metro.js": (MIME["js"], (SCRIPT_DIR / "preview-national-metro.js").read_bytes()),
         "/preview-national-metro.css": (MIME["css"], (SCRIPT_DIR / "preview-national-metro.css").read_bytes()),
+        "/local-stations.json": ("application/json; charset=utf-8", metro.station_search()),
         METRO_PATH: (MIME["json"], metro.display()),
         **{f"/local-metro-{line}.geojson": (MIME["json"], metro.display({route_id}))
            for line, route_id in METRO_PREVIEW_ROUTES.items()},
