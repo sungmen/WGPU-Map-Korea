@@ -716,20 +716,49 @@ select {
 }
 
 .building-choice {
-  display: flex;
-  align-items: center;
-  gap: 8px;
   padding: 8px 0;
   border-bottom: 1px solid var(--line);
   font-size: 12px;
+}
+
+.building-choice > label {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-weight: 650;
   cursor: pointer;
 }
 
-.building-choice small {
-  display: block;
-  margin-top: 3px;
-  color: var(--muted);
+.building-choice > label span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.building-choice > label input {
+  flex: none;
+}
+
+.feature-details {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 2px 8px;
+  margin: 5px 0 0;
   font-size: 11px;
+  line-height: 1.4;
+}
+
+.feature-details dt {
+  color: var(--muted);
+}
+
+.feature-details dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.feature-source-link {
+  color: var(--accent);
+  text-underline-offset: 2px;
 }
 
 .selection > button {

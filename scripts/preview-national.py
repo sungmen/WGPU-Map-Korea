@@ -87,6 +87,11 @@ def station_id(props):
     return f"{props.get('osm_type', 'node')}/{props['osm_id']}"
 
 
+def station_route_details(route):
+    return {key: route[key] for key in ("id", "name", "color", "network", "mode")
+            if key in route and isinstance(route[key], str) and route[key].strip()}
+
+
 class MetroData:
     def __init__(self, rail):
         self.metadata = json.loads(rail.read_bytes())
@@ -158,10 +163,10 @@ class MetroData:
             else:
                 display_features.append({**feature, "properties": {
                     "name": station_name(props), "stationId": station_id(props),
+                    "network": props.get("network"), "mode": props.get("mode"),
                     "transfer": len(props["routes"]) > 1,
                     "color": routes[0]["color"] if len(routes) == 1 else "#344556",
-                    "routes": json.dumps([{"name": route["name"], "color": route["color"]}
-                                          for route in routes], ensure_ascii=False),
+                    "routes": json.dumps([station_route_details(route) for route in routes], ensure_ascii=False),
                 }})
         data = {**self.metadata, "features": display_features}
         if route_ids is not None:

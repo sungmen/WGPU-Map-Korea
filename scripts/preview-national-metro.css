@@ -113,6 +113,47 @@
   z-index: 4;
 }
 
+.metro-station-detail {
+  min-width: min(165px, calc(100vw - 64px));
+  color: var(--ink, #152539);
+  font: 12px/1.45 system-ui, sans-serif;
+  overflow-wrap: anywhere;
+}
+
+.metro-station-detail > strong {
+  display: block;
+  padding-inline-end: 18px;
+  font-size: 14px;
+}
+
+.metro-station-routes {
+  display: grid;
+  gap: 4px;
+  margin: 7px 0 0;
+  padding: 7px 0 0;
+  border-top: 1px solid var(--line, #dce5ec);
+  list-style: none;
+}
+
+.metro-station-route {
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+}
+
+.metro-station-route-swatch {
+  flex: none;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--line-color);
+}
+
+.metro-station-route small {
+  display: block;
+  color: var(--muted, #506476);
+}
+
 .metro-picker-header {
   display: flex;
   flex: none;

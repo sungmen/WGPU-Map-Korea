@@ -54,8 +54,7 @@ class PreviewMetroTest(unittest.TestCase):
         self.assertEqual(transfer["properties"]["color"], "#344556")
         self.assertEqual(single["properties"]["color"], "#BDB092")
         self.assertEqual(json.loads(transfer["properties"]["routes"]),
-                         [{"name": route["name"], "color": route["color"]}
-                          for route in sorted(ROUTES, key=lambda route: route["id"])])
+                         sorted(ROUTES, key=lambda route: route["id"]))
 
     def test_numeric_platform_way_is_unnamed_and_excluded_from_station_search(self):
         platform = self.feature(POINT, ROUTES[:1])
@@ -94,8 +93,21 @@ class PreviewMetroTest(unittest.TestCase):
         self.assertEqual(transfer["geometry"], POINT)
         self.assertEqual(transfer["properties"]["name"], "환승역")
         self.assertEqual(transfer["properties"]["color"], selected["color"])
-        self.assertEqual(json.loads(transfer["properties"]["routes"]),
-                         [{"name": selected["name"], "color": selected["color"]}])
+        self.assertEqual(json.loads(transfer["properties"]["routes"]), [selected])
+        self.assertIsNone(transfer["properties"]["network"])
+        self.assertIsNone(transfer["properties"]["mode"])
+
+    def test_station_exposes_only_actual_selected_routes_and_source_tags(self):
+        subway = dict(ROUTES[0], network="수도권 전철", mode="subway")
+        train = dict(ROUTES[1], network="다른 철도망", mode="train")
+        station = self.feature(POINT, [subway, train])
+        station["properties"].update(osm_id=5863378574, name="잠실", network="수도권 전철", mode="subway")
+        feature, = self.display(station, route_id=train["id"])
+        details = feature["properties"]
+        self.assertEqual(details, {"name": "잠실", "stationId": "node/5863378574", "network": "수도권 전철",
+                                   "mode": "subway", "transfer": True, "color": train["color"],
+                                   "routes": details["routes"]})
+        self.assertEqual(json.loads(details["routes"]), [train])
 
     def test_unknown_route_returns_no_features(self):
         self.assertEqual(self.display(self.feature(LINE, ROUTES), self.feature(POINT, ROUTES),
@@ -140,6 +152,7 @@ class PreviewMetroTest(unittest.TestCase):
         self.assertEqual(json.loads(catalog_json), [dict(daegu_1, network="대구 도시철도"),
                                                    subway_2, dict(subway_8, network="수도권 전철")])
         self.assertEqual(get("/preview-national-metro.css")[:2], (200, "text/css; charset=utf-8"))
+        self.assertEqual(get("/beta_3/feature-details.js")[0], 200)
         html = get("/beta_3/")[2].decode()
         toolbar = html.split('<div class="toolbar-actions">', 1)[1].split('</div>', 1)[0]
         self.assertIn('popovertarget="metro-picker" aria-label="도시철도 호선 선택"', toolbar)

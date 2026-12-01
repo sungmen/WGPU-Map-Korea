@@ -1,3 +1,5 @@
+import {createDetailList, osmElementHref} from './beta_3/feature-details.js';
+
 const source = 'local-national-metro';
 const railLayers = ['metro-outline', 'metro-line', 'metro-station'];
 const emptyRail = {type: 'FeatureCollection', features: []};
@@ -302,6 +304,41 @@ function createStationLabels(map) {
   };
 }
 
+function createStationDetails(doc, {name, stationId, network, mode, routes}) {
+  const panel = doc.createElement('div');
+  panel.className = 'metro-station-detail';
+  panel.dataset.stationId = stationId;
+  const title = doc.createElement('strong');
+  title.textContent = name || '역 이름 미상';
+  const fields = [{key: 'id', label: 'OSM ID', value: stationId, href: osmElementHref(stationId)}];
+  if (typeof network === 'string' && network.trim()) fields.push({key: 'network', label: '철도망', value: network});
+  if (typeof mode === 'string' && mode.trim()) fields.push({key: 'mode', label: '교통 유형', value: mode});
+  const lines = doc.createElement('ul');
+  lines.className = 'metro-station-routes';
+  lines.setAttribute('aria-label', '표시 중인 호선');
+  for (const route of JSON.parse(routes)) {
+    const row = doc.createElement('li');
+    row.className = 'metro-station-route';
+    row.dataset.route = route.id;
+    const swatch = doc.createElement('span');
+    swatch.className = 'metro-station-route-swatch';
+    swatch.style.setProperty('--line-color', route.color);
+    swatch.setAttribute('aria-hidden', 'true');
+    const description = doc.createElement('span');
+    description.textContent = route.name;
+    const tags = [route.network === network ? null : route.network, route.mode === mode ? null : route.mode].filter(Boolean);
+    if (tags.length) {
+      const detail = doc.createElement('small');
+      detail.textContent = tags.join(' · ');
+      description.append(detail);
+    }
+    row.append(swatch, description);
+    lines.append(row);
+  }
+  panel.append(title, createDetailList(doc, fields), lines);
+  return panel;
+}
+
 export function installMetroOverlay(map, maplibre, picker, attribution, routes, params, canInspect) {
   const error = picker.querySelector('#metro-error');
   let loadController;
@@ -362,7 +399,8 @@ export function installMetroOverlay(map, maplibre, picker, attribution, routes, 
       'circle-stroke-width': ['interpolate', ['linear'], ['zoom'], 10, 1.2, 13, 1.6, 16, 2, 19, 2.2]
     }});
     stationLabels = createStationLabels(map);
-    popup = new maplibre.Popup({className: 'metro-station-popup'});
+    popup = new maplibre.Popup({className: 'metro-station-popup', focusAfterOpen: false,
+      maxWidth: 'min(270px, calc(100vw - 32px))'});
     popup.on('open', stationLabels.schedule);
     popup.on('close', stationLabels.schedule);
     loadSelection(getSelected());
@@ -375,19 +413,20 @@ export function installMetroOverlay(map, maplibre, picker, attribution, routes, 
       .map(feature => activeStations.get(feature.properties.stationId)).find(Boolean);
     const station = mark ?? stationLabels.hit(event.point);
     if (!station) return false;
-    const panel = document.createElement('div');
-    const label = document.createElement('strong');
-    label.textContent = station.properties.name || '역 이름 미상';
-    panel.append(label);
-    for (const route of JSON.parse(station.properties.routes)) {
-      const row = document.createElement('div');
-      const swatch = document.createElement('span');
-      swatch.style.cssText = 'display:inline-block;width:.7em;height:.7em;border-radius:50%;margin-right:.4em';
-      swatch.style.backgroundColor = route.color;
-      row.append(swatch, route.name);
-      panel.append(row);
-    }
+    const panel = createStationDetails(picker.ownerDocument, station.properties);
     popup.setLngLat(station.geometry.coordinates).setDOMContent(panel).addTo(map);
+    const popupElement = popup.getElement();
+    const close = popupElement.querySelector('.maplibregl-popup-close-button');
+    const focusMap = () => map.getCanvas().focus({preventScroll: true});
+    close?.addEventListener('click', focusMap, {capture: true, once: true});
+    close?.focus({preventScroll: true});
+    popupElement.addEventListener('keydown', event => {
+      if (event.key !== 'Escape' || event.defaultPrevented) return;
+      event.preventDefault();
+      event.stopPropagation();
+      popup.remove();
+      focusMap();
+    });
     return true;
   };
 }

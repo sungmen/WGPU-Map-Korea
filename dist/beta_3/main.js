@@ -11,6 +11,7 @@ import {connectNationalStartup,createReadyFrameHandler,disposeNationalDataset,pr
 import {createMapControlSync,mapLayerIds} from './control-sync.js?v=map-sharing';
 import {connectPlaceSearch,createPlaceSearch} from './place-search.js';
 import {MAP_VIEW_LIMITS,createMapClickMode,inMapBounds,makeViewLink,readViewLink} from './map-view-link.js';
+import {buildingDetails,createDetailList} from './feature-details.js';
 const $=s=>document.querySelector(s),scope=new AbortController(),listen=(target,type,fn)=>target.addEventListener(type,fn,{signal:scope.signal});
 const PLACES={
   korea:{center:[127.6,35.95],zoom:7.2,pitch:40,bearing:0},
@@ -162,16 +163,40 @@ function setSelectionOpen(open){
   $('#selection').hidden=!open;
   $('#selection-open').setAttribute('aria-expanded',String(open));
 }
-function showSelection(){
+function showSelection(focusedId){
   const selected=new Set(runtime?JSON.parse(runtime.selection_json()):[]),combined=new Map(candidates.map(b=>[b.globalId,b]));
   for(const id of selected)if(!combined.has(id)&&selectedInfo.has(id))combined.set(id,selectedInfo.get(id));
-  $('#selection-count').textContent=`선택한 건물 ${selected.size}개`;$('#selection-open').textContent=`건물 선택 목록 (${selected.size})`;$('#candidates').replaceChildren();
-  for(const b of combined.values()){
-    const row=document.createElement('label');row.className='building-choice';const input=document.createElement('input');input.type='checkbox';input.checked=selected.has(b.globalId);input.setAttribute('aria-label',(b.name||'이름 없는 건물')+' 선택');
-    const text=document.createElement('span');text.textContent=b.name||'이름 없는 건물';const detail=document.createElement('small');detail.textContent=b.source==='unknown'?'데이터 없음':`약 ${Math.round(b.height??b.renderHeight)}m · ${b.source==='OSM height'?'OSM 높이 태그':'층수 × 3m 추정'}`;text.append(detail);row.append(input,text);$('#candidates').append(row);
-    input.addEventListener('change',()=>{if(runtime.toggle_selection(b.globalId))selectedInfo.set(b.globalId,b);else selectedInfo.delete(b.globalId);stream.syncSelection();showSelection();map.triggerRepaint();},{signal:scope.signal});
+  $('#selection-count').textContent=`선택한 건물 ${selected.size}개`;
+  $('#selection-open').textContent=`건물 선택 목록 (${selected.size})`;
+  const rows=document.createDocumentFragment();
+  let nextFocus;
+  for(const building of combined.values()){
+    const {name,fields}=buildingDetails(building);
+    const row=document.createElement('article');
+    row.className='building-choice';
+    row.dataset.buildingId=building.globalId;
+    const label=document.createElement('label');
+    const input=document.createElement('input');
+    input.type='checkbox';
+    input.checked=selected.has(building.globalId);
+    input.setAttribute('aria-label',name+' 선택');
+    const title=document.createElement('span');
+    title.textContent=name;
+    label.append(input,title);
+    row.append(label,createDetailList(document,fields));
+    rows.append(row);
+    if(building.globalId===focusedId)nextFocus=input;
+    listen(input,'change',()=>{
+      if(runtime.toggle_selection(building.globalId))selectedInfo.set(building.globalId,building);
+      else selectedInfo.delete(building.globalId);
+      stream.syncSelection();
+      showSelection(building.globalId);
+      map.triggerRepaint();
+    });
   }
+  $('#candidates').replaceChildren(rows);
   $('#clear-selection').disabled=!selected.size;
+  if(focusedId!==undefined)(nextFocus??$('#selection-close')).focus({preventScroll:true});
 }
 const renderFrame=createReadyFrameHandler({isClosed:()=>closed,isReady:ready,
   capture(_gl,args){matrix=Array.from(args.defaultProjectionData.mainMatrix);captureCamera();},
