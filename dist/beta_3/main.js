@@ -8,8 +8,9 @@ import {fetchPage,loadApartmentIds} from './resources.js?v=estimated-buildings';
 import {createNationalMetrics} from './performance.js';
 import {createFrameCamera} from './camera-frame.js';
 import {connectNationalStartup,createReadyFrameHandler,disposeNationalDataset,prepareNationalDataset} from './startup.js?v=estimated-buildings';
-import {createMapControlSync,mapLayerIds} from './control-sync.js?v=korea-scene-recovery';
+import {createMapControlSync,mapLayerIds} from './control-sync.js?v=map-sharing';
 import {connectPlaceSearch,createPlaceSearch} from './place-search.js';
+import {MAP_VIEW_LIMITS,createMapClickMode,inMapBounds,makeViewLink,readViewLink} from './map-view-link.js';
 const $=s=>document.querySelector(s),scope=new AbortController(),listen=(target,type,fn)=>target.addEventListener(type,fn,{signal:scope.signal});
 const PLACES={
   korea:{center:[127.6,35.95],zoom:7.2,pitch:40,bearing:0},
@@ -25,10 +26,16 @@ const PLACES={
 };
 const params=new URLSearchParams(location.search),requestedDataset=params.get('dataset')??deployment.defaultDataset;
 const requestedPlace=params.get('place'),initialPlace=Object.hasOwn(PLACES,requestedPlace)?requestedPlace:'korea';
+const sharedView=readViewLink(params),mapClickMode=createMapClickMode();
 const dataset=/^[a-zA-Z0-9_-]{1,80}$/.test(requestedDataset)?requestedDataset:deployment.defaultDataset;
 const base=new URL(dataset+'/',new URL(deployment.dataBase,import.meta.url)).href,canvas=$('#overlays'),metrics=createNationalMetrics(),selectedInfo=new Map();
 const opacity={ground:.18,buildings:.92,subway:1};
 const layerVisibility=Object.fromEntries(mapLayerIds.map(id=>[id,$('#'+id).checked]));
+if(sharedView.layers){
+  for(const id of ['ground','buildings'])layerVisibility[id]=$('#'+id).checked=sharedView.layers[id];
+  $('#slope').checked=sharedView.layers.slope;
+  $('#slope-legend').hidden=!sharedView.layers.slope;
+}
 const subwayLayer=$('#subway-layer');
 const layerToggle=$('#layers-toggle'),layerPanel=$('#layer-controls');
 const placeToggle=$('#place-toggle'),regionPicker=$('#region-picker');
@@ -51,8 +58,8 @@ $('#satellite').disabled=!sources.satellite;
 $('#satellite').title=sources.satellite?'위성지도':'이 배포에서는 위성지도를 제공하지 않습니다.';
 $('#background-controls').hidden=!sources.satellite;
 const map=new maplibre.Map({
-  container:'basemap',...PLACES[initialPlace],minZoom:6,maxZoom:19,maxPitch:80,
-  maxBounds:[[123.8,32.05],[132.75,39.05]],pixelRatio:Math.min(devicePixelRatio||1,2),renderWorldCopies:false,fadeDuration:0,attributionControl:false,
+  container:'basemap',...(sharedView.camera??PLACES[initialPlace]),...MAP_VIEW_LIMITS,
+  pixelRatio:Math.min(devicePixelRatio||1,2),renderWorldCopies:false,fadeDuration:0,attributionControl:false,
   style:{version:8,projection:{type:'mercator'},sky:skyAt(),sources,
     layers:Object.keys(sources).map(id=>({id,type:'raster',source:id,layout:{visibility:id==='normal'?'visible':'none'},paint:{'raster-fade-duration':0}}))}
 });
@@ -195,33 +202,86 @@ function setActivePlace(place, name){
   parent.textContent=selected?.dataset.region??'';
   parent.parentElement.hidden=!parent.textContent;
 }
-setActivePlace(initialPlace);
+if(sharedView.camera)setActivePlace(null,'공유 위치');
+else setActivePlace(initialPlace);
 for(const [picker,trigger] of [[regionPicker,placeToggle],[layerPanel,layerToggle]]){
   listen(picker,'beforetoggle',event=>trigger.setAttribute('aria-expanded',String(event.newState==='open')));
 }
-let searchMarker;
+const pinToggle=$('#pin-toggle'),pinClear=$('#pin-clear'),mapShell=$('#map-shell');
+let pin,pinMarker;
+function setMapPin(result){
+  const {name,lng,lat}=result;
+  if(!inMapBounds(lng,lat))return false;
+  if(!pinMarker){
+    const dot=document.createElement('div');
+    dot.id='map-pin';
+    dot.className='place-search-marker';
+    dot.setAttribute('role','img');
+    pinMarker=new maplibre.Marker({element:dot}).setLngLat([lng,lat]).addTo(map);
+  }else pinMarker.setLngLat([lng,lat]);
+  const dot=pinMarker.getElement();
+  dot.setAttribute('aria-label',name);
+  dot.title=name;
+  pin=result;
+  pinClear.hidden=false;
+  return true;
+}
+function placePinAt({lng,lat}){
+  return setMapPin({type:'pin',id:'map-pin',name:'지도 핀',lng,lat});
+}
+function handlePinClick(event){
+  if(!placePinAt(event.lngLat)){
+    notice('지도 범위 안에서 핀을 놓을 위치를 선택해 주세요.');
+    return;
+  }
+  setPinPlacement(false);
+  notice('지도에 핀을 놓았습니다.');
+}
+function setPinPlacement(active){
+  mapClickMode.set(active?handlePinClick:null);
+  pinToggle.setAttribute('aria-pressed',String(active));
+  mapShell.classList.toggle('pin-placement',active);
+}
+function cancelPinPlacement(){
+  setPinPlacement(false);
+  notice('핀 놓기를 취소했습니다.');
+}
+if(sharedView.pin)placePinAt(sharedView.pin);
+listen(pinToggle,'click',()=>{
+  if(mapClickMode.active)cancelPinPlacement();
+  else{
+    setPinPlacement(true);
+    notice('지도에서 핀을 놓을 위치를 누르세요. 핀 버튼이나 Esc로 취소할 수 있습니다.');
+  }
+});
+listen(window,'keydown',event=>{
+  if(event.key==='Escape'&&mapClickMode.active&&!event.defaultPrevented){
+    event.preventDefault();
+    cancelPinPlacement();
+    pinToggle.focus({preventScroll:true});
+  }
+});
+listen(pinClear,'click',()=>{
+  setPinPlacement(false);
+  pinMarker?.remove();
+  pinMarker=pin=null;
+  pinClear.hidden=true;
+  pinToggle.focus({preventScroll:true});
+  notice('지도 핀을 지웠습니다.');
+});
+
 function showPlaceSearchResult(result){
   const {type,id,name,lng,lat}=result;
-  const center=new maplibre.LngLat(lng,lat);
-  if(!map.getMaxBounds().contains(center)){
+  if(!setMapPin(result)){
     notice('검색 위치가 지도 이동 범위 밖에 있습니다.');
     return;
   }
+  setPinPlacement(false);
   const preset=type==='place'?PLACES[id]:null;
   setActivePlace(preset?id:null,name);
   regionPicker.hidePopover();
   setSelectionOpen(false);
-  if(!searchMarker){
-    const dot=document.createElement('div');
-    dot.className='place-search-marker';
-    dot.setAttribute('role','img');
-    searchMarker=new maplibre.Marker({element:dot});
-  }
-  const dot=searchMarker.getElement();
-  dot.setAttribute('aria-label',name);
-  dot.title=name;
-  searchMarker.setLngLat(center).addTo(map);
-  map.easeTo({...preset,center,zoom:preset?.zoom??Math.max(16,map.getZoom()),duration:reduced?0:650});
+  map.easeTo({...preset,center:[lng,lat],zoom:preset?.zoom??Math.max(16,map.getZoom()),duration:reduced?0:650});
   placeToggle.focus({preventScroll:true});
 }
 const stationFile=deployment.stationSearchFile;
@@ -239,6 +299,8 @@ syncCameraControls();
 map.on('move',()=>{if(closed)return;camera.invalidate();syncCameraControls();scheduleStreams();});
 map.on('moveend',()=>{metrics.resetMovement();camera.invalidate();scheduleStreams();});map.on('resize',()=>{camera.invalidate();resize();scheduleStreams();});
 map.on('click',event=>{
+  if(mapClickMode.handle(event))return;
+  if(!mapClickMode.canInspect(event))return;
   if(!ready()||!stream||!layerVisibility.buildings)return;
   const mapCanvas=map.getCanvas();
   candidates=stream.pick(event.point.x,event.point.y,mapCanvas.clientWidth,mapCanvas.clientHeight);
@@ -276,6 +338,34 @@ for(const button of placeButtons)listen(button,'click',()=>{
 });
 listen($('#pitch'),'input',event=>map.setPitch(Number(event.target.value)));listen($('#flat'),'click',()=>map.easeTo({pitch:0,bearing:0,duration:reduced?0:400}));listen($('#tilt'),'click',()=>map.easeTo({pitch:60,duration:reduced?0:400}));
 listen($('#zoom-in'),'click',()=>map.zoomIn({duration:reduced?0:200}));listen($('#zoom-out'),'click',()=>map.zoomOut({duration:reduced?0:200}));listen($('#north'),'click',()=>map.easeTo({bearing:0,duration:reduced?0:400}));
+const shareToggle=$('#share-toggle'),sharePanel=$('#share-panel'),shareLink=$('#share-link');
+let shareAttempt=0;
+listen(sharePanel,'beforetoggle',event=>shareToggle.setAttribute('aria-expanded',String(event.newState==='open')));
+listen(shareToggle,'click',async()=>{
+  if(mapClickMode.active)cancelPinPlacement();
+  const attempt=++shareAttempt;
+  const href=makeViewLink(location.href,{center:map.getCenter(),zoom:map.getZoom(),
+    bearing:map.getBearing(),pitch:map.getPitch()},pin,{...layerVisibility,slope});
+  if(window.isSecureContext){
+    try{
+      if(navigator.clipboard?.writeText){
+        await navigator.clipboard.writeText(href);
+        if(!closed&&attempt===shareAttempt){
+          if(sharePanel.matches(':popover-open'))sharePanel.hidePopover();
+          notice('현재 지도 링크를 복사했습니다.');
+        }
+        return;
+      }
+    }catch{
+      // The user can copy the same link from the fallback field.
+    }
+  }
+  if(closed||attempt!==shareAttempt)return;
+  shareLink.value=href;
+  if(!sharePanel.matches(':popover-open'))sharePanel.showPopover();
+  shareLink.focus({preventScroll:true});
+  shareLink.select();
+});
 const locateButton = $('#locate');
 const locationErrors = {
   1: '위치 접근이 거부됐습니다. 브라우저의 사이트 설정에서 위치를 허용해 주세요.',
@@ -367,7 +457,8 @@ listen($('#restart'),'click',()=>{void lifecycle.restart().then(()=>{if(needsDat
 listen($('#retry'),'click',()=>{if(needsDataset())void loadData(true).catch(()=>{});else{stream.retry();updateStreams();}});
 const statusTimer=setInterval(()=>{if(!closed&&!document.hidden){updateStatus();if(renderer?.is_device_lost())void lifecycle.recover().catch(()=>{});}},2000);
 const skyTimer=setInterval(()=>{if(mapReady&&!closed&&!document.hidden)map.setSky(skyAt());},60000);
-const controlSync=createMapControlSync({query:$,scope:{get disposed(){return closed;}},getState:()=>({
+const controlSync=createMapControlSync({query:$,scope:{get disposed(){return closed;}},
+  initialOverrides:{pitch:sharedView.camera?.pitch,layers:sharedView.layers,slope:sharedView.layers?.slope},getState:()=>({
   layers:layerVisibility,opacity,slope,quality,pitch:map.getPitch(),background}),
   apply(settings){
     Object.assign(layerVisibility,settings.layers);
@@ -382,5 +473,5 @@ listen(window,'pagehide',event=>{
   closed=true;scope.abort();startup.dispose();controlSync.dispose();
   clearInterval(statusTimer);clearInterval(skyTimer);clearTimeout(streamTimer);clearTimeout(noticeTimer);
   try{disposeNationalDataset({stream,runtime,atlas});}
-  finally{void lifecycle.dispose();locationMarker?.remove();searchMarker?.remove();map.remove();}
+  finally{void lifecycle.dispose();locationMarker?.remove();pinMarker?.remove();map.remove();}
 });

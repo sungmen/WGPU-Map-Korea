@@ -171,7 +171,7 @@ function connectRoutePicker(picker, routes, params, onChange) {
   return () => selected;
 }
 
-export function installMetroOverlay(map, maplibre, picker, attribution, routes, params) {
+export function installMetroOverlay(map, maplibre, picker, attribution, routes, params, canInspect) {
   const error = picker.querySelector('#metro-error');
   let loadController;
   let popup;
@@ -218,6 +218,7 @@ export function installMetroOverlay(map, maplibre, picker, attribution, routes, 
     popup = new maplibre.Popup();
     loadSelection(getSelected());
     map.on('click', railLayers[2], event => {
+      if (!canInspect(event)) return;
       const station = event.features?.[0];
       if (!station) return;
       const panel = document.createElement('div');

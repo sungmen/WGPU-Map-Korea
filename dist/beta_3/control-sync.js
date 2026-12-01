@@ -3,7 +3,7 @@
 export const mapLayerIds=Object.freeze(['ground','buildings','subway']);
 const qualities=new Set(['economy','balanced','sharp']);
 export function createMapControlSync({query,getState,apply,scope,
-  schedule=callback=>setTimeout(callback,0),cancel=clearTimeout}) {
+  initialOverrides={},schedule=callback=>setTimeout(callback,0),cancel=clearTimeout}) {
   let pending=null,disposed=false;
   const active=()=>!disposed&&!scope.disposed;
   const transparency=opacity=>Math.round((1-opacity)*100);
@@ -40,10 +40,10 @@ export function createMapControlSync({query,getState,apply,scope,
         if(!persisted) {
           const state=getState(),quality=query('#quality').value;
           apply({
-            layers:Object.fromEntries(mapLayerIds.map(id=>[id,query('#'+id).checked])),
+            layers:Object.fromEntries(mapLayerIds.map(id=>[id,initialOverrides.layers?.[id]??query('#'+id).checked])),
             transparency:Object.fromEntries(mapLayerIds.map(id=>[id,range(id+'-opacity',100,transparency(state.opacity[id]))])),
-            slope:query('#slope').checked,
-            quality:qualities.has(quality)?quality:state.quality,pitch:range('pitch',80,state.pitch)
+            slope:initialOverrides.slope??query('#slope').checked,
+            quality:qualities.has(quality)?quality:state.quality,pitch:initialOverrides.pitch??range('pitch',80,state.pitch)
           });
         }
         sync();

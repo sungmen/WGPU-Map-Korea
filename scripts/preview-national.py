@@ -195,11 +195,11 @@ def preview_files(out, dataset, metro):
     line = 'map.addControl(new maplibre.ScaleControl'
     catalog = json.dumps(list(metro.catalog.values()), ensure_ascii=False, separators=(",", ":"))
     source = edit_once(source, line, f"const metroRoutes={catalog};\n"
-                       "installMetroOverlay(map,maplibre,document.querySelector('#metro-picker'),osmCredit,metroRoutes,params);\n"
+                       "installMetroOverlay(map,maplibre,document.querySelector('#metro-picker'),osmCredit,metroRoutes,params,mapClickMode.canInspect);\n"
                        + line)
-    building_click = "map.on('click',event=>{"
+    building_click = "if(!mapClickMode.canInspect(event))return;"
     source = edit_once(source, building_click, building_click +
-                       "if(map.getLayer('metro-station')&&map.queryRenderedFeatures(event.point,{layers:['metro-station']}).length)return;")
+                       "\n  if(map.getLayer('metro-station')&&map.queryRenderedFeatures(event.point,{layers:['metro-station']}).length)return;")
     source = "import {installMetroOverlay} from '/preview-national-metro.js';\n" + source
     return {
         "/beta_3/deployment.js": (MIME["js"], ("export const deployment=" + json.dumps(config) + ";\n").encode()),

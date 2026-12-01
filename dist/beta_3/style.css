@@ -212,6 +212,7 @@ select {
 }
 
 .toolbar-actions [aria-expanded="true"],
+.toolbar-actions [aria-pressed="true"],
 .segmented [aria-pressed="true"],
 .place-toggle[aria-expanded="true"],
 .region-options button.active {
@@ -219,8 +220,16 @@ select {
   color: var(--teal);
 }
 
+.toolbar-actions #pin-clear {
+  min-width: 24px;
+  padding-inline: 3px;
+  color: var(--muted);
+  font-size: 16px;
+}
+
 .places,
-.layer-panel {
+.layer-panel,
+.share-panel {
   position: fixed;
   top: var(--map-panel-top);
   bottom: auto;
@@ -238,9 +247,27 @@ select {
   left: calc(var(--map-gutter) + 145px);
 }
 
-.layer-panel {
+.layer-panel,
+.share-panel {
   right: var(--map-gutter);
   left: auto;
+}
+
+.share-panel p {
+  margin: 5px 0;
+  color: var(--muted);
+}
+
+#share-link {
+  width: 100%;
+  min-height: 36px;
+  padding: 5px 7px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+  font-size: 16px;
 }
 
 .region-options {
@@ -325,6 +352,14 @@ select {
   border-radius: 50%;
   background: var(--teal, #18565c);
   box-shadow: 0 0 0 1px var(--teal, #18565c), 0 0 0 5px #18565c32;
+}
+
+#map-shell.pin-placement .maplibregl-canvas-container.maplibregl-interactive {
+  cursor: crosshair;
+}
+
+#map-shell.pin-placement .place-search-marker {
+  pointer-events: none;
 }
 
 .panel-close {

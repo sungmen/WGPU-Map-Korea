@@ -5,7 +5,7 @@
   <meta name="theme-color" content="#fdfdfc">
   <title>대한민국 입체지도</title>
   <link rel="stylesheet" href="../vendor/maplibre-gl.css">
-  <link rel="stylesheet" href="./style.css?v=place-search">
+  <link rel="stylesheet" href="./style.css?v=map-sharing">
 </head>
 <body>
   <main id="map-shell" aria-label="대한민국 입체지도"><div id="basemap"></div><canvas id="overlays" aria-hidden="true"></canvas></main>
@@ -15,7 +15,12 @@
       <span class="place-parent" hidden><span id="place-parent"></span><span aria-hidden="true">/</span></span><strong id="place-name">전국</strong><span class="place-chevron" aria-hidden="true"></span>
     </button>
     <div class="toolbar-controls">
-      <div class="toolbar-actions"><button id="layers-toggle" type="button" aria-expanded="false" aria-controls="layer-controls" popovertarget="layer-controls">레이어</button><!-- preview-metro-trigger --></div>
+      <div class="toolbar-actions">
+        <button id="layers-toggle" type="button" aria-expanded="false" aria-controls="layer-controls" popovertarget="layer-controls">레이어</button><!-- preview-metro-trigger -->
+        <button id="pin-toggle" type="button" aria-label="지도에 핀 놓기" aria-pressed="false">핀</button>
+        <button id="pin-clear" type="button" aria-label="지도 핀 지우기" title="핀 지우기" hidden>×</button>
+        <button id="share-toggle" type="button" aria-label="현재 지도 공유" aria-expanded="false" aria-controls="share-panel">공유</button>
+      </div>
       <div class="segmented" role="group" aria-label="지도 시점"><button id="flat" type="button" aria-pressed="false">2D</button><button id="tilt" type="button" class="active" aria-pressed="true">3D</button></div>
     </div>
   </header>
@@ -74,6 +79,11 @@
       <button id="retry" type="button">자료 다시 불러오기</button>
     </div>
   </aside>
+  <section id="share-panel" class="panel share-panel" aria-labelledby="share-title" popover>
+    <div class="panel-heading"><h2 id="share-title">지도 링크 복사</h2><button class="panel-close" type="button" aria-label="지도 링크 닫기" popovertarget="share-panel" popovertargetaction="hide">×</button></div>
+    <p id="share-help">아래 링크를 선택해 복사하세요.</p>
+    <input id="share-link" type="url" readonly aria-label="현재 지도 링크" aria-describedby="share-help">
+  </section>
   <div class="map-tools panel" role="group" aria-label="지도 조작">
     <button id="zoom-in" aria-label="확대">+</button>
     <button id="zoom-out" aria-label="축소">−</button>
@@ -94,6 +104,6 @@
     </div>
   </details>
   <div id="message" role="status" hidden></div>
-  <script type="module" src="./main.js?v=place-search"></script>
+  <script type="module" src="./main.js?v=map-sharing"></script>
 </body>
 </html>
