@@ -85,6 +85,34 @@
   background: var(--line-color);
 }
 
+.metro-station-labels {
+  position: absolute;
+  z-index: 3;
+  inset: 0;
+  overflow: hidden;
+  color: #172a36;
+  font: 700 12px/18px system-ui, sans-serif;
+  pointer-events: none;
+}
+
+.metro-station-label {
+  position: absolute;
+  top: 0;
+  left: 0;
+  height: 20px;
+  padding: 0 4px;
+  overflow: hidden;
+  border: 1px solid #243b4e44;
+  border-radius: 4px;
+  background: #fffffff3;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.metro-station-popup {
+  z-index: 4;
+}
+
 .metro-picker-header {
   display: flex;
   flex: none;

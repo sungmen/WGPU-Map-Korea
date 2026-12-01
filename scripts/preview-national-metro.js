@@ -3,10 +3,13 @@ const railLayers = ['metro-outline', 'metro-line', 'metro-station'];
 const emptyRail = {type: 'FeatureCollection', features: []};
 const regions = ['수도권 전철', '부산 도시철도', '대구 도시철도', '대전 도시철도', '광주 도시철도'];
 const routeOrder = new Intl.Collator('ko', {numeric: true});
+const stationLabelZoom = 13;
+const stationLabelHeight = 20;
+const stationMarkGap = 13;
 const railPaint = {
   'line-color': ['get', 'color'],
-  'line-opacity': 0.94,
-  'line-width': ['interpolate', ['linear'], ['zoom'], 7, 1.5, 15, 4],
+  'line-opacity': 0.96,
+  'line-width': ['interpolate', ['linear'], ['zoom'], 7, 1.35, 12, 2.5, 15, 3.9, 19, 4.5],
   'line-offset': ['interpolate', ['linear'], ['zoom'], 7, ['*', ['get', 'offset'], 2], 15, ['*', ['get', 'offset'], 5]]
 };
 
@@ -171,18 +174,151 @@ function connectRoutePicker(picker, routes, params, onChange) {
   return () => selected;
 }
 
+function stationLabelBounds(x, y, width, height) {
+  return {left: x, top: y, right: x + width, bottom: y + height};
+}
+
+function nearby(a, b) {
+  const gap = 4;
+  return a.left < b.right + gap && a.right > b.left - gap &&
+    a.top < b.bottom + gap && a.bottom > b.top - gap;
+}
+
+function createStationLabels(map) {
+  const container = map.getContainer();
+  const doc = container.ownerDocument;
+  const layer = doc.createElement('div');
+  layer.id = 'metro-station-labels';
+  layer.className = 'metro-station-labels';
+  layer.setAttribute('aria-hidden', 'true');
+  container.append(layer);
+
+  const size = doc.createElement('canvas').getContext('2d');
+  const font = getComputedStyle(layer);
+  size.font = `${font.fontWeight} ${font.fontSize} ${font.fontFamily}`;
+  const nameWidths = new Map();
+  const controls = [...doc.querySelectorAll('.map-tools, .source-note, .maplibregl-ctrl-scale, .maplibregl-ctrl-attrib, ' +
+    '#selection, #message, #metro-legend, #region-picker, #layer-controls, #share-panel, #metro-picker')];
+  const observed = new ResizeObserver(schedule);
+  controls.forEach(element => observed.observe(element));
+  let stations = [];
+  let placed = [];
+  let frame = 0;
+
+  function clear() {
+    cancelAnimationFrame(frame);
+    frame = 0;
+    placed = [];
+    layer.replaceChildren();
+  }
+
+  function draw() {
+    frame = 0;
+    if (map.isMoving() || map.getZoom() < stationLabelZoom || !stations.length) return;
+    const {left, top, width, height} = container.getBoundingClientRect();
+    const compact = width <= 700;
+    const limit = compact ? 10 : 22;
+    const viewportGap = compact ? 8 : 12;
+    const geographicBounds = map.getBounds();
+    const visible = [];
+    for (const station of stations) {
+      const coords = station.geometry.coordinates;
+      if (!geographicBounds.contains(coords)) continue;
+      const {x, y} = map.project(coords);
+      if (!(x >= 0 && x <= width && y >= 0 && y <= height)) continue;
+      const distance = (x - width / 2) ** 2 + (y - height / 2) ** 2;
+      visible.push({station, x, y, distance});
+    }
+    visible.sort((a, b) => Number(b.station.properties.transfer) - Number(a.station.properties.transfer) ||
+      a.distance - b.distance || a.station.properties.stationId.localeCompare(b.station.properties.stationId));
+
+    const obstacles = [];
+    for (const element of [...controls, doc.querySelector('#map-pin'), doc.querySelector('.metro-station-popup')]) {
+      if (!element) continue;
+      const rect = element.getBoundingClientRect();
+      if (rect.width && rect.height) obstacles.push(stationLabelBounds(rect.left - left, rect.top - top, rect.width, rect.height));
+    }
+    for (const {x, y} of visible) obstacles.push(stationLabelBounds(x - 8, y - 8, 16, 16));
+
+    const fragment = doc.createDocumentFragment();
+    placed = [];
+    for (const {station, x, y} of visible) {
+      const {name, stationId, transfer} = station.properties;
+      if (!name) continue;
+      if (!nameWidths.has(name)) nameWidths.set(name, Math.ceil(size.measureText(name).width) + 11);
+      const labelWidth = Math.min(nameWidths.get(name), compact ? 136 : 164);
+      const positions = [
+        [x + stationMarkGap, y - stationLabelHeight / 2],
+        [x - stationMarkGap - labelWidth, y - stationLabelHeight / 2],
+        [x - labelWidth / 2, y + stationMarkGap],
+        [x - labelWidth / 2, y - stationMarkGap - stationLabelHeight],
+      ];
+      const box = positions
+        .map(([px, py]) => stationLabelBounds(Math.round(px), Math.round(py), labelWidth, stationLabelHeight))
+        .find(candidate => candidate.left >= viewportGap && candidate.right <= width - viewportGap &&
+          candidate.top >= viewportGap && candidate.bottom <= height - viewportGap &&
+          !obstacles.some(occupied => nearby(candidate, occupied)));
+      if (!box) continue;
+      const label = doc.createElement('span');
+      label.className = 'metro-station-label';
+      label.dataset.stationId = stationId;
+      label.dataset.transfer = String(transfer);
+      label.style.width = `${labelWidth}px`;
+      label.style.transform = `translate(${box.left}px, ${box.top}px)`;
+      label.textContent = name;
+      fragment.append(label);
+      obstacles.push(box);
+      placed.push({station, box});
+      if (placed.length === limit) break;
+    }
+    layer.replaceChildren(fragment);
+  }
+
+  function schedule() {
+    if (!frame) frame = requestAnimationFrame(draw);
+  }
+
+  map.on('movestart', clear);
+  map.on('moveend', schedule);
+  map.on('resize', schedule);
+  const pins = new MutationObserver(schedule);
+  pins.observe(map.getCanvasContainer(), {childList: true});
+  map.once('remove', () => {
+    observed.disconnect();
+    pins.disconnect();
+    clear();
+    layer.remove();
+  });
+  return {
+    schedule,
+    setStations(next) {
+      stations = next;
+      clear();
+      if (stations.length) schedule();
+    },
+    hit({x, y}) {
+      return placed.find(({box}) => x >= box.left && x <= box.right && y >= box.top && y <= box.bottom)?.station;
+    }
+  };
+}
+
 export function installMetroOverlay(map, maplibre, picker, attribution, routes, params, canInspect) {
   const error = picker.querySelector('#metro-error');
   let loadController;
+  let stationLabels;
   let popup;
+  let activeStations = new Map();
+
   function loadSelection(selected) {
     const rail = map.getSource(source);
     if (!rail) return;
     loadController?.abort();
+    activeStations = new Map();
+    stationLabels.setStations([]);
     popup.remove();
     error.hidden = true;
     if (!selected.size) {
-      rail.setData(emptyRail);
+      void rail.setData(emptyRail);
       return;
     }
     const controller = new AbortController();
@@ -192,10 +328,15 @@ export function installMetroOverlay(map, maplibre, picker, attribution, routes, 
         const response = await fetch(routeUrl(selected, routes.length), {signal: controller.signal});
         if (!response.ok) throw new Error(`도시철도 요청 실패 (${response.status})`);
         const data = await response.json();
-        if (!controller.signal.aborted) rail.setData(data);
+        if (controller.signal.aborted) return;
+        await rail.setData(data);
+        if (controller.signal.aborted) return;
+        const stations = data.features.filter(feature => feature.geometry.type === 'Point');
+        activeStations = new Map(stations.map(station => [station.properties.stationId, station]));
+        stationLabels.setStations(stations);
       } catch {
         if (!controller.signal.aborted) {
-          rail.setData(emptyRail);
+          void rail.setData(emptyRail);
           error.textContent = '호선을 불러오지 못했습니다. 다시 선택해 주세요.';
           error.hidden = false;
         }
@@ -206,35 +347,47 @@ export function installMetroOverlay(map, maplibre, picker, attribution, routes, 
   map.once('style.load', () => {
     const filter = geometry => ['==', ['geometry-type'], geometry];
     const joins = {'line-join': 'round', 'line-cap': 'round'};
+    const transfer = (single, multiple) => ['case', ['boolean', ['get', 'transfer'], false], multiple, single];
     map.addSource(source, {type: 'geojson', data: emptyRail, attribution});
     map.addLayer({id: railLayers[0], type: 'line', source, filter: filter('LineString'), layout: joins, paint: {
-      ...railPaint, 'line-color': '#fff', 'line-opacity': 0.82,
-      'line-width': ['interpolate', ['linear'], ['zoom'], 7, 3, 15, 7]
+      ...railPaint, 'line-color': '#fff', 'line-opacity': 0.90,
+      'line-width': ['interpolate', ['linear'], ['zoom'], 7, 2.7, 12, 4.3, 15, 6, 19, 7]
     }});
     map.addLayer({id: railLayers[1], type: 'line', source, filter: filter('LineString'), layout: joins, paint: railPaint});
     map.addLayer({id: railLayers[2], type: 'circle', source, filter: filter('Point'), minzoom: 10, paint: {
-      'circle-color': '#fff', 'circle-radius': 3.5, 'circle-stroke-color': ['get', 'color'], 'circle-stroke-width': 1.8
+      'circle-color': '#fff',
+      'circle-radius': ['interpolate', ['linear'], ['zoom'], 10, transfer(2.5, 3.2), 13, transfer(3.4, 4.4),
+        16, transfer(4.4, 5.4), 19, transfer(5.2, 6.2)],
+      'circle-stroke-color': ['get', 'color'],
+      'circle-stroke-width': ['interpolate', ['linear'], ['zoom'], 10, 1.2, 13, 1.6, 16, 2, 19, 2.2]
     }});
-    popup = new maplibre.Popup();
+    stationLabels = createStationLabels(map);
+    popup = new maplibre.Popup({className: 'metro-station-popup'});
+    popup.on('open', stationLabels.schedule);
+    popup.on('close', stationLabels.schedule);
     loadSelection(getSelected());
-    map.on('click', railLayers[2], event => {
-      if (!canInspect(event)) return;
-      const station = event.features?.[0];
-      if (!station) return;
-      const panel = document.createElement('div');
-      const label = document.createElement('strong');
-      label.textContent = station.properties.name || '역 이름 미상';
-      panel.append(label);
-      for (const route of JSON.parse(station.properties.routes)) {
-        const row = document.createElement('div');
-        const swatch = document.createElement('span');
-        swatch.style.cssText = 'display:inline-block;width:.7em;height:.7em;border-radius:50%;margin-right:.4em';
-        swatch.style.backgroundColor = route.color;
-        row.append(swatch, route.name);
-        panel.append(row);
-      }
-      popup.setLngLat(station.geometry.coordinates).setDOMContent(panel).addTo(map);
-      popup.getElement().style.zIndex = '3';
-    });
   });
+  map.once('remove', () => loadController?.abort());
+
+  return event => {
+    if (!activeStations.size || !canInspect(event)) return false;
+    const mark = map.queryRenderedFeatures(event.point, {layers: [railLayers[2]]})
+      .map(feature => activeStations.get(feature.properties.stationId)).find(Boolean);
+    const station = mark ?? stationLabels.hit(event.point);
+    if (!station) return false;
+    const panel = document.createElement('div');
+    const label = document.createElement('strong');
+    label.textContent = station.properties.name || '역 이름 미상';
+    panel.append(label);
+    for (const route of JSON.parse(station.properties.routes)) {
+      const row = document.createElement('div');
+      const swatch = document.createElement('span');
+      swatch.style.cssText = 'display:inline-block;width:.7em;height:.7em;border-radius:50%;margin-right:.4em';
+      swatch.style.backgroundColor = route.color;
+      row.append(swatch, route.name);
+      panel.append(row);
+    }
+    popup.setLngLat(station.geometry.coordinates).setDOMContent(panel).addTo(map);
+    return true;
+  };
 }

@@ -57,6 +57,25 @@ class PreviewMetroTest(unittest.TestCase):
                          [{"name": route["name"], "color": route["color"]}
                           for route in sorted(ROUTES, key=lambda route: route["id"])])
 
+    def test_numeric_platform_way_is_unnamed_and_excluded_from_station_search(self):
+        platform = self.feature(POINT, ROUTES[:1])
+        platform["properties"].update(osm_type="way", osm_id=2, name=" 3 ")
+        station = self.feature(POINT, ROUTES[:2])
+        station["properties"].update(osm_type="node", osm_id=3, name="3")
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "rail.geojson"
+            path.write_text(json.dumps({"type": "FeatureCollection", "features": [platform, station]}))
+            metro = preview.MetroData(path)
+            self.assertEqual([item[1:3] for item in json.loads(metro.station_search())], [["node/3", "3"]])
+            way, node = json.loads(metro.display({ROUTES[0]["id"]}))["features"]
+        self.assertEqual(way["geometry"], POINT)
+        self.assertEqual(way["properties"]["stationId"], "way/2")
+        self.assertEqual(way["properties"]["name"], "")
+        self.assertEqual(node["properties"]["stationId"], "node/3")
+        self.assertEqual(node["properties"]["name"], "3")
+        self.assertTrue(node["properties"]["transfer"])
+        self.assertEqual(node["properties"]["color"], ROUTES[0]["color"])
+
     def test_selected_route_filters_tracks_and_stations_by_full_id(self):
         selected = {"id": "수도권 전철:1", "name": "수도권 전철 1호선", "color": "#0052A4"}
         connecting = {"id": "수도권 전철:5", "name": "서울 지하철 5호선", "color": "#996CAC"}

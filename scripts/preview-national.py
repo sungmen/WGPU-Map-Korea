@@ -76,6 +76,17 @@ def shared_track_directions(features):
     return directions
 
 
+def station_name(props):
+    name = (props["name"] or "").strip()
+    if props.get("osm_type") == "way" and re.fullmatch(r"[0-9]+", name):
+        return ""
+    return name
+
+
+def station_id(props):
+    return f"{props.get('osm_type', 'node')}/{props['osm_id']}"
+
+
 class MetroData:
     def __init__(self, rail):
         self.metadata = json.loads(rail.read_bytes())
@@ -104,13 +115,13 @@ class MetroData:
             if feature["geometry"]["type"] != "Point":
                 continue
             props = feature["properties"]
-            if not props["name"]:
+            name = station_name(props)
+            if not name:
                 continue
             lng, lat = feature["geometry"]["coordinates"]
-            osm_id = f"{props.get('osm_type', 'node')}/{props['osm_id']}"
             networks = dict.fromkeys(self.catalog[route["id"]]["network"] for route in routes)
             label = " · ".join([*networks, *(route["name"] for route in routes)])
-            stations.append(["station", osm_id, props["name"], lng, lat, label])
+            stations.append(["station", station_id(props), name, lng, lat, label])
         return json.dumps(stations, ensure_ascii=False, separators=(",", ":")).encode()
 
     def selected_routes(self, query):
@@ -146,7 +157,9 @@ class MetroData:
                     }})
             else:
                 display_features.append({**feature, "properties": {
-                    "name": props["name"], "color": routes[0]["color"] if len(routes) == 1 else "#344556",
+                    "name": station_name(props), "stationId": station_id(props),
+                    "transfer": len(props["routes"]) > 1,
+                    "color": routes[0]["color"] if len(routes) == 1 else "#344556",
                     "routes": json.dumps([{"name": route["name"], "color": route["color"]}
                                           for route in routes], ensure_ascii=False),
                 }})
@@ -195,11 +208,11 @@ def preview_files(out, dataset, metro):
     line = 'map.addControl(new maplibre.ScaleControl'
     catalog = json.dumps(list(metro.catalog.values()), ensure_ascii=False, separators=(",", ":"))
     source = edit_once(source, line, f"const metroRoutes={catalog};\n"
-                       "installMetroOverlay(map,maplibre,document.querySelector('#metro-picker'),osmCredit,metroRoutes,params,mapClickMode.canInspect);\n"
+                       "const inspectMetroStation=installMetroOverlay(map,maplibre,document.querySelector('#metro-picker'),osmCredit,metroRoutes,params,mapClickMode.canInspect);\n"
                        + line)
     building_click = "if(!mapClickMode.canInspect(event))return;"
     source = edit_once(source, building_click, building_click +
-                       "\n  if(map.getLayer('metro-station')&&map.queryRenderedFeatures(event.point,{layers:['metro-station']}).length)return;")
+                       "\n  if(inspectMetroStation(event))return;")
     source = "import {installMetroOverlay} from '/preview-national-metro.js';\n" + source
     return {
         "/beta_3/deployment.js": (MIME["js"], ("export const deployment=" + json.dumps(config) + ";\n").encode()),
