@@ -11,6 +11,8 @@ import tempfile
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from lib.national_coverage import COVERAGE_PATH, coverage_record, encode_coverage
+
 ROOT = Path(__file__).resolve().parents[1]
 LITE_DATASET = "korea-261009-pages-shared-v1"
 FULL_DATASET = "korea-261009-footprint-v3"
@@ -132,6 +134,7 @@ def package_data(source, data_root, expected_dataset):
 
     nodes = list(manifest["roots"])
     visited = set()
+    coverage = []
     while nodes:
         node = nodes.pop()
         key = node["key"]
@@ -146,6 +149,13 @@ def package_data(source, data_root, expected_dataset):
         nodes.extend(page.pop("children"))
         for entry in descriptors(page):
             save(entry["url"], entry["compressedByteLength"], entry["sha256"])
+        if (record := coverage_record(key, page)) is not None:
+            coverage.append(record)
+
+    manifest["coverage"], coverage_bytes = encode_coverage(manifest, coverage)
+    (destination / COVERAGE_PATH).write_bytes(coverage_bytes)
+    files[COVERAGE_PATH] = dict(url=COVERAGE_PATH, byteLength=len(coverage_bytes),
+                                sha256=manifest["coverage"]["sha256"])
 
     save(manifest["sourcesUrl"])
     if dataset == FULL_DATASET or "qualityUrl" in manifest:

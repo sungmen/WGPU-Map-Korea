@@ -43,6 +43,7 @@ const placeToggle=$('#place-toggle'),regionPicker=$('#region-picker');
 const placeButtons=[...regionPicker.querySelectorAll('[data-place]')];
 let module,wasmReady,runtime,atlas,stream,renderer,manifest,loadPromise,loadController,dataError,quality='balanced',matrix=null,streamTimer,noticeTimer;
 let closed=false,mapReady=false,candidates=[],renderMisses=0,background='normal',slope=$('#slope').checked;
+let coverageModule;
 let selectionReturnFocus;
 const viewTrace=[];
 const camera=createFrameCamera();
@@ -66,6 +67,22 @@ const map=new maplibre.Map({
 });
 map.addControl(new maplibre.ScaleControl({maxWidth:100,unit:'metric'}),'bottom-left');
 map.addControl(new maplibre.AttributionControl({compact:false,customAttribution:osmCredit}),'bottom-right');
+const coverageControls=$('#coverage-controls'),coveragePanelStatus=$('#coverage-panel-status');
+listen(coverageControls,'change',()=>{
+  if(coverageModule||!coverageControls.querySelector('input:checked'))return;
+  coveragePanelStatus.textContent='3D 자료 범위를 준비하는 중';
+  coverageModule=import('./coverage.js').then(({connectCoverage})=>{
+    if(closed)return;
+    connectCoverage({map,controls:coverageControls,legend:$('#coverage-legend'),status:$('#coverage-status'),
+      panelStatus:coveragePanelStatus,key:$('#coverage-key'),retry:$('#coverage-retry'),base,dataset,
+      getManifest:()=>manifest,isMapReady:()=>mapReady,signal:scope.signal});
+  }).catch(error=>{
+    if(closed)return;
+    coveragePanelStatus.textContent='3D 범위 도구를 열지 못했습니다.';
+    coverageModule=null;
+    console.error('3D dataset coverage:',error);
+  });
+});
 function notice(text){if(closed)return;clearTimeout(noticeTimer);$('#message').textContent=text;$('#message').hidden=false;noticeTimer=setTimeout(()=>{$('#message').hidden=true;},8000);}
 function resize(){if(closed)return;const target=map.getCanvas(),size=qualityDimensions(target.width,target.height,QUALITY_PRESETS[quality].scale,renderer?.max_texture_dimension()??8192);if(canvas.width!==size.width||canvas.height!==size.height){canvas.width=size.width;canvas.height=size.height;renderer?.resize(size.width,size.height);}}
 async function ensureWasm(){

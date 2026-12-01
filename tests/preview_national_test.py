@@ -1,9 +1,12 @@
 """Check how the local metro preview colors tracks and station markers."""
 from contextlib import closing
 from functools import partial
+import gzip
+import hashlib
 from http.client import HTTPConnection
 import importlib.util
 import json
+import sys
 import tempfile
 from threading import Thread
 import unittest
@@ -13,6 +16,7 @@ from urllib.parse import urlencode
 
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "preview-national.py"
+sys.path.insert(0, str(SCRIPT.parent))
 SPEC = importlib.util.spec_from_file_location("preview_national", SCRIPT)
 preview = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(preview)
@@ -125,8 +129,16 @@ class PreviewMetroTest(unittest.TestCase):
         dataset = Path(temporary.name).resolve()
         rail = dataset / "metro.geojson"
         rail.write_text(json.dumps({"type": "FeatureCollection", "coverage": {}, "features": features}))
+        node_url = "nodes/7/110/50.json"
+        node = json.dumps({"datasetId": dataset.name, "key": "7/110/50", "children": [],
+                           "overview": [{}], "terrain": None}).encode()
+        (dataset / node_url).parent.mkdir(parents=True)
+        (dataset / node_url).write_bytes(node)
         (dataset / "manifest.json").write_text(json.dumps({"datasetId": dataset.name,
-                                                           "buildingRepresentation": "footprint-v3"}))
+                                                           "buildingRepresentation": "footprint-v3",
+                                                           "roots": [{"key": "7/110/50", "url": node_url,
+                                                                       "pageBytes": len(node),
+                                                                       "pageSha256": hashlib.sha256(node).hexdigest()}]}))
         (dataset / "search").mkdir()
         (dataset / "search/index.json").write_text('{"version":1,"shards":{}}')
         metro = preview.MetroData(rail)
@@ -153,6 +165,12 @@ class PreviewMetroTest(unittest.TestCase):
                                                    subway_2, dict(subway_8, network="수도권 전철")])
         self.assertEqual(get("/preview-national-metro.css")[:2], (200, "text/css; charset=utf-8"))
         self.assertEqual(get("/beta_3/feature-details.js")[0], 200)
+        coverage_url = f"/data/korea/{dataset.name}/coverage.json.gz"
+        status, content_type, compressed = get(coverage_url)
+        self.assertEqual((status, content_type), (200, "application/gzip"))
+        descriptor = json.loads(get(f"/data/korea/{dataset.name}/manifest.json")[2])["coverage"]
+        self.assertEqual(descriptor["sha256"], hashlib.sha256(compressed).hexdigest())
+        self.assertEqual(json.loads(gzip.decompress(compressed))["tiles"], [[7, 110, 50, 1]])
         html = get("/beta_3/")[2].decode()
         toolbar = html.split('<div class="toolbar-actions">', 1)[1].split('</div>', 1)[0]
         self.assertIn('popovertarget="metro-picker" aria-label="도시철도 호선 선택"', toolbar)

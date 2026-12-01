@@ -638,6 +638,81 @@ select {
   font-variant-numeric: tabular-nums;
 }
 
+.coverage-controls {
+  min-width: 0;
+  margin: 7px 0 0;
+  padding: 4px 8px 5px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+}
+
+.coverage-controls legend {
+  padding: 0 3px;
+  font-size: 12px;
+  font-weight: 650;
+}
+
+.coverage-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 15px;
+}
+
+.coverage-options label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 26px;
+  cursor: pointer;
+}
+
+#coverage-panel-status,
+#coverage-key p {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+#coverage-retry {
+  margin: 4px 0 1px;
+  border-color: var(--line);
+  font-size: 11px;
+}
+
+.coverage-legend {
+  position: absolute;
+  z-index: 4;
+  top: var(--map-panel-top);
+  left: var(--map-gutter);
+  width: max-content;
+  max-width: min(302px, calc(100vw - 2 * var(--map-gutter)));
+  padding: 5px 8px;
+  font-size: 11px;
+  pointer-events: none;
+}
+
+#coverage-status {
+  font-weight: 650;
+}
+
+#coverage-key [data-coverage-mode] {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin: 3px 8px 0 0;
+}
+
+#coverage-key [data-coverage-mode]::before {
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  background: #53458c;
+  content: "";
+}
+
+#coverage-key [data-coverage-mode="terrain"]::before {
+  background: #137184;
+}
+
 .source-note {
   position: absolute;
   z-index: 7;

@@ -11,6 +11,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 spec = importlib.util.spec_from_file_location("package_national", Path(__file__).resolve().parents[1]
                                              / "scripts/package-national.py")
 package = importlib.util.module_from_spec(spec)
@@ -98,6 +99,15 @@ class NationalPackageTest(unittest.TestCase):
         for f in files:
             self.assertEqual(hashlib.sha256((bundled / f["url"]).read_bytes()).hexdigest(), f["sha256"])
         self.assertNotIn("qualityUrl", json.loads((bundled / "manifest.json").read_bytes()))
+        manifest = json.loads((bundled / "manifest.json").read_bytes())
+        coverage = manifest["coverage"]
+        self.assertEqual(coverage["url"], "coverage.json.gz")
+        self.assertEqual(coverage["sha256"], next(f["sha256"] for f in files if f["url"] == "coverage.json.gz"))
+        raw = gzip.decompress((bundled / coverage["url"]).read_bytes())
+        self.assertEqual(len(raw), coverage["byteLength"])
+        self.assertEqual(hashlib.sha256(raw).hexdigest(), coverage["uncompressedSha256"])
+        self.assertEqual(json.loads(raw), dict(version=1, datasetId=package.LITE_DATASET, rootZoom=7, leafZoom=13,
+                                              tiles=[[7, 110, 50, 2], [8, 220, 100, 2]]))
 
         # Public packaging can also read a legacy manifest whose private files were withheld.
         (self.lite_source / "subway/seoul-0.bin.gz").unlink()

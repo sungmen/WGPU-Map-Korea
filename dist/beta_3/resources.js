@@ -1,5 +1,6 @@
 // Browser transport only. Geometry, projection and ownership are Rust/WASM.
 export const MIB=1048576;
+export class DatasetRequestError extends Error {}
 export function datasetUrl(base,path) {
   if(typeof path!=='string'||!path||path.includes('\\')||path.split('/').some(part=>part==='..')||/^[a-z]+:/i.test(path)||path.startsWith('/'))throw new Error('자료 경로가 유효하지 않습니다.');
   const root=new URL(base,globalThis.location?.href??'http://localhost/');
@@ -51,12 +52,20 @@ function transferSignal(signal) {
 }
 async function fetchBytes(base,path,signal,length,kind) {
   const requestSignal=transferSignal(signal);
-  const response=await fetch(datasetUrl(base,path),{signal:requestSignal,cache:'no-cache'});
+  const url=datasetUrl(base,path);
+  const response=await fetch(url,{signal:requestSignal,cache:'no-cache'}).catch(error=>{
+    requestSignal.throwIfAborted();
+    throw new DatasetRequestError(`${kind} 요청 실패`,{cause:error});
+  });
   if(!response.ok){
     void response.body?.cancel().catch(()=>{});
-    throw new Error(`${kind} 요청 실패 (${response.status})`);
+    throw new DatasetRequestError(`${kind} 요청 실패 (${response.status})`);
   }
-  return boundedBody(response.body,length,requestSignal);
+  return boundedBody(response.body,length,requestSignal).catch(error=>{
+    requestSignal.throwIfAborted();
+    if(error instanceof TypeError)throw new DatasetRequestError(`${kind} 응답 읽기 실패`,{cause:error});
+    throw error;
+  });
 }
 export async function fetchCompressed(base,d,signal) {
   validateDescriptor(d);

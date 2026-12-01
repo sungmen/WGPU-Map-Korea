@@ -9,6 +9,7 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path, PurePosixPath
 from urllib.parse import parse_qs, unquote, urlsplit
 
+from lib.national_coverage import COVERAGE_PATH, local_coverage
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 DATA_PATH = "/data/korea/"
@@ -184,7 +185,16 @@ def preview_files(out, dataset, metro):
         raise ValueError("Expected the versioned nationwide footprint dataset")
     manifest.pop("subwayStationsUrl", None)
     manifest.pop("filesUrl", None)
+    manifest.pop("coverage", None)
     manifest["subway"] = []
+    coverage_response = {}
+    if manifest.get("roots"):
+        try:
+            manifest["coverage"], coverage_bytes = local_coverage(dataset, manifest)
+            coverage_response[f"{DATA_PATH}{dataset.name}/{COVERAGE_PATH}"] = ("application/gzip", coverage_bytes)
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            manifest["coverageError"] = True
+            print(f"Local coverage index unavailable: {error}", flush=True)
     config = {"dataBase": "../data/korea/", "defaultDataset": dataset.name, "subway": False, "satellite": None,
               "stationSearchFile": "local-stations.json"}
 
@@ -220,6 +230,7 @@ def preview_files(out, dataset, metro):
                        "\n  if(inspectMetroStation(event))return;")
     source = "import {installMetroOverlay} from '/preview-national-metro.js';\n" + source
     return {
+        **coverage_response,
         "/beta_3/deployment.js": (MIME["js"], ("export const deployment=" + json.dumps(config) + ";\n").encode()),
         "/beta_3/index.html": (MIME["html"], html.encode()),
         "/beta_3/main.js": (MIME["js"], source.encode()),
