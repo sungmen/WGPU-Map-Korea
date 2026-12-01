@@ -56,12 +56,12 @@ function makeLineChoice(route, onToggle, onOnly) {
   return {row, choice, only};
 }
 
-function updateRouteLegend(legend, routes) {
+function updateRouteLegend(legend, routes, allSelected) {
   legend.hidden = routes.length === 0;
   if (routes.length > 3) {
     const count = document.createElement('li');
     count.className = 'metro-legend-count';
-    count.textContent = `${routes.length}개 호선`;
+    count.textContent = allSelected ? '전체 호선' : `${routes.length}개 호선`;
     legend.replaceChildren(count);
     return;
   }
@@ -96,9 +96,10 @@ function connectRoutePicker(picker, routes, params, onChange) {
   function update() {
     const visible = routes.filter(route => selected.has(route.id));
     const single = visible.length === 1 ? visible[0] : null;
-    count.textContent = `${selected.size}개 호선 표시 중`;
-    updateRouteLegend(legend, visible);
-    all.disabled = selected.size === routes.length;
+    const allSelected = selected.size === routes.length;
+    count.textContent = `${allSelected ? '전체 ' : ''}${selected.size}개 호선 표시 중`;
+    updateRouteLegend(legend, visible, allSelected);
+    all.disabled = allSelected;
     none.disabled = selected.size === 0;
     for (const [id, {choice, only}] of lines) {
       choice.setAttribute('aria-pressed', String(selected.has(id)));
