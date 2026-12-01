@@ -1,5 +1,5 @@
-.metro-trigger,
-.metro-picker {
+.metro-picker,
+.metro-legend {
   --metro-ink: var(--ink, #152539);
   --metro-muted: var(--muted, #506476);
   --metro-accent: var(--accent, #204f81);
@@ -9,115 +9,32 @@
   --metro-hover: #edf4f7;
   --metro-selected: #e8f1f5;
   --metro-active-border: #a7c0d0;
+  --metro-gutter: var(--map-gutter, 12px);
 }
 
-.metro-trigger {
-  display: grid;
-  grid-template-columns: 30px minmax(0, 1fr) 14px;
-  align-items: center;
-  gap: 9px;
-  width: 100%;
-  min-height: 44px;
-  margin-bottom: 10px;
-  padding: 7px 8px;
-  border: 1px solid var(--metro-border);
-  border-radius: 8px;
-  background: var(--metro-control);
-  color: var(--metro-ink);
-  text-align: left;
-  anchor-name: --metro-trigger;
-}
-
-.metro-trigger:hover,
-body:has(> #metro-picker:popover-open) .metro-trigger {
-  border-color: var(--metro-active-border);
-  background: var(--metro-selected);
-}
-
-.metro-trigger-icon {
-  position: relative;
-  display: grid;
-  place-items: center;
-  width: 30px;
-  height: 30px;
-  border-radius: 7px;
-  background: var(--metro-selected);
-  color: var(--metro-accent);
-}
-
-.metro-trigger-icon::before {
-  width: 14px;
-  height: 15px;
-  border: 1.5px solid currentColor;
-  border-radius: 4px;
-  background: radial-gradient(circle, currentColor 1px, transparent 1.2px) 2px 8px / 3px 3px no-repeat,
-    radial-gradient(circle, currentColor 1px, transparent 1.2px) right 2px top 8px / 3px 3px no-repeat,
-    linear-gradient(currentColor, currentColor) center 6px / 100% 1px no-repeat;
-  content: "";
-}
-
-.metro-trigger-icon::after {
-  position: absolute;
-  bottom: 5px;
-  width: 12px;
-  height: 2px;
-  border: solid currentColor;
-  border-width: 0 1.5px;
-  border-radius: 2px;
-  content: "";
-}
-
-.metro-trigger-text strong,
-.metro-trigger-text small {
-  display: block;
-}
-
-.metro-trigger-text small {
-  margin-top: 2px;
-  overflow: hidden;
-  color: var(--metro-muted);
-  font-size: 11px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.metro-trigger-arrow {
-  justify-self: end;
-  margin-right: 3px;
-  color: var(--metro-accent);
-}
-
-.metro-trigger-arrow::before {
-  display: block;
-  width: 7px;
-  height: 7px;
-  border: solid currentColor;
-  border-width: 0 1.5px 1.5px 0;
-  transform: rotate(-45deg);
-  content: "";
+.toolbar-actions .metro-trigger[aria-expanded="true"] {
+  border-color: #bed7da;
+  background: var(--selected, #e1eef0);
+  color: var(--teal, #18565c);
 }
 
 .metro-picker {
-  --metro-gutter: var(--map-gutter, 20px);
-  --metro-top: var(--map-panel-top, 112px);
-  --metro-left: calc(var(--layer-panel-width, 282px) + var(--metro-gutter) * 2);
-  --metro-bottom: max(calc(var(--map-attribution-clearance, 36px) + var(--metro-gutter)),
-                      calc(env(safe-area-inset-bottom, 0px) + 40px));
-  --metro-max-height: 512px;
+  --metro-top: var(--map-panel-top, calc(var(--toolbar-height, 52px) + 7px));
+  --metro-clearance: max(calc(var(--map-attribution-clearance, 40px) + var(--metro-gutter)),
+                         calc(env(safe-area-inset-bottom, 0px) + 40px));
   position: fixed;
-  inset: var(--metro-top) auto auto var(--metro-left);
-  width: min(360px, calc(100vw - var(--metro-left) - var(--metro-gutter)));
-  max-height: min(var(--metro-max-height), calc(100dvh - var(--metro-top) - var(--metro-bottom)));
+  inset: var(--metro-top) var(--metro-gutter) auto auto;
+  width: min(356px, calc(100vw - 2 * var(--metro-gutter)));
+  max-height: min(500px, calc(100dvh - var(--metro-top) - var(--metro-clearance)));
   margin: 0;
   padding: 0;
   overflow: hidden;
   border: 1px solid var(--metro-border);
   border-radius: 12px;
   background: var(--metro-surface);
-  box-shadow: 0 8px 24px rgb(21 37 57 / 16%);
+  box-shadow: var(--shadow, 0 8px 24px rgb(21 37 57 / 16%));
   color: var(--metro-ink);
   font-size: 13px;
-  position-anchor: --metro-trigger;
 }
 
 .metro-picker:popover-open {
@@ -125,13 +42,47 @@ body:has(> #metro-picker:popover-open) .metro-trigger {
   flex-direction: column;
 }
 
-@supports (top: anchor(top)) {
-  @media (min-width: 701px) {
-    .metro-picker {
-      top: clamp(var(--metro-top), anchor(top, var(--metro-top)),
-                 max(var(--metro-top), calc(100dvh - var(--metro-max-height) - var(--metro-bottom))));
-    }
-  }
+.metro-legend {
+  position: absolute;
+  z-index: 4;
+  bottom: calc(var(--map-attribution-clearance, 40px) + 22px);
+  left: var(--metro-gutter);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  width: max-content;
+  max-width: min(370px, calc(100vw - 2 * var(--metro-gutter) - 62px));
+  margin: 0;
+  padding: 5px 8px;
+  border: 1px solid var(--metro-border);
+  border-radius: 7px;
+  background: var(--metro-surface);
+  color: var(--metro-ink);
+  box-shadow: var(--shadow, 0 2px 6px rgb(21 37 57 / 9%));
+  list-style: none;
+  font-size: 11px;
+  font-weight: 650;
+  pointer-events: none;
+}
+
+.metro-legend[hidden] {
+  display: none;
+}
+
+.metro-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+}
+
+.metro-legend-swatch {
+  flex: none;
+  width: 14px;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--line-color);
 }
 
 .metro-picker-header {
@@ -335,8 +286,7 @@ body:has(> #metro-picker:popover-open) .metro-trigger {
   content: "";
 }
 
-.metro-picker button:focus-visible,
-.metro-trigger:focus-visible {
+.metro-picker button:focus-visible {
   outline: 2px solid var(--metro-accent);
   outline-offset: -2px;
 }
@@ -355,18 +305,9 @@ body:has(> #metro-picker:popover-open) .metro-trigger {
   color: #8a2536;
 }
 
-@media (max-width: 700px) {
-  .metro-trigger-arrow::before {
-    transform: rotate(45deg);
-  }
-
+@media (max-width: 600px) {
   .metro-picker {
-    --metro-gutter: var(--map-gutter, 12px);
-    inset: auto var(--metro-gutter) var(--metro-bottom);
-    width: auto;
-    max-width: 480px;
-    max-height: min(460px, 62dvh, calc(100dvh - var(--metro-bottom) - var(--metro-gutter)));
-    margin-inline: auto;
+    max-height: min(470px, calc(100dvh - var(--metro-top) - var(--metro-clearance)));
   }
 
   .metro-line-choice,

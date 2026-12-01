@@ -19,11 +19,9 @@ MIME = {"js": "text/javascript; charset=utf-8", "html": "text/html; charset=utf-
 METRO_PATH = "/local-metro.geojson"
 METRO_QUERY_LIMIT = 16 * 1024
 METRO_PREVIEW_ROUTES = {"2": "수도권 전철:2", "8": "수도권 전철:8"}
-METRO_TRIGGER = """<button type="button" class="metro-trigger" popovertarget="metro-picker" aria-label="도시철도 호선 선택">
-        <span class="metro-trigger-icon" aria-hidden="true"></span>
-        <span class="metro-trigger-text"><strong>도시철도</strong><small id="metro-trigger-count"></small></span>
-        <span class="metro-trigger-arrow" aria-hidden="true"></span>
-      </button>"""
+METRO_TRIGGER = ('<button id="metro-toggle" type="button" class="metro-trigger" popovertarget="metro-picker" '
+                 'aria-label="도시철도 호선 선택" aria-controls="metro-picker" aria-expanded="false">호선</button>')
+METRO_LEGEND = '<ul id="metro-legend" class="metro-legend" aria-label="표시 중인 도시철도 호선" role="list" hidden></ul>'
 METRO_PICKER = """  <section id="metro-picker" class="metro-picker" popover aria-labelledby="metro-picker-title">
     <header class="metro-picker-header">
       <div><h2 id="metro-picker-title">도시철도 호선</h2><p id="metro-picker-count" class="metro-picker-count" role="status"></p></div>
@@ -158,12 +156,15 @@ def preview_files(out, dataset, metro):
 
     app = out / "beta_3"
     html = (app / "index.html").read_text(encoding="utf-8")
-    selection_button = '<button id="selection-open"'
-    html = edit_once(html, selection_button, METRO_TRIGGER + '\n      ' + selection_button)
+    html = edit_once(html, '<!-- preview-metro-trigger -->', METRO_TRIGGER)
+    html = edit_once(html, '<!-- preview-metro-legend -->', METRO_LEGEND)
     html = edit_once(html, '</head>', '  <link rel="stylesheet" href="/preview-national-metro.css">\n</head>')
     html = edit_once(html, '</body>', METRO_PICKER + '</body>')
     daejeon_button = '<button data-place="daejeon">대전</button>'
-    html = edit_once(html, daejeon_button, daejeon_button + '<button data-place="daegu">대구</button><button data-place="dogok">도곡로</button>')
+    html = edit_once(html, daejeon_button, daejeon_button + '\n'
+                     '      <button data-place="daegu">대구</button>\n'
+                     '      <button data-place="dogok" data-region="서울">도곡로</button>\n'
+                     '      <button data-place="jamsil" data-region="서울">잠실</button>')
     terrain_note = '원본 자료가 없는 지형은 표시하지 않습니다.'
     html = edit_once(html, terrain_note, terrain_note +
                      ' 도시철도 선로와 역 위치, 호선별 색상은 OpenStreetMap 자료를 사용합니다.')

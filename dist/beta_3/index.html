@@ -2,18 +2,29 @@
 <html lang="ko">
 <head>
   <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-  <meta name="theme-color" content="#f7f9fa">
+  <meta name="theme-color" content="#fdfdfc">
   <title>대한민국 입체지도</title>
   <link rel="stylesheet" href="../vendor/maplibre-gl.css">
-  <link rel="stylesheet" href="./style.css?v=map-ui">
+  <link rel="stylesheet" href="./style.css?v=top-toolbar">
 </head>
 <body>
   <main id="map-shell" aria-label="대한민국 입체지도"><div id="basemap"></div><canvas id="overlays" aria-hidden="true"></canvas></main>
   <header class="topbar">
-    <div class="brand"><span class="brand-symbol" aria-hidden="true"></span><h1>대한민국 입체지도</h1></div>
-    <nav class="places" aria-label="대한민국 지역 바로가기">
+    <h1>대한민국 입체지도</h1>
+    <button id="place-toggle" class="place-toggle" type="button" aria-label="지역 이동" aria-describedby="place-name" aria-expanded="false" aria-controls="region-picker" popovertarget="region-picker">
+      <span class="place-parent" hidden><span id="place-parent"></span><span aria-hidden="true">/</span></span><strong id="place-name">전국</strong><span class="place-chevron" aria-hidden="true"></span>
+    </button>
+    <div class="toolbar-controls">
+      <div class="toolbar-actions"><button id="layers-toggle" type="button" aria-expanded="false" aria-controls="layer-controls" popovertarget="layer-controls">레이어</button><!-- preview-metro-trigger --></div>
+      <div class="segmented" role="group" aria-label="지도 시점"><button id="flat" type="button" aria-pressed="false">2D</button><button id="tilt" type="button" class="active" aria-pressed="true">3D</button></div>
+    </div>
+  </header>
+  <nav class="panel places" id="region-picker" aria-labelledby="regions-title" popover>
+    <div class="panel-heading"><h2 id="regions-title">지역 이동</h2><button class="panel-close" type="button" aria-label="지역 이동 닫기" popovertarget="region-picker" popovertargetaction="hide">×</button></div>
+    <div class="region-options">
       <button data-place="korea" class="active" aria-pressed="true">전국</button>
       <button data-place="seoul">서울</button>
+      <button data-place="local" data-region="서울">기준 지역</button>
       <button data-place="busan">부산</button>
       <button data-place="daejeon">대전</button>
       <button data-place="gwangju">광주</button>
@@ -21,11 +32,10 @@
       <button data-place="ulleung">울릉도</button>
       <button data-place="dokdo">독도</button>
       <button data-place="baengnyeong">백령도</button>
-    </nav>
-    <button class="layer-toggle" id="layers-toggle" type="button" aria-expanded="false" aria-controls="layer-controls"><span class="layers-icon" aria-hidden="true"></span>레이어</button>
-  </header>
-  <aside class="panel layer-panel" id="layer-controls" aria-labelledby="layer-title" hidden>
-    <div class="panel-heading"><h2 id="layer-title">지도 레이어</h2></div>
+    </div>
+  </nav>
+  <aside class="panel layer-panel" id="layer-controls" aria-labelledby="layer-title" popover>
+    <div class="panel-heading"><h2 id="layer-title">레이어</h2><button class="panel-close" type="button" aria-label="레이어 닫기" popovertarget="layer-controls" popovertargetaction="hide">×</button></div>
     <div class="layer-row">
       <label><span class="layer-name">지형<small>Copernicus 30m 추정 지면</small></span><input id="ground" type="checkbox"></label>
       <label class="opacity">투명도 <input id="ground-opacity" type="range" min="0" max="100" value="82" aria-label="도시 지형 투명도"><output id="ground-opacity-value">82%</output></label>
@@ -40,13 +50,17 @@
     </div>
     <label class="option"><input id="slope" type="checkbox">지형 경사 색상</label>
     <div id="slope-legend" hidden>초록 0° · 노랑 15° · 주황 30° · 빨강 45°+</div>
+    <div class="ground-readout" id="ground-readout" hidden><span>중심 지면</span><strong id="ground-height">—</strong></div>
     <div class="layer-actions">
       <button id="selection-open" class="settings-toggle" type="button" aria-expanded="false" aria-controls="selection">건물 선택 목록 (0)</button>
       <button id="settings-toggle" class="settings-toggle" type="button" aria-expanded="false" aria-controls="settings">표시 설정</button>
     </div>
     <div id="settings" hidden>
+      <div class="segmented" id="background-controls" role="group" aria-label="배경지도" hidden><button id="normal" type="button" class="active" aria-pressed="true">일반</button><button id="satellite" type="button" aria-pressed="false">위성</button></div>
+      <label class="pitch-label"><span>기울기</span><output id="pitch-value">40°</output><input id="pitch" type="range" min="0" max="80" value="40" aria-label="지도 기울기"></label>
       <label>표시 품질 <select id="quality"><option value="economy">가볍게</option><option value="balanced" selected>균형</option><option value="sharp">선명하게</option></select></label>
       <p id="status" class="system-status">전국 지도 준비 중</p>
+      <div class="stream-status"><strong id="stream-state">전국 자료 준비 중</strong><p id="stream-detail">3D 타일을 불러오는 중</p></div>
       <pre id="gpu-stats">3D 준비 중</pre>
       <pre id="performance-stats" aria-live="off">성능 측정 준비 중</pre>
       <details id="diagnostics"><summary>자료 표시 진단</summary><pre id="stream-diagnostics"></pre></details>
@@ -54,11 +68,6 @@
       <button id="retry" type="button">자료 다시 불러오기</button>
     </div>
   </aside>
-  <section class="view-controls panel" aria-label="지도 시점">
-    <div class="segmented" id="background-controls" role="group" aria-label="배경지도" hidden><button id="normal" class="active" aria-pressed="true">일반</button><button id="satellite" aria-pressed="false">위성</button></div>
-    <div class="segmented" role="group" aria-label="시점"><button id="flat" aria-pressed="false">2D</button><button id="tilt" class="active" aria-pressed="true">3D</button></div>
-    <label class="pitch-label"><span>기울기</span><output id="pitch-value">40°</output><input id="pitch" type="range" min="0" max="80" value="40" aria-label="지도 기울기"></label>
-  </section>
   <div class="map-tools panel" role="group" aria-label="지도 조작">
     <button id="zoom-in" aria-label="확대">+</button>
     <button id="zoom-out" aria-label="축소">−</button>
@@ -69,10 +78,7 @@
     <div class="panel-heading"><h2 id="selection-title">건물 선택</h2><button id="selection-close" type="button" aria-label="건물 선택 닫기">×</button></div>
     <p id="selection-count"></p><div id="candidates"></div><button id="clear-selection" type="button">선택 모두 해제</button>
   </section>
-  <section class="bottom-card panel" aria-label="지도 표시 상태">
-    <div class="stream-status"><span class="live-dot" aria-hidden="true"></span><strong id="stream-state">전국 자료 준비 중</strong><p id="stream-detail">3D 타일을 불러오는 중</p></div>
-    <div class="ground-readout" id="ground-readout" hidden><span>중심 지면</span><strong id="ground-height">—</strong></div>
-  </section>
+  <!-- preview-metro-legend -->
   <details class="source-note">
     <summary>지도·데이터 출처</summary>
     <p class="source-copy">배경지도와 건물에 OpenStreetMap 자료를 사용합니다. 건물 데이터는 Geofabrik 2026-10-09 추출본을 가공했으며 ODbL 1.0으로 제공합니다. 높이 정보가 없으면 아파트 50m, 일반 건물 12m로 표시합니다. 지형은 Copernicus GLO-30 DSM에서 추정했습니다. 원본 자료가 없는 지형은 표시하지 않습니다. <span id="subway-source" hidden>서울 지하철 높이는 추정 지면과 역 심도로 계산한 근사값입니다.</span></p>
@@ -82,6 +88,6 @@
     </div>
   </details>
   <div id="message" role="status" hidden></div>
-  <script type="module" src="./main.js?v=map-ui"></script>
+  <script type="module" src="./main.js?v=top-toolbar"></script>
 </body>
 </html>

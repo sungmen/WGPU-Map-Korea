@@ -56,9 +56,32 @@ function makeLineChoice(route, onToggle, onOnly) {
   return {row, choice, only};
 }
 
+function updateRouteLegend(legend, routes) {
+  legend.hidden = routes.length === 0;
+  if (routes.length > 3) {
+    const count = document.createElement('li');
+    count.className = 'metro-legend-count';
+    count.textContent = `${routes.length}개 호선`;
+    legend.replaceChildren(count);
+    return;
+  }
+  legend.replaceChildren(...routes.map(route => {
+    const item = document.createElement('li');
+    item.className = 'metro-legend-item';
+    item.title = route.name;
+    const swatch = document.createElement('span');
+    swatch.className = 'metro-legend-swatch';
+    swatch.style.setProperty('--line-color', route.color);
+    swatch.setAttribute('aria-hidden', 'true');
+    item.append(swatch, route.name.replace(/^서울 지하철 /, ''));
+    return item;
+  }));
+}
+
 function connectRoutePicker(picker, routes, params, onChange) {
   const count = picker.querySelector('#metro-picker-count');
-  const trigger = document.querySelector('#metro-trigger-count');
+  const legend = picker.ownerDocument.querySelector('#metro-legend');
+  const trigger = picker.ownerDocument.querySelector('#metro-toggle');
   const all = picker.querySelector('#metro-select-all');
   const none = picker.querySelector('#metro-clear');
   const groups = picker.querySelector('#metro-lines');
@@ -66,11 +89,15 @@ function connectRoutePicker(picker, routes, params, onChange) {
   const lines = new Map(), sections = new Map(), regionButtons = new Map(), routesByRegion = new Map();
   let selected = initialRoutes(routes, params);
 
+  picker.addEventListener('beforetoggle', event => {
+    trigger.setAttribute('aria-expanded', String(event.newState === 'open'));
+  });
+
   function update() {
-    const single = selected.size === 1 ? routes.find(route => selected.has(route.id)) : null;
+    const visible = routes.filter(route => selected.has(route.id));
+    const single = visible.length === 1 ? visible[0] : null;
     count.textContent = `${selected.size}개 호선 표시 중`;
-    trigger.textContent = single?.name ?? (selected.size === routes.length
-      ? `전체 ${routes.length}개 호선` : selected.size ? `${selected.size}개 호선 표시` : '호선 표시 꺼짐');
+    updateRouteLegend(legend, visible);
     all.disabled = selected.size === routes.length;
     none.disabled = selected.size === 0;
     for (const [id, {choice, only}] of lines) {

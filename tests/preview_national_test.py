@@ -119,7 +119,13 @@ class PreviewMetroTest(unittest.TestCase):
         self.assertEqual(json.loads(catalog_json), [dict(daegu_1, network="대구 도시철도"),
                                                    subway_2, dict(subway_8, network="수도권 전철")])
         self.assertEqual(get("/preview-national-metro.css")[:2], (200, "text/css; charset=utf-8"))
-        self.assertIn(b'popover aria-labelledby="metro-picker-title"', get("/beta_3/")[2])
+        html = get("/beta_3/")[2].decode()
+        toolbar = html.split('<div class="toolbar-actions">', 1)[1].split('</div>', 1)[0]
+        self.assertIn('popovertarget="metro-picker" aria-label="도시철도 호선 선택"', toolbar)
+        self.assertIn('aria-controls="metro-picker" aria-expanded="false">호선</button>', toolbar)
+        self.assertIn('popover aria-labelledby="metro-picker-title"', html)
+        self.assertIn('<button data-place="jamsil" data-region="서울">잠실</button>', html)
+        self.assertLess(html.index('id="metro-legend"'), html.index('<details class="source-note">'))
 
         endpoint = "/local-metro.geojson"
         status, content_type, raw = get(endpoint)

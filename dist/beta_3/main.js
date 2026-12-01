@@ -29,8 +29,12 @@ const base=new URL(dataset+'/',new URL(deployment.dataBase,import.meta.url)).hre
 const opacity={ground:.18,buildings:.92,subway:1};
 const layerVisibility=Object.fromEntries(mapLayerIds.map(id=>[id,$('#'+id).checked]));
 const subwayLayer=$('#subway-layer');
+const layerToggle=$('#layers-toggle'),layerPanel=$('#layer-controls');
+const placeToggle=$('#place-toggle'),regionPicker=$('#region-picker');
+const placeButtons=[...regionPicker.querySelectorAll('[data-place]')];
 let module,wasmReady,runtime,atlas,stream,renderer,manifest,loadPromise,loadController,dataError,quality='balanced',matrix=null,streamTimer,noticeTimer;
 let closed=false,mapReady=false,candidates=[],renderMisses=0,background='normal',slope=$('#slope').checked;
+let selectionReturnFocus;
 const viewTrace=[];
 const camera=createFrameCamera();
 const reduced=matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -178,20 +182,43 @@ const startup=connectNationalStartup({map,isClosed:()=>closed,
   complete(){updateStreams();map.triggerRepaint();},
   onError(error){notice('입체 지도 레이어를 준비하지 못했습니다. 페이지를 다시 열어 주세요.');console.error('Korea startup:',error);}
 });
-const placeButtons=document.querySelectorAll('[data-place]');
 function setActivePlace(place){
   for(const button of placeButtons){
     const active=button.dataset.place===place;
     button.classList.toggle('active',active);
     button.setAttribute('aria-pressed',String(active));
   }
+  const selected=placeButtons.find(button=>button.dataset.place===place);
+  $('#place-name').textContent=selected?.textContent??(place?'전국':'내 위치');
+  const parent=$('#place-parent');
+  parent.textContent=selected?.dataset.region??'';
+  parent.parentElement.hidden=!parent.textContent;
 }
 setActivePlace(initialPlace);
+for(const [picker,trigger] of [[regionPicker,placeToggle],[layerPanel,layerToggle]]){
+  listen(picker,'beforetoggle',event=>trigger.setAttribute('aria-expanded',String(event.newState==='open')));
+}
 function syncCameraControls(){const pitch=Math.round(map.getPitch());$('#pitch').value=String(pitch);$('#pitch-value').value=pitch+'°';for(const [id,active]of[['flat',pitch<1],['tilt',pitch>=1]]){$('#'+id).classList.toggle('active',active);$('#'+id).setAttribute('aria-pressed',String(active));}}
 syncCameraControls();
 map.on('move',()=>{if(closed)return;camera.invalidate();syncCameraControls();scheduleStreams();});
 map.on('moveend',()=>{metrics.resetMovement();camera.invalidate();scheduleStreams();});map.on('resize',()=>{camera.invalidate();resize();scheduleStreams();});
-map.on('click',event=>{if(!ready()||!stream||!layerVisibility.buildings)return;candidates=stream.pick(event.point.x,event.point.y,map.getCanvas().clientWidth,map.getCanvas().clientHeight);if(!candidates.length){notice('입체 건물을 누르면 선택할 수 있습니다. 지붕 형태가 보이면 조금 더 확대해 주세요.');return;}const first=candidates[0];if(runtime.toggle_selection(first.globalId))selectedInfo.set(first.globalId,first);else selectedInfo.delete(first.globalId);stream.syncSelection();setSelectionOpen(true);showSelection();map.triggerRepaint();});
+map.on('click',event=>{
+  if(!ready()||!stream||!layerVisibility.buildings)return;
+  const mapCanvas=map.getCanvas();
+  candidates=stream.pick(event.point.x,event.point.y,mapCanvas.clientWidth,mapCanvas.clientHeight);
+  if(!candidates.length){
+    notice('입체 건물을 누르면 선택할 수 있습니다. 지붕 형태가 보이면 조금 더 확대해 주세요.');
+    return;
+  }
+  const first=candidates[0];
+  if(runtime.toggle_selection(first.globalId))selectedInfo.set(first.globalId,first);
+  else selectedInfo.delete(first.globalId);
+  stream.syncSelection();
+  selectionReturnFocus=mapCanvas;
+  setSelectionOpen(true);
+  showSelection();
+  map.triggerRepaint();
+});
 map.on('error',event=>{if(!closed)console.error('Korea map:',event.error);});
 for(const id of mapLayerIds){
   listen($('#'+id),'change',event=>{layerVisibility[id]=event.target.checked;updateStreams();});
@@ -207,6 +234,7 @@ for(const type of ['normal','satellite'])listen($('#'+type),'click',()=>applyBac
 for(const button of placeButtons)listen(button,'click',()=>{
   const place=button.dataset.place;
   setActivePlace(place);
+  regionPicker.hidePopover();
   setSelectionOpen(false);
   map.easeTo({...PLACES[place],duration:reduced?0:800});
 });
@@ -279,19 +307,17 @@ async function locateUser() {
 }
 
 listen(locateButton, 'click', locateUser);
-listen($('#selection-close'),'click',()=>{setSelectionOpen(false);if(!$('#layer-controls').hidden)$('#selection-open').focus();});
-listen($('#selection-open'),'click',()=>{showSelection();setSelectionOpen(true);$('#selection-close').focus();});
+listen($('#selection-close'),'click',()=>{setSelectionOpen(false);selectionReturnFocus?.focus({preventScroll:true});});
+listen($('#selection-open'),'click',()=>{
+  layerPanel.hidePopover();
+  selectionReturnFocus=layerToggle;
+  showSelection();
+  setSelectionOpen(true);
+  $('#selection-close').focus();
+});
 listen($('#clear-selection'),'click',()=>{runtime?.clear_selection();selectedInfo.clear();stream?.syncSelection();showSelection();map.triggerRepaint();});
 listen($('#settings-toggle'),'click',()=>{const hidden=!$('#settings').hidden;$('#settings').hidden=hidden;$('#settings-toggle').setAttribute('aria-expanded',String(!hidden));updateStatus();});
 listen($('#diagnostics'),'toggle',updateStatus);
-const layerToggle=$('#layers-toggle'),layerPanel=$('#layer-controls'),compactLayout=matchMedia('(max-width: 700px)');
-function setLayerPanelOpen(open){
-  layerPanel.hidden=!open;
-  layerToggle.setAttribute('aria-expanded',String(open));
-}
-setLayerPanelOpen(!compactLayout.matches);
-listen(compactLayout,'change',event=>setLayerPanelOpen(!event.matches));
-listen(layerToggle,'click',()=>setLayerPanelOpen(layerPanel.hidden));
 function applyQuality(value){
   if(!QUALITY_PRESETS[value])return;
   quality=value;
