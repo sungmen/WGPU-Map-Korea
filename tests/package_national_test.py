@@ -24,7 +24,8 @@ export_spec.loader.exec_module(exporter)
 
 class NationalPackageTest(unittest.TestCase):
     data_base = "https://example.org/maps/"
-    tile = b"fixture payload"
+    raw_tile = b"fixture payload"
+    tile = gzip.compress(raw_tile, mtime=0)
 
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
@@ -51,6 +52,7 @@ class NationalPackageTest(unittest.TestCase):
             return dict(url=name, **{size_key: len(data), hash_key: hashlib.sha256(data).hexdigest()})
 
         payload = descriptor("tile.gz", self.tile, "compressedByteLength", "sha256")
+        payload.update(byteLength=len(self.raw_tile), uncompressedSha256=hashlib.sha256(self.raw_tile).hexdigest())
 
         def node(name, key, children):
             page = dict(key=key, datasetId=dataset, children=children, terrain={"mesh": payload})
@@ -141,6 +143,63 @@ class NationalPackageTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Invalid site asset"):
             self.package("--site-only", "--data-base", self.data_base)
         self.assertIn(self.data_base, self.config.read_text())
+
+    def test_rejects_corrupt_or_oversized_data_before_replacing_site(self):
+        source = self.lite_source
+        self.write_dataset(source, package.LITE_DATASET)
+        self.package()
+        bundled = self.root / "out/data/korea" / package.LITE_DATASET
+        raw_root = (source / "root.json").read_bytes()
+        raw_manifest = (source / "manifest.json").read_bytes()
+
+        for problem, message in [("raw hash", "uncompressed integrity"),
+                                 ("raw length", "uncompressed integrity"),
+                                 ("gzip", "gzip integrity"),
+                                 ("gzip padding", "gzip integrity"),
+                                 ("gzip member", "gzip integrity"),
+                                 ("page limit", "Invalid dataset file size")]:
+            with self.subTest(problem=problem):
+                page = json.loads(raw_root)
+                manifest = json.loads(raw_manifest)
+                payload = page["terrain"]["mesh"]
+                compressed = self.tile
+                if problem == "raw hash":
+                    payload["uncompressedSha256"] = "0" * 64
+                elif problem == "raw length":
+                    payload["byteLength"] = 1
+                elif problem in ("gzip", "gzip padding", "gzip member"):
+                    compressed = {
+                        "gzip": b"incompatible compressed tile",
+                        "gzip padding": self.tile + b"\x00",
+                        "gzip member": self.tile + gzip.compress(b"", mtime=0),
+                    }[problem]
+                    payload.update(compressedByteLength=len(compressed), sha256=hashlib.sha256(compressed).hexdigest())
+                data = json.dumps(page).encode()
+                manifest["roots"][0].update(pageBytes=len(data), pageSha256=hashlib.sha256(data).hexdigest())
+                if problem == "page limit":
+                    manifest["roots"][0]["pageBytes"] = package.MAX_NODE_BYTES + 1
+                (source / "tile.gz").write_bytes(compressed)
+                (source / "root.json").write_bytes(data)
+                (source / "manifest.json").write_text(json.dumps(manifest))
+
+                with self.assertRaisesRegex(ValueError, message):
+                    self.package()
+                self.assertEqual((bundled / "tile.gz").read_bytes(), self.tile)
+
+    def test_output_manifest_keeps_browser_size_limit(self):
+        self.write_dataset(self.lite_source, package.LITE_DATASET)
+        self.package()
+        manifest_path = self.lite_source / "manifest.json"
+        manifest = json.loads(manifest_path.read_bytes())
+        manifest["padding"] = ""
+        overhead = len(json.dumps(manifest, separators=(",", ":")))
+        manifest["padding"] = "x" * (package.MAX_MANIFEST_BYTES - overhead)
+        manifest_path.write_text(json.dumps(manifest, separators=(",", ":")))
+
+        with self.assertRaisesRegex(ValueError, "Packaged dataset manifest exceeds its size limit"):
+            self.package()
+        bundled = self.root / "out/data/korea" / package.LITE_DATASET
+        self.assertNotIn("padding", json.loads((bundled / "manifest.json").read_bytes()))
 
     def test_explicit_full_and_source_inference(self):
         self.write_dataset(self.lite_source, package.LITE_DATASET)

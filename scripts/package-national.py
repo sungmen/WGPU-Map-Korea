@@ -1,23 +1,27 @@
 """Prepare the deployable site and the data actually reachable from its manifest."""
 import argparse
 import fcntl
-import gzip
 import hashlib
 import json
 import re
 import shutil
 import subprocess
 import tempfile
+import zlib
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from lib.national_coverage import COVERAGE_PATH, coverage_record, encode_coverage
+from lib.national_coverage import COVERAGE_PATH, MAX_NODE_BYTES, coverage_record, encode_coverage
 
 ROOT = Path(__file__).resolve().parents[1]
 LITE_DATASET = "korea-261009-pages-shared-v1"
 FULL_DATASET = "korea-261009-footprint-v3"
 APARTMENT_IDS = "apartment-ids.json.gz"
 MAX_APARTMENT_IDS_BYTES = 4 * 1024 * 1024
+MAX_MANIFEST_BYTES = 256 * 1024
+MAX_PAYLOAD_BYTES = 4 * 1024 * 1024
+MAX_COMPRESSED_PAYLOAD_BYTES = MAX_PAYLOAD_BYTES + 65536
+UNSPECIFIED_SIZE = object()
 SEARCH_INDEX = "search/index.json"
 SEARCH_SHARD_BYTES = 4 * 1024 * 1024
 
@@ -31,6 +35,20 @@ def default_source(dataset):
 def write_json(path, value):
     path.write_text(json.dumps(value, ensure_ascii=False, separators=(",", ":")) + "\n",
                     encoding="utf-8")
+
+
+def read_gzip_payload(path, max_bytes):
+    # DecompressionStream accepts one gzip member with no trailing bytes.
+    decoder = zlib.decompressobj(16 + zlib.MAX_WBITS)
+    try:
+        raw = decoder.decompress(path.read_bytes(), max_bytes + 1)
+    except zlib.error as error:
+        raise ValueError(f"Dataset gzip integrity mismatch: {path.name}") from error
+    if len(raw) > max_bytes:
+        raise ValueError(f"Dataset uncompressed integrity mismatch or size limit exceeded: {path.name}")
+    if not decoder.eof or decoder.unused_data or decoder.unconsumed_tail:
+        raise ValueError(f"Dataset gzip integrity mismatch: {path.name}")
+    return raw
 
 
 def package_search(source, destination, sources_url, save):
@@ -57,8 +75,7 @@ def package_search(source, destination, sources_url, save):
                 or not 0 < entry["compressedByteLength"] <= SEARCH_SHARD_BYTES + 65536):
             raise ValueError("Invalid search shard descriptor")
         save(entry["url"], entry["compressedByteLength"], entry["sha256"], SEARCH_SHARD_BYTES + 65536)
-        with gzip.open(destination / entry["url"], "rb") as stream:
-            raw = stream.read(SEARCH_SHARD_BYTES + 1)
+        raw = read_gzip_payload(destination / entry["url"], entry["byteLength"])
         if len(raw) != entry["byteLength"] or hashlib.sha256(raw).hexdigest() != entry["uncompressedSha256"]:
             raise ValueError("Search shard integrity mismatch")
         records = json.loads(raw)
@@ -76,7 +93,11 @@ def package_search(source, destination, sources_url, save):
 
 def package_data(source, data_root, expected_dataset):
     source = source.resolve(strict=True)
-    manifest = json.loads((source / "manifest.json").read_bytes())
+    with (source / "manifest.json").open("rb") as stream:
+        raw_manifest = stream.read(MAX_MANIFEST_BYTES + 1)
+    if len(raw_manifest) > MAX_MANIFEST_BYTES:
+        raise ValueError("Dataset manifest exceeds its size limit")
+    manifest = json.loads(raw_manifest)
     dataset = manifest["datasetId"]
     if dataset not in (LITE_DATASET, FULL_DATASET) or not manifest["roots"]:
         raise ValueError("Expected a supported national footprint manifest with roots")
@@ -85,6 +106,7 @@ def package_data(source, data_root, expected_dataset):
     destination = data_root / dataset
     destination.mkdir(parents=True)
     files = {}
+    verified_payloads = {}
 
     def descriptors(obj):
         if isinstance(obj, list):
@@ -108,29 +130,54 @@ def package_data(source, data_root, expected_dataset):
         path = path.lower()
         return path in subway_paths or "subway" in path.split("/")
 
-    def save(path, size=None, digest=None, max_bytes=None):
+    def save(path, size=UNSPECIFIED_SIZE, digest=None, max_bytes=None):
         if not re.fullmatch(r"[A-Za-z0-9_./-]+", path) or any(
                 part in ("", ".", "..") for part in path.split("/")):
             raise ValueError(f"Invalid dataset path: {path}")
         if is_subway_path(path):
             raise ValueError(f"Subway data cannot be packaged: {path}")
+        has_size = size is not UNSPECIFIED_SIZE
+        if has_size and (type(size) is not int or size < 1 or (max_bytes is not None and size > max_bytes)):
+            raise ValueError(f"Invalid dataset file size: {path}")
+        if has_size and (not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest)):
+            raise ValueError(f"Invalid dataset file hash: {path}")
+        limit = size if has_size else max_bytes
         if path not in files:
             src = (source / path).resolve(strict=True)
             if not src.is_relative_to(source):
                 raise ValueError(f"File outside dataset: {path}")
             if is_subway_path(src.relative_to(source).as_posix()):
                 raise ValueError(f"Subway data cannot be packaged: {path}")
-            if max_bytes is not None and src.stat().st_size > max_bytes:
-                raise ValueError(f"Dataset file exceeds its size limit: {path}")
-            raw = src.read_bytes()
+            if limit is not None and src.stat().st_size > limit:
+                raise ValueError(f"Dataset integrity mismatch or size limit exceeded: {path}")
+            with src.open("rb") as stream:
+                raw = stream.read() if limit is None else stream.read(limit + 1)
+            if limit is not None and len(raw) > limit:
+                raise ValueError(f"Dataset integrity mismatch or size limit exceeded: {path}")
             files[path] = dict(url=path, byteLength=len(raw), sha256=hashlib.sha256(raw).hexdigest())
             target = destination / path
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(raw)
         record = files[path]
-        if ((size is not None and record["byteLength"] != size) or
-                (digest is not None and record["sha256"] != digest)):
+        if ((max_bytes is not None and record["byteLength"] > max_bytes) or
+                (has_size and (record["byteLength"] != size or record["sha256"] != digest))):
             raise ValueError(f"Dataset integrity mismatch: {path}")
+
+    def save_payload(entry):
+        path, raw_size, raw_digest = entry["url"], entry["byteLength"], entry["uncompressedSha256"]
+        if (type(raw_size) is not int or not 0 < raw_size <= MAX_PAYLOAD_BYTES or
+                not isinstance(raw_digest, str) or not re.fullmatch(r"[0-9a-f]{64}", raw_digest)):
+            raise ValueError(f"Invalid uncompressed payload descriptor: {path}")
+        save(path, entry["compressedByteLength"], entry["sha256"], MAX_COMPRESSED_PAYLOAD_BYTES)
+        signature = (raw_size, raw_digest)
+        if path in verified_payloads:
+            if verified_payloads[path] != signature:
+                raise ValueError(f"Dataset uncompressed integrity mismatch: {path}")
+            return
+        raw = read_gzip_payload(destination / path, raw_size)
+        if len(raw) != raw_size or hashlib.sha256(raw).hexdigest() != raw_digest:
+            raise ValueError(f"Dataset uncompressed integrity mismatch: {path}")
+        verified_payloads[path] = signature
 
     nodes = list(manifest["roots"])
     visited = set()
@@ -142,13 +189,13 @@ def package_data(source, data_root, expected_dataset):
             raise ValueError(f"Duplicate node key: {key}")
         visited.add(key)
         path = node["url"]
-        save(path, node["pageBytes"], node["pageSha256"])
+        save(path, node["pageBytes"], node["pageSha256"], MAX_NODE_BYTES)
         page = json.loads((destination / path).read_bytes())
         if page["datasetId"] != dataset or page["key"] != key:
             raise ValueError(f"Node {key} does not match manifest: {path}")
         nodes.extend(page.pop("children"))
         for entry in descriptors(page):
-            save(entry["url"], entry["compressedByteLength"], entry["sha256"])
+            save_payload(entry)
         if (record := coverage_record(key, page)) is not None:
             coverage.append(record)
 
@@ -167,8 +214,7 @@ def package_data(source, data_root, expected_dataset):
     manifest.pop("apartmentIds", None)
     if (source / APARTMENT_IDS).exists():
         save(APARTMENT_IDS, max_bytes=MAX_APARTMENT_IDS_BYTES + 65536)
-        with gzip.open(destination / APARTMENT_IDS, "rb") as stream:
-            apartment_ids = stream.read(MAX_APARTMENT_IDS_BYTES + 1)
+        apartment_ids = read_gzip_payload(destination / APARTMENT_IDS, MAX_APARTMENT_IDS_BYTES)
         if not 0 < len(apartment_ids) <= MAX_APARTMENT_IDS_BYTES:
             raise ValueError("Apartment ID data exceeds its size limit or is empty")
         groups = json.loads(apartment_ids)
@@ -188,6 +234,8 @@ def package_data(source, data_root, expected_dataset):
     shutil.copyfile(ROOT / "dist/beta_3/DATA-LICENSE.txt", destination / "DATA-LICENSE.txt")
     for path in ("manifest.json", "DATA-LICENSE.txt"):
         raw = (destination / path).read_bytes()
+        if path == "manifest.json" and len(raw) > MAX_MANIFEST_BYTES:
+            raise ValueError("Packaged dataset manifest exceeds its size limit")
         files[path] = dict(url=path, byteLength=len(raw), sha256=hashlib.sha256(raw).hexdigest())
     write_json(destination / "files.json", dict(datasetId=dataset, licenseUrl="DATA-LICENSE.txt",
                                                 files=[files[k] for k in sorted(files)]))
