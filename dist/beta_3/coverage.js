@@ -1,4 +1,4 @@
-import {DatasetRequestError,decodePayload,fetchCompressed,fetchPage} from './resources.js?v=measurement';
+import {DatasetRequestError,decodePayload,fetchCompressed,fetchPage} from './resources.js?v=stream-validation';
 
 const MODES = ['buildings', 'terrain'];
 const LABELS = {buildings: '건물', terrain: '지형'};

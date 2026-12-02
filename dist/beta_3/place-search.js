@@ -1,4 +1,4 @@
-import {decodePayload, fetchCompressed, fetchPage, validateDescriptor} from './resources.js?v=measurement';
+import {decodePayload, fetchCompressed, fetchPage, validateDescriptor} from './resources.js?v=stream-validation';
 
 const indexPath = 'search/index.json';
 const publicTypes = new Set(['building', 'address']);

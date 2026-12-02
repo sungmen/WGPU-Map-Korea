@@ -3,16 +3,16 @@ import * as maplibre from '../vendor/maplibre-gl.mjs';
 import {skyAt} from '../sky.js';
 import {QUALITY_PRESETS,qualityDimensions} from '../quality.js';
 import {createRendererLifecycle} from '../renderer-lifecycle.js';
-import {createNationalStream} from './stream.js?v=measurement';
-import {fetchPage,loadApartmentIds} from './resources.js?v=measurement';
+import {createNationalStream} from './stream.js?v=stream-validation';
+import {fetchPage,loadApartmentIds} from './resources.js?v=stream-validation';
 import {createNationalMetrics} from './performance.js';
 import {createFrameCamera} from './camera-frame.js';
-import {connectNationalStartup,createReadyFrameHandler,disposeNationalDataset,prepareNationalDataset} from './startup.js?v=measurement';
+import {connectNationalStartup,createReadyFrameHandler,disposeNationalDataset,prepareNationalDataset} from './startup.js?v=stream-validation';
 import {createMapControlSync,mapLayerIds} from './control-sync.js?v=map-sharing';
-import {connectPlaceSearch,createPlaceSearch} from './place-search.js?v=measurement';
+import {connectPlaceSearch,createPlaceSearch} from './place-search.js?v=stream-validation';
 import {MAP_VIEW_LIMITS,createMapClickMode,inMapBounds,makeViewLink,readViewLink} from './map-view-link.js';
 import {buildingDetails,createDetailList} from './feature-details.js';
-import {connectMeasurement} from './measurement.js';
+import {connectMeasurement} from './measurement.js?v=stream-validation';
 const $=s=>document.querySelector(s),scope=new AbortController(),listen=(target,type,fn)=>target.addEventListener(type,fn,{signal:scope.signal});
 const PLACES={
   korea:{center:[127.6,35.95],zoom:7.2,pitch:40,bearing:0},
@@ -72,7 +72,7 @@ const coverageControls=$('#coverage-controls'),coveragePanelStatus=$('#coverage-
 listen(coverageControls,'change',()=>{
   if(coverageModule||!coverageControls.querySelector('input:checked'))return;
   coveragePanelStatus.textContent='3D 자료 범위를 준비하는 중';
-  coverageModule=import('./coverage.js?v=measurement').then(({connectCoverage})=>{
+  coverageModule=import('./coverage.js?v=stream-validation').then(({connectCoverage})=>{
     if(closed)return;
     connectCoverage({map,controls:coverageControls,legend:$('#coverage-legend'),status:$('#coverage-status'),
       panelStatus:coveragePanelStatus,key:$('#coverage-key'),retry:$('#coverage-retry'),base,dataset,
@@ -87,8 +87,8 @@ listen(coverageControls,'change',()=>{
 function notice(text){if(closed)return;clearTimeout(noticeTimer);$('#message').textContent=text;$('#message').hidden=false;noticeTimer=setTimeout(()=>{$('#message').hidden=true;},8000);}
 function resize(){if(closed)return;const target=map.getCanvas(),size=qualityDimensions(target.width,target.height,QUALITY_PRESETS[quality].scale,renderer?.max_texture_dimension()??8192);if(canvas.width!==size.width||canvas.height!==size.height){canvas.width=size.width;canvas.height=size.height;renderer?.resize(size.width,size.height);}}
 async function ensureWasm(){
-  module??=await import('../pkg/korea_map.js?v=korea-scene-recovery');
-  wasmReady??=module.default({module_or_path:new URL('../pkg/korea_map_bg.wasm?v=korea-scene-recovery',import.meta.url)}).catch(error=>{wasmReady=null;throw error;});
+  module??=await import('../pkg/korea_map.js?v=stream-validation');
+  wasmReady??=module.default({module_or_path:new URL('../pkg/korea_map_bg.wasm?v=stream-validation',import.meta.url)}).catch(error=>{wasmReady=null;throw error;});
   await wasmReady;scope.signal.throwIfAborted();return module;
 }
 function ready(){if(!renderer||lifecycle.state!=='ready')return false;if(renderer.is_device_lost()){void lifecycle.recover().catch(()=>{});return false;}return true;}
@@ -165,13 +165,12 @@ function updateStatus(){
   $('#ground-readout').hidden=!showGround;
   const height=showGround?atlas?.sample_ground(center.lng,center.lat):null;
   $('#ground-height').textContent=height==null?'—':Math.round(height)+' m';
-  if(renderer&&lifecycle.state==='ready'){
+  if(renderer&&lifecycle.state==='ready'&&!$('#settings').hidden&&layerPanel.matches(':popover-open')){
     const gpu=renderer.stats(),usage=runtime?JSON.parse(runtime.usage_json()):null;
     $('#gpu-stats').textContent=`${gpu[5]}× MSAA · ${canvas.width} × ${canvas.height}\n제출 작업 ${gpu[2].toLocaleString()} / 2,000,000\nGPU 형상·인덱스 ${(gpu[0]/1048576).toFixed(1)} MiB\n활성 ${gpu[4]} / 보관 ${gpu[3]}타일\n동시 요청 ${usage?.network??0}/4 · 디코딩 ${usage?.decode??0}/1\n선택·LOD·자원 예산: Rust`;
     $('#performance-stats').textContent=metrics.describe({gpu,usage,wasm:module.wasm_memory_bytes()});
-    // Build the camera trace text only while the diagnostic drawer is open.
-    // Streaming notifications otherwise allocate a large hidden JSON string.
-    $('#stream-diagnostics').textContent=$('#diagnostics').open&&!$('#settings').hidden?
+    // Build diagnostic text only when its controls can be seen.
+    $('#stream-diagnostics').textContent=$('#diagnostics').open?
       JSON.stringify({view:view(),renderNodes:plan?.renderNodes,blocked:plan?.blocked,usage,
         submittedWork:stats?.admission?.submittedWork,footprintCpuOwnedBytes:stats?.footprintCpuOwnedBytes,
         lodTransitions:stats?.admission?.transitions,lodTransitionCount:stats?.admission?.transitionCount,viewTrace},null,2):'';
@@ -250,6 +249,7 @@ else setActivePlace(initialPlace);
 for(const [picker,trigger] of [[regionPicker,placeToggle],[layerPanel,layerToggle]]){
   listen(picker,'beforetoggle',event=>trigger.setAttribute('aria-expanded',String(event.newState==='open')));
 }
+listen(layerPanel,'toggle',event=>{if(event.newState==='open')updateStatus();});
 const pinToggle=$('#pin-toggle'),pinClear=$('#pin-clear'),mapShell=$('#map-shell');
 let pin,pinMarker,pinPlacement=false;
 function setMapPin(result){

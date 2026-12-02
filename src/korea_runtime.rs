@@ -1782,14 +1782,16 @@ impl KoreaRuntime {
             }
             keys.push(resource.spec.key.clone());
         }
+        let has_selection = !self.selected.is_empty();
         keys.sort_by(|a, b| {
             let selected = |key: &String| {
-                self.candidates.get(key).is_some_and(|chunk| {
-                    chunk
-                        .candidates
-                        .iter()
-                        .any(|candidate| self.selected.contains(&candidate.meta.global_id))
-                })
+                has_selection
+                    && self.candidates.get(key).is_some_and(|chunk| {
+                        chunk
+                            .candidates
+                            .iter()
+                            .any(|candidate| self.selected.contains(&candidate.meta.global_id))
+                    })
             };
             selected(b)
                 .cmp(&selected(a))
@@ -2026,9 +2028,12 @@ impl KoreaRuntime {
     }
 
     fn start_requests(&mut self, wanted: &BTreeSet<String>) -> Vec<Request> {
-        let active = self.usage().network;
-        let count = self.limits.network.saturating_sub(active);
-        let mut transient = self.usage().transient_bytes;
+        let usage = self.usage();
+        let count = self.limits.network.saturating_sub(usage.network);
+        if count == 0 {
+            return Vec::new();
+        }
+        let mut transient = usage.transient_bytes;
         let mut requests = Vec::new();
         for r in self
             .resources
@@ -2141,6 +2146,9 @@ impl KoreaRuntime {
     }
 
     fn discard_inactive_budget_blocks(&mut self, view: &View) {
+        if self.budget_needs.is_empty() {
+            return;
+        }
         let usage = self.usage();
         let discard = self
             .budget_needs

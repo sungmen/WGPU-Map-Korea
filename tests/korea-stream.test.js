@@ -205,6 +205,33 @@ test('change observers receive the final plan and building counts after the last
   assert.equal(last.plan,h.stream.stats.plan,'no hidden update should make the observer immediately stale');
 });
 
+test('simultaneous download completions share one plan before decoding starts',async t=>{
+  const gate=deferred();
+  const h=harness(t,{subwayCount:4,async payloadDownload({bytes}){await gate.promise;return bytes.slice();}});
+  h.stream.update({...h.data.view,ground:false,buildings:false,subway:true});
+  assert.equal(h.downloads.length,4);
+  gate.resolve();
+  await h.until(()=>h.stream.stats.pending===0&&h.stream.stats.resourceCount===4,'all bundles decoded');
+  const calls=h.runtimeCalls.map(([name])=>name);
+  const completed=calls.indexOf('mark_downloaded'),decoding=calls.indexOf('begin_decode');
+  assert.deepEqual(calls.slice(completed,decoding).filter(name=>name==='mark_downloaded'||name==='plan_view_json'),
+    [...Array(4).fill('mark_downloaded'),'plan_view_json']);
+  assert.equal(h.stream.stats.plan.renderResources.length,4);
+});
+
+test('dispose before a queued I/O update never replans on the freed runtime',async t=>{
+  const gate=deferred();
+  const h=harness(t,{subwayCount:1,async payloadDownload({bytes}){await gate.promise;return bytes.slice();},
+    runtimeCall(name){if(name==='mark_downloaded')queueMicrotask(()=>h.dispose());}});
+  h.stream.update({...h.data.view,ground:false,buildings:false,subway:true});
+  gate.resolve();
+  await flush();
+  const calls=h.runtimeCalls.map(([name])=>name);
+  assert.equal(calls.at(-1),'mark_downloaded');
+  assert.equal(h.stream.stats.pending,0);
+  assert.equal(h.errors.length,0);
+});
+
 test('national stream submits indexed terrain and removes terrain depth when disabled',async t=>{
   const h=harness(t);await h.load();
   const terrain=h.renderer.events.find(e=>e[0]==='upload'&&e[3]===6);

@@ -1,4 +1,4 @@
-import {createTerrainProfileSampler,MAX_PROFILE_SAMPLES} from './measurement-ground.js';
+import {createTerrainProfileSampler,MAX_PROFILE_SAMPLES} from './measurement-ground.js?v=stream-validation';
 import {inMapBounds} from './map-view-link.js';
 
 const MAX_WAYPOINTS = 24;

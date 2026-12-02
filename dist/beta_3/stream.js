@@ -1,4 +1,4 @@
-import {MIB,fetchPageBytes,fetchCompressed,decodePayload,verifyPageBytes,createSerialDecoder,importMesh} from './resources.js?v=measurement';
+import {MIB,fetchPageBytes,fetchCompressed,decodePayload,verifyPageBytes,createSerialDecoder,importMesh} from './resources.js?v=stream-validation';
 import {applyEstimatedBuildingHeights} from './estimated-buildings.js';
 // The native runtime makes coverage, LOD, admission and budget decisions. This
 // bridge owns asynchronous browser requests and the corresponding WASM handles.
@@ -7,6 +7,7 @@ export function createNationalStream({module,runtime,atlas,base,onChange=()=>{},
   const resources=new Map(),pending=new Map(),decoder=createSerialDecoder();
   const nextId={terrain:100,overview:1000000,detail:2000000,subway:3000000};
   let renderer=null,closed=false,view=null,lastPlan=null,lastAdmission=null,admissionSignature=null,pumping=false,again=false;
+  let ioUpdateQueued=false,ioChangePending=false;
   const ownsRequest=item=>!closed&&pending.get(item.request.key)===item;
   const selected=()=>new Set(JSON.parse(runtime.selection_json()));
   function removeLayer(target,id) {
@@ -43,6 +44,22 @@ export function createNationalStream({module,runtime,atlas,base,onChange=()=>{},
       throw error;
     }
   }
+  function updateAfterIo(changed=false) {
+    ioChangePending ||= changed;
+    if(ioUpdateQueued)return;
+    ioUpdateQueued=true;
+    // Batch completions from the same turn without delaying new transfers to a frame.
+    queueMicrotask(()=>{
+      ioUpdateQueued=false;
+      const notify=ioChangePending;
+      ioChangePending=false;
+      if(closed)return;
+      try {
+        update(view);
+        if(notify&&!closed)onChange();
+      } catch(error){onError(error);}
+    });
+  }
   async function download(item) {
     const {request,controller}=item;
     try {
@@ -65,7 +82,7 @@ export function createNationalStream({module,runtime,atlas,base,onChange=()=>{},
       }
       if(!ownsRequest(item))return;
       item.downloaded=true;
-      runtime.mark_downloaded(request.key);update(view);
+      runtime.mark_downloaded(request.key);updateAfterIo();
     }catch(error){fail(item,error);}
   }
   function fail(item,error) {
@@ -126,7 +143,7 @@ export function createNationalStream({module,runtime,atlas,base,onChange=()=>{},
         markReady(resource);
         resources.set(request.key,resource);owner=null;
       }
-      pending.delete(request.key);item.compressed=null;update(view);if(!closed)onChange();
+      pending.delete(request.key);item.compressed=null;updateAfterIo(true);
     }catch(error){
       // A rejected await may resume after disposal or eviction. Its local owner
       // still belongs here, but runtime/atlas may already be freed or replaced.
