@@ -47,15 +47,20 @@ test('fetches a verified address shard only when searched and reuses it on Pages
   assert.deepEqual(requests, [base + 'search/index.json', base + path]);
 });
 
-test('missing public index still returns local stations only for the local configuration', async t => {
+test('a missing address index leaves configured metro station results available', async t => {
   const base = 'http://localhost/data/korea/test/';
-  t.mock.method(globalThis, 'fetch', async url => url === 'http://localhost/local-stations.json'
-    ? Response.json([['station', 'node/1', '시청', center.lng, center.lat, '수도권 전철']])
-    : new Response(null, {status: 404}));
-  const localSearch = createPlaceSearch({base, presets: [], stationBase: 'http://localhost/', stationFile: 'local-stations.json'});
-  const local = await localSearch('시청역', center, signal());
-  assert.deepEqual(local.results.map(row => row.id), ['node/1']);
-  assert.equal(local.incomplete, true);
+  const requests = [];
+  t.mock.method(globalThis, 'fetch', async url => {
+    requests.push(url);
+    return new Response(null, {status: 404});
+  });
+  const withMetro = createPlaceSearch({base, presets: [], stationRecords: () => [
+    {type: 'station', id: 'node/1', name: '시청', ...center, detail: '수도권 전철'},
+  ]});
+  const results = await withMetro('시청역', center, signal());
+  assert.deepEqual(results.results.map(row => row.id), ['node/1']);
+  assert.equal(results.incomplete, true);
+  assert.deepEqual(requests, [base + 'search/index.json']);
 
   const publicSearch = createPlaceSearch({base, presets: []});
   assert.deepEqual(await publicSearch('시청역', center, signal()), {results: [], incomplete: true});

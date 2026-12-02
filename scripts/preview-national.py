@@ -5,6 +5,7 @@ import re
 from argparse import ArgumentParser
 from collections import defaultdict
 from functools import partial
+from hashlib import sha256
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path, PurePosixPath
 from urllib.parse import parse_qs, unquote, urlsplit
@@ -18,25 +19,9 @@ DATA_FILES = {"sources.json", "quality.json", "apartment-ids.json.gz"}
 MIME = {"js": "text/javascript; charset=utf-8", "html": "text/html; charset=utf-8",
         "css": "text/css; charset=utf-8", "json": "application/geo+json"}
 METRO_PATH = "/local-metro.geojson"
+METRO_NETWORK_PATH = "/data/metro/local-preview/network.geojson"
 METRO_QUERY_LIMIT = 16 * 1024
 METRO_PREVIEW_ROUTES = {"2": "수도권 전철:2", "8": "수도권 전철:8"}
-METRO_TRIGGER = ('<button id="metro-toggle" type="button" class="metro-trigger" popovertarget="metro-picker" '
-                 'aria-label="도시철도 호선 선택" aria-controls="metro-picker" aria-expanded="false">호선</button>')
-METRO_LEGEND = '<ul id="metro-legend" class="metro-legend" aria-label="표시 중인 도시철도 호선" role="list" hidden></ul>'
-METRO_PICKER = """  <section id="metro-picker" class="metro-picker" popover aria-labelledby="metro-picker-title">
-    <header class="metro-picker-header">
-      <div><h2 id="metro-picker-title">도시철도 호선</h2><p id="metro-picker-count" class="metro-picker-count" role="status"></p></div>
-      <button type="button" class="metro-picker-close" popovertarget="metro-picker" popovertargetaction="hide" aria-label="호선 선택 닫기">×</button>
-    </header>
-    <div id="metro-regions" class="metro-regions" role="group" aria-label="도시철도 권역"></div>
-    <div class="metro-actions">
-      <button type="button" id="metro-select-all">전체 선택</button>
-      <button type="button" id="metro-clear">모두 해제</button>
-    </div>
-    <div id="metro-lines" class="metro-lines"></div>
-    <p id="metro-error" class="metro-error" role="status" hidden></p>
-  </section>
-"""
 
 
 def edit_once(text, before, after):
@@ -95,7 +80,8 @@ def station_route_details(route):
 
 class MetroData:
     def __init__(self, rail):
-        self.metadata = json.loads(rail.read_bytes())
+        self.raw = rail.read_bytes()
+        self.metadata = json.loads(self.raw)
         self.features = []
         self.catalog = {}
         for feature in self.metadata.pop("features"):
@@ -196,22 +182,15 @@ def preview_files(out, dataset, metro):
             manifest["coverageError"] = True
             print(f"Local coverage index unavailable: {error}", flush=True)
     config = {"dataBase": "../data/korea/", "defaultDataset": dataset.name, "subway": False, "satellite": None,
-              "stationSearchFile": "local-stations.json"}
+              "metro": {"path": ".." + METRO_NETWORK_PATH, "byteLength": len(metro.raw), "sha256": sha256(metro.raw).hexdigest()}}
 
     app = out / "beta_3"
     html = (app / "index.html").read_text(encoding="utf-8")
-    html = edit_once(html, '<!-- preview-metro-trigger -->', METRO_TRIGGER)
-    html = edit_once(html, '<!-- preview-metro-legend -->', METRO_LEGEND)
-    html = edit_once(html, '</head>', '  <link rel="stylesheet" href="/preview-national-metro.css">\n</head>')
-    html = edit_once(html, '</body>', METRO_PICKER + '</body>')
     daejeon_button = '<button data-place="daejeon">대전</button>'
     html = edit_once(html, daejeon_button, daejeon_button + '\n'
                      '      <button data-place="daegu">대구</button>\n'
                      '      <button data-place="dogok" data-region="서울">도곡로</button>\n'
                      '      <button data-place="jamsil" data-region="서울">잠실</button>')
-    terrain_note = '원본 자료가 없는 지형은 표시하지 않습니다.'
-    html = edit_once(html, terrain_note, terrain_note +
-                     ' 도시철도 선로와 역 위치, 호선별 색상은 OpenStreetMap 자료를 사용합니다.')
     source = (app / "main.js").read_text(encoding="utf-8")
     source = edit_once(source, 'const PLACES={',
                        'const PLACES={\n'
@@ -220,22 +199,13 @@ def preview_files(out, dataset, metro):
                        '  daegu:{center:[128.6014,35.8714],zoom:14.8,pitch:40,bearing:-20},')
     source = edit_once(source, 'gwangju:{center:[126.8526,35.1595],',
                        'gwangju:{center:[126.84864,35.14677],')
-    line = 'map.addControl(new maplibre.ScaleControl'
-    catalog = json.dumps(list(metro.catalog.values()), ensure_ascii=False, separators=(",", ":"))
-    source = edit_once(source, line, f"const metroRoutes={catalog};\n"
-                       "const inspectMetroStation=installMetroOverlay(map,maplibre,document.querySelector('#metro-picker'),osmCredit,metroRoutes,params,mapClickMode.canInspect);\n"
-                       + line)
-    building_click = "if(!mapClickMode.canInspect(event))return;"
-    source = edit_once(source, building_click, building_click +
-                       "\n  if(inspectMetroStation(event))return;")
-    source = "import {installMetroOverlay} from '/preview-national-metro.js';\n" + source
     return {
         **coverage_response,
         "/beta_3/deployment.js": (MIME["js"], ("export const deployment=" + json.dumps(config) + ";\n").encode()),
         "/beta_3/index.html": (MIME["html"], html.encode()),
         "/beta_3/main.js": (MIME["js"], source.encode()),
-        "/preview-national-metro.js": (MIME["js"], (SCRIPT_DIR / "preview-national-metro.js").read_bytes()),
-        "/preview-national-metro.css": (MIME["css"], (SCRIPT_DIR / "preview-national-metro.css").read_bytes()),
+        METRO_NETWORK_PATH: (MIME["json"], metro.raw),
+        # These view endpoints remain available to local inspection tools.
         "/local-stations.json": ("application/json; charset=utf-8", metro.station_search()),
         METRO_PATH: (MIME["json"], metro.display()),
         **{f"/local-metro-{line}.geojson": (MIME["json"], metro.display({route_id}))

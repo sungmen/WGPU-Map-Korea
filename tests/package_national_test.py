@@ -1,7 +1,9 @@
 """Exercise both deployment layouts and failed repackaging with a small dataset."""
+import contextlib
 import gzip
 import hashlib
 import importlib.util
+import io
 import json
 from pathlib import Path
 import sqlite3
@@ -12,6 +14,8 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+from lib import public_metro
+
 spec = importlib.util.spec_from_file_location("package_national", Path(__file__).resolve().parents[1]
                                              / "scripts/package-national.py")
 package = importlib.util.module_from_spec(spec)
@@ -226,6 +230,113 @@ class NationalPackageTest(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "conflicts with generated metadata"):
                     self.package()
                 self.assertEqual((bundled / "manifest.json").read_bytes(), published_manifest)
+
+    def metro_geojson(self):
+        groups = [dict(id=f"{network}:{index}", name=f"{network} {index}호선", network=network,
+                       mode="subway", color="#123456", relations=1)
+                  for network, count in public_metro.NETWORK_COUNTS.items() for index in range(1, count + 1)]
+        groups[0]["relations"] += public_metro.EXPECTED_STATS["relations"] - len(groups)
+        routes = [{key: route[key] for key in public_metro.ROUTE_FIELDS} for route in groups]
+        features = []
+        for is_line, count in ((True, 3756), (False, 986)):
+            for index in range(count):
+                route = routes[index % len(routes)]
+                props = {key: route[key] for key in ("network", "mode", "color", "name")}
+                props.update(osm_id=index + 1, osm_type="way" if is_line else "node", routes=[route],
+                             kind="line" if is_line else "station")
+                if is_line:
+                    props["railway"] = "subway"
+                geometry = (dict(type="LineString", coordinates=[[127, 37], [127.1, 37.1]]) if is_line
+                            else dict(type="Point", coordinates=[127, 37]))
+                features.append(dict(type="Feature", geometry=geometry, properties=props))
+        return dict(type="FeatureCollection", features=features,
+                    source=dict(public_metro.SOURCE_FIELDS, license_url=public_metro.ODBL_URL),
+                    coverage=dict(criteria="OSM route and station fixture", route_groups=groups,
+                                  stats=dict(public_metro.EXPECTED_STATS)))
+
+    def write_metro_input(self, data):
+        path = self.root / "metro-input.geojson"
+        path.write_text(json.dumps(data, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+        return path
+
+    def write_building_provenance(self, checksum):
+        (self.lite_source / "sources.json").write_text(json.dumps(dict(
+            snapshot=public_metro.OSM_SNAPSHOT, files=[dict(file=public_metro.OSM_FILE, sha256=checksum)])))
+
+    def test_public_metro_is_a_separate_optional_site_dataset(self):
+        self.write_dataset(self.lite_source, package.LITE_DATASET)
+        self.write_building_provenance(public_metro.OSM_SHA256)
+        path = self.write_metro_input(self.metro_geojson())
+        raw = path.read_bytes()
+        relative = public_metro.METRO_DIRECTORY
+        metro = self.root / "out" / relative
+        descriptor = dict(path=f"../{relative}/network.geojson", byteLength=len(raw),
+                          sha256=hashlib.sha256(raw).hexdigest(), licensePath=f"../{relative}/DATA-LICENSE.txt")
+        config = f"deployment.metro = {json.dumps(descriptor)};"
+
+        self.package("--metro", str(path))
+        self.assertIn(config, self.config.read_text())
+        self.assertEqual((metro / "network.geojson").read_bytes(), raw)
+        notice = (metro / "DATA-LICENSE.txt").read_text()
+        self.assertIn(public_metro.OSM_COPYRIGHT, notice)
+        self.assertIn(public_metro.ODBL_URL, notice)
+        self.assertIn("network.geojson", notice)
+        buildings = self.root / "out/data/korea" / package.LITE_DATASET
+        self.assert_no_subway(buildings)
+        self.assertNotIn("metro", json.loads((buildings / "manifest.json").read_bytes()))
+
+        self.package("--full", "--site-only", "--data-base", self.data_base, "--metro", str(path))
+        self.assert_selected(package.FULL_DATASET)
+        self.assertIn(config, self.config.read_text())
+        self.assertEqual((metro / "network.geojson").read_bytes(), raw)
+        self.assertFalse(buildings.exists())
+
+        self.package()
+        self.assertIn("deployment.metro = null;", self.config.read_text())
+        self.assertFalse(metro.exists())
+
+    def test_public_metro_rejects_invalid_data_before_replacing_the_site(self):
+        self.write_dataset(self.lite_source, package.LITE_DATASET)
+        self.write_building_provenance(public_metro.OSM_SHA256)
+        self.package()
+        previous = self.config.read_bytes()
+        data = self.metro_geojson()
+        path = self.root / "metro-input.geojson"
+
+        def rejects(message):
+            stderr = io.StringIO()
+            with contextlib.redirect_stderr(stderr), self.assertRaises(SystemExit) as error:
+                self.package("--metro", str(path))
+            self.assertEqual(error.exception.code, 2)
+            self.assertIn(message, stderr.getvalue())
+            self.assertEqual(self.config.read_bytes(), previous)
+            self.assertFalse((self.root / "out/data/metro").exists())
+
+        path.write_bytes(b" " * (public_metro.METRO_MAX_BYTES + 1))
+        rejects("4 MiB")
+        path.write_bytes(b'{"type":"FeatureCollection","type":"FeatureCollection"}')
+        rejects("duplicate JSON fields")
+
+        data["source"]["sha256"] = "0" * 64
+        self.write_metro_input(data)
+        rejects("pinned 2026-10-09 Geofabrik OSM snapshot")
+        data["source"]["sha256"] = public_metro.OSM_SHA256
+
+        groups = data["coverage"]["route_groups"]
+        route = groups.pop()
+        self.write_metro_input(data)
+        rejects("all 36 OSM route groups")
+        groups.append(route)
+
+        position = data["features"][0]["geometry"]["coordinates"][0]
+        position.append(-28)
+        self.write_metro_input(data)
+        rejects("invalid 2D track")
+        position.pop()
+
+        self.write_building_provenance("0" * 64)
+        self.write_metro_input(data)
+        rejects("Building and public metro data must use the same pinned")
 
     def test_output_manifest_keeps_browser_size_limit(self):
         self.write_dataset(self.lite_source, package.LITE_DATASET)

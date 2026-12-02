@@ -1,6 +1,6 @@
 # 대한민국 입체지도 · beta_3
 
-국내 지형·건물을 웹에서 탐색하는 지도다. 로컬 개발 환경에서는 서울 지하철도 볼 수 있다. 배경은 MapLibre, 입체 형상은 Rust/wgpu와 WebAssembly로 그린다. 루트 주소는 `/beta_3/`로 이동한다.
+국내 지형·건물을 웹에서 탐색하는 지도다. 전국 도시철도는 OSM 자료를 별도로 패키징해 함께 표시할 수 있다. 배경은 MapLibre, 입체 형상은 Rust/wgpu와 WebAssembly로 그린다. 루트 주소는 `/beta_3/`로 이동한다.
 
 지형은 Copernicus GLO-30 DSM에서 추정한 지면이다. 전국 상세판의 건물 1,360,400개는 2026-10-09 OpenStreetMap 스냅샷의 외곽선·안뜰을 사용한다. 화면에 맞는 타일만 불러와 카메라에 따라 지붕과 입체 형상을 고른다. 높이는 OSM 높이 태그와 층수×3m를 우선 사용한다. 두 정보가 모두 없는 외곽선은 아파트 50m, 일반 건물 12m의 추정 모형으로 그리며 선택창에는 “데이터 없음”을 표시한다. 서울 지하철의 높이는 역 심도와 지면을 바탕으로 연결한 근사값이다.
 
@@ -48,9 +48,13 @@ python3 scripts/export-place-search.py \
 `out/`을 만든 뒤 전국 상세 건물 데이터와 로컬 도시철도 GeoJSON을 지정한다. GeoJSON의 선로·역에는 `properties.routes` 배열이 필요하다. 각 항목은 호선 ID, 이름, OSM 색상을 담는 `id`, `name`, `color`를 사용한다.
 
 ```sh
+cargo run --release --locked --manifest-path tools/data-prep/Cargo.toml -- \
+  korea-metro --pbf ../data/south-korea/raw/osm/south-korea-261009.osm.pbf \
+  --out .local-data/korea-261009-osm-v1/network.geojson
+
 python3 scripts/preview-national.py --out out \
   --dataset ../data/south-korea/derived/beta_3/korea-261009-footprint-v3 \
-  --metro /path/to/national-metro.geojson
+  --metro .local-data/korea-261009-osm-v1/network.geojson
 ```
 
 [로컬 도시철도 미리보기](http://127.0.0.1:8099/beta_3/)의 기본 화면은 전체 호선을 표시한다. 상단의 **호선**을 열면 권역을 골라 호선을 개별로 켜거나 끌 수 있고, **단독**을 누르면 해당 호선만 표시된다. 선택은 지도 주소에 저장된다. 여러 호선이 공유하는 선로는 색이 나란히 표시되며, 역을 누르면 표시 중인 호선을 볼 수 있다. 이 화면은 선로와 역의 평면 위치를 사용한다.
@@ -73,12 +77,17 @@ python3 -m http.server --bind 127.0.0.1 --directory out 8094
 python3 scripts/export-apartment-ids.py --index <V2-index.sqlite> --dataset <데이터-폴더>
 ```
 
-공개 패키지는 서울 지하철 선로와 역 파일을 제외하고 화면에서도 해당 레이어를 숨긴다. 전처리 도구는 기본적으로 건물과 지형만 생성한다. 로컬 지하철 개발에 필요한 파일과 실행 방법은 [데이터 생성 안내](tools/data-prep/README.md)를 참고한다.
+공개 패키지는 역 심도 기반 서울 지하철 파일을 제외한다. OSM 평면 도시철도는 `--metro`로 추가한다. 이 경우 지도에서 36개 호선을 기본 표시하며 출처 메뉴에서 GeoJSON 원본과 ODbL 고지를 열 수 있다. 자료는 2026-10-09 OSM 스냅샷 기준이며 운행 정보와 역 표기는 수록 범위에 따른다. [OpenStreetMap 이용 조건](https://www.openstreetmap.org/copyright) · [ODbL 1.0](https://opendatacommons.org/licenses/odbl/1-0/)
+
+```sh
+python3 scripts/package-national.py --metro .local-data/korea-261009-osm-v1/network.geojson
+```
 
 전국 상세판을 같은 서버에서 운영할 때는 `python3 scripts/package-national.py --full`을 사용한다. 상세 자료는 약 7.12GB다. GitHub Pages의 게시 한도는 1GB이므로 전국 상세판을 Pages에서 사용할 때는 데이터를 분리한다. 아래 URL은 운영 데이터 서버의 HTTPS 주소로 바꾼다. [GitHub Pages 용량 한도](https://docs.github.com/en/pages/getting-started-with-github-pages/github-pages-limits)
 
 ```sh
-python3 scripts/package-national.py --full --data-base https://maps.example.org/data/korea/
+python3 scripts/package-national.py --full --data-base https://maps.example.org/data/korea/ \
+  --metro .local-data/korea-261009-osm-v1/network.geojson
 ```
 
 이 모드에서는 `out/`를 Pages에, `release-data/`의 **내용**을 지정한 HTTPS 디렉터리에 업로드한다. 데이터 호스트는 지도 사이트 출처의 CORS GET을 허용하고, 목록과 타일 요청에 지정된 URL에서 직접 응답해야 한다. `.gz`는 HTTP `Content-Encoding: gzip` 없이 원본 압축 바이트를 보내야 한다. 앱 호스트는 `.wasm`을 `application/wasm`으로 보낸다. 배포 후 지도 출처 메뉴에서 전체 파일 목록과 데이터 이용 조건을 열 수 있다. `files.json`의 각 `url`은 그 파일 목록 기준 상대 주소다.

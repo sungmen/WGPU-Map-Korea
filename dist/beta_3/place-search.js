@@ -76,8 +76,8 @@ export function rankPlaceResults(records, words, center) {
     .slice(0, 14).map(hit => hit.record);
 }
 
-export function createPlaceSearch({base, presets, stationBase, stationFile}) {
-  let catalog, stations;
+export function createPlaceSearch({base, presets, stationRecords = () => []}) {
+  let catalog;
   const shards = new Map();
 
   async function descriptors(signal) {
@@ -110,14 +110,6 @@ export function createPlaceSearch({base, presets, stationBase, stationFile}) {
     return records;
   }
 
-  async function loadStations(signal) {
-    if (!stationFile) return [];
-    if (stations) return stations;
-    const {value} = await fetchPage(stationBase, stationFile, signal, 512 * 1024);
-    stations = decodeRecords(value, new Set(['station']));
-    return stations;
-  }
-
   return async function search(query, center, signal) {
     const words = searchWords(query);
     if (!words.length) return {results: [], incomplete: false};
@@ -126,7 +118,7 @@ export function createPlaceSearch({base, presets, stationBase, stationFile}) {
     const places = keys.length ? descriptors(sourceSignal) : null;
     const sources = await Promise.allSettled([
       ...keys.map(key => places.then(entries => loadShard(key, entries[key], sourceSignal))),
-      loadStations(sourceSignal),
+      Promise.resolve().then(() => stationRecords(sourceSignal)),
     ]);
     signal.throwIfAborted();
     const records = [...presets, ...sources.flatMap(entry => entry.status === 'fulfilled' ? entry.value : [])];

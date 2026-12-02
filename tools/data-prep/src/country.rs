@@ -13,7 +13,7 @@ use std::{
 };
 const DEM: &str = "https://copernicus-dem-30m.s3.amazonaws.com/";
 const OSM: &str = "https://download.geofabrik.de/asia/";
-fn digest_file(path: &Path) -> Result<String> {
+pub(crate) fn digest_file(path: &Path) -> Result<String> {
     let mut f = fs::File::open(path)?;
     let mut sha = Sha256::new();
     let mut buffer = vec![0; 1048576];

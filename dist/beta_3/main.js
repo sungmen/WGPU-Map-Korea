@@ -1,4 +1,4 @@
-import {deployment} from './deployment.js?v=korea-public-release';
+import {deployment} from './deployment.js?v=metro-static';
 import * as maplibre from '../vendor/maplibre-gl.mjs';
 import {skyAt} from '../sky.js';
 import {QUALITY_PRESETS,qualityDimensions} from '../quality.js';
@@ -9,10 +9,12 @@ import {createNationalMetrics} from './performance.js';
 import {createFrameCamera} from './camera-frame.js';
 import {connectNationalStartup,createReadyFrameHandler,disposeNationalDataset,prepareNationalDataset} from './startup.js?v=stream-validation';
 import {createMapControlSync,mapLayerIds,syncTerrainLegends} from './control-sync.js?v=terrain-elevation';
-import {connectPlaceSearch,createPlaceSearch} from './place-search.js?v=review-fixes';
+import {connectPlaceSearch,createPlaceSearch} from './place-search.js?v=metro-static';
 import {MAP_VIEW_LIMITS,createMapClickMode,inMapBounds,makeViewLink,readViewLink} from './map-view-link.js';
 import {buildingDetails,createDetailList} from './feature-details.js';
 import {connectMeasurement} from './measurement.js?v=urban-terrain';
+import {createMetroNetworkLoader} from './metro-network.js';
+import {installMetroOverlay} from './metro-overlay.js';
 const $=s=>document.querySelector(s),scope=new AbortController(),listen=(target,type,fn)=>target.addEventListener(type,fn,{signal:scope.signal});
 const PLACES={
   korea:{center:[127.6,35.95],zoom:7.2,pitch:40,bearing:0},
@@ -344,9 +346,23 @@ function showPlaceSearchResult(result){
   map.easeTo({...preset,center:[lng,lat],zoom:preset?.zoom??Math.max(16,map.getZoom()),duration:reduced?0:650});
   placeToggle.focus({preventScroll:true});
 }
-const stationFile=deployment.stationSearchFile;
-if(stationFile)$('#place-search').placeholder='장소 · 역 · 도로명 주소';
-const search=createPlaceSearch({base,stationFile,stationBase:new URL('../',import.meta.url),
+let metroLoader,inspectMetroStation;
+if(deployment.metro){
+  try{
+    metroLoader=createMetroNetworkLoader(new URL('../',import.meta.url),deployment.metro,scope.signal);
+    inspectMetroStation=installMetroOverlay({map,maplibre,picker:$('#metro-picker'),trigger:$('#metro-toggle'),attribution:osmCredit,
+      loader:metroLoader,params,canInspect:mapClickMode.canInspect,signal:scope.signal});
+    $('#place-search').placeholder='장소 · 역 · 도로명 주소';
+    $('#metro-source').hidden=false;
+    $('#metro-data').href=metroLoader.networkHref;
+    $('#metro-data').hidden=false;
+    if(metroLoader.licenseHref){
+      $('#metro-license').href=metroLoader.licenseHref;
+      $('#metro-license').hidden=false;
+    }
+  }catch(error){console.error('Korea metro:',error);}
+}
+const search=createPlaceSearch({base,stationRecords:metroLoader?.stationRecords,
   presets:placeButtons.map(button=>{
     const id=button.dataset.place,[lng,lat]=PLACES[id].center;
     return {type:'place',id,name:button.textContent.trim(),lng,lat,detail:button.dataset.region??''};
@@ -361,6 +377,7 @@ map.on('moveend',()=>{metrics.resetMovement();camera.invalidate();scheduleStream
 map.on('click',event=>{
   if(mapClickMode.handle(event))return;
   if(!mapClickMode.canInspect(event))return;
+  if(inspectMetroStation?.(event))return;
   if(!ready()||!stream||!layerVisibility.buildings)return;
   const mapCanvas=map.getCanvas();
   candidates=stream.pick(event.point.x,event.point.y,mapCanvas.clientWidth,mapCanvas.clientHeight);

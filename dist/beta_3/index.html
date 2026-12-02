@@ -6,6 +6,7 @@
   <title>대한민국 입체지도</title>
   <link rel="stylesheet" href="../vendor/maplibre-gl.css">
   <link rel="stylesheet" href="./style.css?v=urban-terrain">
+  <link rel="stylesheet" href="./metro.css?v=metro-static">
 </head>
 <body>
   <main id="map-shell" aria-label="대한민국 입체지도">
@@ -20,7 +21,8 @@
     </button>
     <div class="toolbar-controls">
       <div class="toolbar-actions">
-        <button id="layers-toggle" type="button" aria-expanded="false" aria-controls="layer-controls" popovertarget="layer-controls">레이어</button><!-- preview-metro-trigger -->
+        <button id="layers-toggle" type="button" aria-expanded="false" aria-controls="layer-controls" popovertarget="layer-controls">레이어</button>
+        <button id="metro-toggle" type="button" class="metro-trigger" popovertarget="metro-picker" aria-label="도시철도 호선 선택" aria-controls="metro-picker" aria-expanded="false" hidden>호선</button>
         <button id="pin-toggle" type="button" aria-label="지도에 핀 놓기" aria-pressed="false">핀</button>
         <button id="pin-clear" type="button" aria-label="지도 핀 지우기" title="핀 지우기" hidden>×</button>
         <button id="share-toggle" type="button" aria-label="현재 지도 공유" aria-expanded="false" aria-controls="share-panel">공유</button>
@@ -98,6 +100,20 @@
       <button id="retry" type="button">자료 다시 불러오기</button>
     </div>
   </aside>
+  <section id="metro-picker" class="metro-picker" popover aria-labelledby="metro-picker-title">
+    <header class="metro-picker-header">
+      <div><h2 id="metro-picker-title">도시철도 호선</h2><p id="metro-picker-count" class="metro-picker-count" role="status"></p></div>
+      <button type="button" class="metro-picker-close" popovertarget="metro-picker" popovertargetaction="hide" aria-label="호선 선택 닫기">×</button>
+    </header>
+    <div id="metro-regions" class="metro-regions" role="group" aria-label="도시철도 권역"></div>
+    <div class="metro-actions">
+      <button type="button" id="metro-select-all" disabled>전체 선택</button>
+      <button type="button" id="metro-clear" disabled>모두 해제</button>
+    </div>
+    <div id="metro-lines" class="metro-lines"></div>
+    <p id="metro-error" class="metro-error" role="status" hidden></p>
+    <button type="button" id="metro-retry" class="metro-retry" hidden>도시철도 다시 불러오기</button>
+  </section>
   <section id="share-panel" class="panel share-panel" aria-labelledby="share-title" popover>
     <div class="panel-heading"><h2 id="share-title">지도 링크 복사</h2><button class="panel-close" type="button" aria-label="지도 링크 닫기" popovertarget="share-panel" popovertargetaction="hide">×</button></div>
     <p id="share-help">아래 링크를 선택해 복사하세요.</p>
@@ -138,7 +154,7 @@
     </details>
     <p class="measure-source">Copernicus GLO-30 DSM 기반 추정 지면 · EGM2008</p>
   </section>
-  <!-- preview-metro-legend -->
+  <ul id="metro-legend" class="metro-legend" aria-label="표시 중인 도시철도 호선" role="list" hidden></ul>
   <aside class="coverage-legend panel" id="coverage-legend" aria-label="3D 자료 범위 범례" hidden>
     <p id="coverage-status" role="status"></p>
     <div id="coverage-key" hidden>
@@ -148,13 +164,14 @@
   </aside>
   <details class="source-note">
     <summary>지도·데이터 출처</summary>
-    <p class="source-copy">배경지도와 건물에 OpenStreetMap 자료를 사용합니다. 건물 데이터는 Geofabrik 2026-10-09 추출본을 가공했으며 ODbL 1.0으로 제공합니다. 높이 정보가 없으면 아파트 50m, 일반 건물 12m로 표시합니다. 지형은 Copernicus GLO-30 DSM에서 추정했습니다. 원본 자료가 없는 지형은 표시하지 않습니다. <span id="subway-source" hidden>서울 지하철 높이는 추정 지면과 역 심도로 계산한 근사값입니다.</span></p>
+    <p class="source-copy">배경지도와 건물에 OpenStreetMap 자료를 사용합니다. 건물 데이터는 Geofabrik 2026-10-09 추출본을 가공했으며 ODbL 1.0으로 제공합니다. 높이 정보가 없으면 아파트 50m, 일반 건물 12m로 표시합니다. 지형은 Copernicus GLO-30 DSM에서 추정했습니다. 원본 자료가 없는 지형은 표시하지 않습니다. <span id="metro-source" hidden>도시철도 선로와 역 위치는 OpenStreetMap 자료를 사용합니다.</span> <span id="subway-source" hidden>서울 지하철 높이는 추정 지면과 역 심도로 계산한 근사값입니다.</span></p>
     <div class="source-links">
       <a href="./DATA-LICENSE.txt">데이터 이용 조건과 면책문</a><a id="data-files" hidden>배포 데이터 파일 목록</a>
+      <a id="metro-data" hidden>전체 도시철도 GeoJSON</a><a id="metro-license" hidden>도시철도 데이터 이용 조건</a>
       <a href="../vendor/THIRD_PARTY_NOTICES.txt">WASM 오픈소스 고지</a><a href="../vendor/RUST-LIBRARY-COPYRIGHT.html">Rust 표준 라이브러리</a><a href="../vendor/MAPLIBRE-LICENSE.txt">MapLibre 라이선스</a>
     </div>
   </details>
   <div id="message" role="status" hidden></div>
-  <script type="module" src="./main.js?v=urban-terrain"></script>
+  <script type="module" src="./main.js?v=metro-static"></script>
 </body>
 </html>

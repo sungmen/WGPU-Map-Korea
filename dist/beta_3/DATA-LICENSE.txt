@@ -24,8 +24,13 @@ produced using Copernicus WorldDEM-30 © DLR e.V. 2010-2014 and © Airbus Defenc
 Copernicus DEM 라이선스
 https://documentation.dataspace.copernicus.eu/APIs/SentinelHub/Data/DEM/resources/license/License-COPDEM-30.pdf
 
-서울 지하철 (로컬 개발용)
-공개 패키지는 서울 지하철 레이어와 자료를 제외합니다.
+전국 도시철도 평면 자료
+© OpenStreetMap contributors. 원자료 제공 Geofabrik, 2026-10-09 대한민국 추출본.
+도시철도가 포함된 배포의 지도 출처 메뉴에서 별도 ODbL 1.0 고지와 전체 GeoJSON을 열 수 있습니다.
+https://www.openstreetmap.org/copyright
+https://opendatacommons.org/licenses/odbl/1-0/
+
+서울 지하철 심도 자료 (로컬 개발용)
 로컬 개발 자료는 서울교통공사의 역사 심도·좌표와 OSM 선로·역 좌표를 이용한 근사 경로입니다.
 로컬 지하철 고도에는 Copernicus 추정 지면을 사용하므로 위 출처·면책 고지가 적용됩니다.
 공공데이터포털은 아래 두 자료의 이용허락범위에 제한이 없다고 안내합니다.

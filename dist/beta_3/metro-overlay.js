@@ -1,4 +1,4 @@
-import {createDetailList, osmElementHref} from './beta_3/feature-details.js';
+import {createDetailList, osmElementHref} from './feature-details.js';
 
 const source = 'local-national-metro';
 const railLayers = ['metro-outline', 'metro-line', 'metro-station'];
@@ -20,13 +20,6 @@ function initialRoutes(routes, params) {
   if (requested.length) return new Set(routes.filter(route => requested.includes(route.id)).map(route => route.id));
   const legacyRoute = '수도권 전철:' + params.get('line');
   return new Set(routes.some(route => route.id === legacyRoute) ? [legacyRoute] : routes.map(route => route.id));
-}
-
-function routeUrl(selected, total) {
-  if (selected.size === total) return '/local-metro.geojson';
-  const filters = new URLSearchParams();
-  for (const id of selected) filters.append('route', id);
-  return '/local-metro.geojson?' + filters;
 }
 
 function makeButton(label, className) {
@@ -86,17 +79,12 @@ function updateRouteLegend(legend, routes, allSelected) {
 function connectRoutePicker(picker, routes, params, onChange) {
   const count = picker.querySelector('#metro-picker-count');
   const legend = picker.ownerDocument.querySelector('#metro-legend');
-  const trigger = picker.ownerDocument.querySelector('#metro-toggle');
   const all = picker.querySelector('#metro-select-all');
   const none = picker.querySelector('#metro-clear');
   const groups = picker.querySelector('#metro-lines');
   const regionControls = picker.querySelector('#metro-regions');
   const lines = new Map(), sections = new Map(), regionButtons = new Map(), routesByRegion = new Map();
   let selected = initialRoutes(routes, params);
-
-  picker.addEventListener('beforetoggle', event => {
-    trigger.setAttribute('aria-expanded', String(event.newState === 'open'));
-  });
 
   function update() {
     const visible = routes.filter(route => selected.has(route.id));
@@ -316,7 +304,7 @@ function createStationDetails(doc, {name, stationId, network, mode, routes}) {
   const lines = doc.createElement('ul');
   lines.className = 'metro-station-routes';
   lines.setAttribute('aria-label', '표시 중인 호선');
-  for (const route of JSON.parse(routes)) {
+  for (const route of routes) {
     const row = doc.createElement('li');
     row.className = 'metro-station-route';
     row.dataset.route = route.id;
@@ -339,9 +327,11 @@ function createStationDetails(doc, {name, stationId, network, mode, routes}) {
   return panel;
 }
 
-export function installMetroOverlay(map, maplibre, picker, attribution, routes, params, canInspect) {
+export function installMetroOverlay({map, maplibre, picker, trigger, attribution, loader, params, canInspect, signal}) {
   const error = picker.querySelector('#metro-error');
-  let loadController;
+  const retry = picker.querySelector('#metro-retry');
+  const count = picker.querySelector('#metro-picker-count');
+  let network, getSelected, selectionRevision = 0;
   let stationLabels;
   let popup;
   let activeStations = new Map();
@@ -353,41 +343,52 @@ export function installMetroOverlay(map, maplibre, picker, attribution, routes, 
   // before this same click can open a different station's popup.
   map.on('click', dismissPopup);
 
-  function loadSelection(selected) {
+  function reportFailure() {
+    error.textContent = '도시철도 자료를 불러오지 못했습니다.';
+    error.hidden = retry.hidden = false;
+  }
+
+  async function loadSelection(selected) {
     const rail = map.getSource(source);
-    if (!rail) return;
-    loadController?.abort();
+    if (!rail || !selected) return;
+    const revision = ++selectionRevision;
     activeStations = new Map();
     stationLabels.setStations([]);
     popup.remove();
-    error.hidden = true;
-    if (!selected.size) {
-      void rail.setData(emptyRail);
-      return;
+    error.hidden = retry.hidden = true;
+    try {
+      const data = selected.size ? network.display(selected) : emptyRail;
+      await rail.setData(data);
+      if (signal.aborted || selectionRevision !== revision) return;
+      const stations = data.features.filter(feature => feature.geometry.type === 'Point');
+      activeStations = new Map(stations.map(station => [station.properties.stationId, station]));
+      stationLabels.setStations(stations);
+    } catch {
+      if (!signal.aborted && selectionRevision === revision) reportFailure();
     }
-    const controller = new AbortController();
-    loadController = controller;
-    void (async () => {
-      try {
-        const response = await fetch(routeUrl(selected, routes.length), {signal: controller.signal});
-        if (!response.ok) throw new Error(`도시철도 요청 실패 (${response.status})`);
-        const data = await response.json();
-        if (controller.signal.aborted) return;
-        await rail.setData(data);
-        if (controller.signal.aborted) return;
-        const stations = data.features.filter(feature => feature.geometry.type === 'Point');
-        activeStations = new Map(stations.map(station => [station.properties.stationId, station]));
-        stationLabels.setStations(stations);
-      } catch {
-        if (!controller.signal.aborted) {
-          void rail.setData(emptyRail);
-          error.textContent = '호선을 불러오지 못했습니다. 다시 선택해 주세요.';
-          error.hidden = false;
-        }
-      }
-    })();
   }
-  const getSelected = connectRoutePicker(picker, routes, params, loadSelection);
+
+  async function start(retrying = false) {
+    error.hidden = retry.hidden = true;
+    if (!getSelected) count.textContent = '도시철도 자료 불러오는 중';
+    try {
+      network = await (retrying ? loader.retry() : loader.load());
+      if (signal.aborted) return;
+      getSelected ??= connectRoutePicker(picker, network.routes, params, loadSelection);
+      await loadSelection(getSelected());
+    } catch {
+      if (!signal.aborted) {
+        count.textContent = '';
+        reportFailure();
+      }
+    }
+  }
+
+  trigger.hidden = false;
+  picker.addEventListener('beforetoggle', event => {
+    trigger.setAttribute('aria-expanded', String(event.newState === 'open'));
+  }, {signal});
+  retry.addEventListener('click', () => void start(true), {signal});
   map.once('style.load', () => {
     const filter = geometry => ['==', ['geometry-type'], geometry];
     const joins = {'line-join': 'round', 'line-cap': 'round'};
@@ -410,12 +411,10 @@ export function installMetroOverlay(map, maplibre, picker, attribution, routes, 
       maxWidth: 'min(270px, calc(100vw - 32px))'});
     popup.on('open', stationLabels.schedule);
     popup.on('close', stationLabels.schedule);
-    loadSelection(getSelected());
+    void loadSelection(getSelected?.());
   });
-  map.once('remove', () => {
-    loadController?.abort();
-    map.off('click', dismissPopup);
-  });
+  map.once('remove', () => map.off('click', dismissPopup));
+  void start();
 
   return event => {
     if (!activeStations.size || !canInspect(event)) return false;

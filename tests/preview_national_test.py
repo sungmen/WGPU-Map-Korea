@@ -160,10 +160,14 @@ class PreviewMetroTest(unittest.TestCase):
 
         status, _, script = get("/beta_3/main.js")
         self.assertEqual(status, 200)
-        catalog_json = script.decode().split("const metroRoutes=", 1)[1].split(";\n", 1)[0]
-        self.assertEqual(json.loads(catalog_json), [dict(daegu_1, network="대구 도시철도"),
-                                                   subway_2, dict(subway_8, network="수도권 전철")])
-        self.assertEqual(get("/preview-national-metro.css")[:2], (200, "text/css; charset=utf-8"))
+        self.assertIn(b"from './metro-overlay.js'", script)
+        self.assertNotIn(b"const metroRoutes=", script)
+        self.assertEqual(get("/beta_3/metro.css")[:2], (200, "text/css"))
+        configuration = get("/beta_3/deployment.js")[2].decode()
+        metro_config = json.loads(configuration.removeprefix("export const deployment=").strip().removesuffix(";"))["metro"]
+        self.assertEqual(metro_config, {"path": ".." + preview.METRO_NETWORK_PATH,
+                                       "byteLength": len(rail.read_bytes()), "sha256": hashlib.sha256(rail.read_bytes()).hexdigest()})
+        self.assertEqual(get(preview.METRO_NETWORK_PATH), (200, "application/geo+json", rail.read_bytes()))
         self.assertEqual(get("/beta_3/feature-details.js")[0], 200)
         coverage_url = f"/data/korea/{dataset.name}/coverage.json.gz"
         status, content_type, compressed = get(coverage_url)
@@ -174,7 +178,7 @@ class PreviewMetroTest(unittest.TestCase):
         html = get("/beta_3/")[2].decode()
         toolbar = html.split('<div class="toolbar-actions">', 1)[1].split('</div>', 1)[0]
         self.assertIn('popovertarget="metro-picker" aria-label="도시철도 호선 선택"', toolbar)
-        self.assertIn('aria-controls="metro-picker" aria-expanded="false">호선</button>', toolbar)
+        self.assertIn('aria-controls="metro-picker" aria-expanded="false" hidden>호선</button>', toolbar)
         self.assertIn('popover aria-labelledby="metro-picker-title"', html)
         self.assertIn('<button data-place="jamsil" data-region="서울">잠실</button>', html)
         self.assertLess(html.index('id="metro-legend"'), html.index('<details class="source-note">'))

@@ -12,6 +12,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from lib.national_coverage import COVERAGE_PATH, MAX_NODE_BYTES, coverage_record, encode_coverage
+from lib.public_metro import MetroPackageError, check_building_osm_snapshot, read_public_metro, stage_public_metro
 
 ROOT = Path(__file__).resolve().parents[1]
 LITE_DATASET = "korea-261009-pages-shared-v1"
@@ -95,7 +96,7 @@ def package_search(source, destination, sources_url, save):
     return True
 
 
-def package_data(source, data_root, expected_dataset):
+def package_data(source, data_root, expected_dataset, *, with_public_metro=False):
     source = source.resolve(strict=True)
     with (source / MANIFEST_PATH).open("rb") as stream:
         raw_manifest = stream.read(MAX_MANIFEST_BYTES + 1)
@@ -185,6 +186,11 @@ def package_data(source, data_root, expected_dataset):
             raise ValueError(f"Dataset uncompressed integrity mismatch: {path}")
         verified_payloads[path] = signature
 
+    sources_url = manifest["sourcesUrl"]
+    save(sources_url, max_bytes=MAX_MANIFEST_BYTES if with_public_metro else None)
+    if with_public_metro:
+        check_building_osm_snapshot(destination / sources_url)
+
     nodes = list(manifest["roots"])
     visited = set()
     coverage = []
@@ -210,11 +216,10 @@ def package_data(source, data_root, expected_dataset):
     files[COVERAGE_PATH] = dict(url=COVERAGE_PATH, byteLength=len(coverage_bytes),
                                 sha256=manifest["coverage"]["sha256"])
 
-    save(manifest["sourcesUrl"])
     if dataset == FULL_DATASET or "qualityUrl" in manifest:
         save(manifest["qualityUrl"])
     manifest.pop("searchIndexUrl", None)
-    if package_search(source, destination, manifest["sourcesUrl"], save):
+    if package_search(source, destination, sources_url, save):
         manifest["searchIndexUrl"] = SEARCH_INDEX
 
     manifest.pop("apartmentIds", None)
@@ -257,6 +262,7 @@ def main():
     parser.add_argument("--data-base", help="HTTPS parent directory for versioned datasets on a separate host")
     parser.add_argument("--site-only", action="store_true",
                         help="Package only the web app for an already hosted dataset")
+    parser.add_argument("--metro", type=Path, help="Verified 2026-10-09 OSM metro GeoJSON to include in the site")
     args = parser.parse_args()
     if args.site_only and not args.data_base:
         parser.error("--site-only requires --data-base")
@@ -269,6 +275,10 @@ def main():
     source = args.source or default_source(dataset)
     if not args.site_only and not (source / MANIFEST_PATH).is_file():
         parser.error(f"Dataset manifest missing: {source / MANIFEST_PATH}. Use --source to select the data directory.")
+    try:
+        metro = read_public_metro(args.metro) if args.metro is not None else None
+    except MetroPackageError as error:
+        parser.error(str(error))
     with tempfile.TemporaryDirectory(prefix=".national-package-", dir=ROOT) as tmp:
         staged = Path(tmp) / "next"
         site = staged / "site"
@@ -286,12 +296,17 @@ def main():
         if not args.site_only:
             data_root = (staged if args.data_base else site) / "data/korea"
             expected_dataset = dataset if args.full or args.source is None else None
-            dataset = package_data(source, data_root, expected_dataset)
+            try:
+                dataset = package_data(source, data_root, expected_dataset, with_public_metro=metro is not None)
+            except MetroPackageError as error:
+                parser.error(str(error))
             if args.data_base:
                 outputs.insert(0, (data_root, ROOT / "release-data"))
+        metro_config = stage_public_metro(site, metro) if metro is not None else None
         with (site / "beta_3/deployment.js").open("a", encoding="utf-8") as config:
             config.write(f"\ndeployment.defaultDataset = {json.dumps(dataset)};\n")
             config.write("deployment.subway = false;\n")
+            config.write(f"deployment.metro = {json.dumps(metro_config)};\n")
             if args.data_base:
                 config.write(f"deployment.dataBase = {json.dumps(args.data_base)};\n")
         (site / ".nojekyll").touch()

@@ -374,6 +374,14 @@
   color: #8a2536;
 }
 
+.metro-retry {
+  align-self: start;
+  margin: 8px 12px;
+  border-color: var(--metro-border);
+  background: var(--metro-control);
+  color: var(--metro-accent);
+}
+
 @media (max-width: 600px) {
   .metro-picker {
     max-height: min(470px, calc(100dvh - var(--metro-top) - var(--metro-clearance)));
