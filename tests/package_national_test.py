@@ -186,6 +186,47 @@ class NationalPackageTest(unittest.TestCase):
                     self.package()
                 self.assertEqual((bundled / "tile.gz").read_bytes(), self.tile)
 
+    def test_generated_dataset_paths_are_reserved(self):
+        source = self.lite_source
+        self.write_dataset(source, package.LITE_DATASET)
+        manifest_path = source / "manifest.json"
+        manifest = json.loads(manifest_path.read_bytes())
+        manifest.update(coverage={"url": package.COVERAGE_PATH}, licenseUrl="old-license.txt", filesUrl="old-files.json")
+        manifest_path.write_text(json.dumps(manifest))
+        (source / package.COVERAGE_PATH).write_bytes(self.tile)
+        self.package()
+
+        bundled = self.root / "out/data/korea" / package.LITE_DATASET
+        published_manifest = (bundled / "manifest.json").read_bytes()
+        published = json.loads(published_manifest)
+        self.assertEqual(published["licenseUrl"], "DATA-LICENSE.txt")
+        self.assertEqual(published["filesUrl"], "files.json")
+        self.assertEqual(published["coverage"]["url"], package.COVERAGE_PATH)
+        self.assertNotEqual((bundled / package.COVERAGE_PATH).read_bytes(), self.tile)
+
+        root_path = source / "root.json"
+        raw_root = root_path.read_bytes()
+        page = json.loads(raw_root)
+        page["terrain"]["mesh"]["url"] = package.COVERAGE_PATH
+        raw = json.dumps(page).encode()
+        root_path.write_bytes(raw)
+        root = dict(manifest["roots"][0], pageBytes=len(raw), pageSha256=hashlib.sha256(raw).hexdigest())
+        manifest_path.write_text(json.dumps(dict(manifest, roots=[root])))
+        with self.assertRaisesRegex(ValueError, "conflicts with generated metadata"):
+            self.package()
+        self.assertEqual((bundled / "manifest.json").read_bytes(), published_manifest)
+
+        root_path.write_bytes(raw_root)
+        (source / "FILES.JSON").write_text("{}")
+        (source / "data-license.txt").mkdir()
+        (source / "data-license.txt/sources.json").write_text("{}")
+        for path in ("manifest.json", "FILES.JSON", "data-license.txt/sources.json"):
+            with self.subTest(path=path):
+                manifest_path.write_text(json.dumps(dict(manifest, sourcesUrl=path)))
+                with self.assertRaisesRegex(ValueError, "conflicts with generated metadata"):
+                    self.package()
+                self.assertEqual((bundled / "manifest.json").read_bytes(), published_manifest)
+
     def test_output_manifest_keeps_browser_size_limit(self):
         self.write_dataset(self.lite_source, package.LITE_DATASET)
         self.package()

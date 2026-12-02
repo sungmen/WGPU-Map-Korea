@@ -65,7 +65,7 @@ python3 scripts/package-national.py
 python3 -m http.server --bind 127.0.0.1 --directory out 8094
 ```
 
-[배포본 미리보기](http://127.0.0.1:8094/beta_3/)를 연다. 게시 폴더 `out/`에는 앱과 `data/korea/korea-261009-pages-shared-v1/`이 들어간다. GitHub Pages는 `out/` 전체를 게시한다. 패키징은 공개 manifest가 참조하는 노드와 압축 타일의 크기·SHA-256을 검증하며, 누락이나 불일치가 있으면 실패한다.
+[배포본 미리보기](http://127.0.0.1:8094/beta_3/)를 연다. 게시 폴더 `out/`에는 앱과 `data/korea/korea-261009-pages-shared-v1/`이 들어간다. GitHub Pages에 게시할 때는 `out/`의 내용을 게시 브랜치의 루트에 두거나, Actions의 Pages 게시 아티팩트로 `out/`을 지정한다. 패키징은 공개 manifest가 참조하는 노드와 압축 타일의 크기·SHA-256을 검증하며, 누락이나 불일치가 있으면 실패한다.
 
 아파트 유형 파일(`apartment-ids.json.gz`)은 데이터 폴더에 있을 때 함께 게시된다. 해당 OSM 원본으로 생성한 SQLite와 같은 스냅샷의 데이터 폴더를 지정하면 유형 파일이 생성되고 로컬 매니페스트에도 연결된다. 유형을 확인할 수 없는 건물에는 일반 건물 높이를 적용한다.
 
@@ -103,6 +103,7 @@ python3 scripts/package-national.py --full --data-base https://maps.example.org/
 ```sh
 npm test
 python3 tests/package_national_test.py
+python3 tests/preview_national_test.py
 cargo test --locked --manifest-path tools/data-prep/Cargo.toml
 node tests/korea-realdata-smoke.js
 ```

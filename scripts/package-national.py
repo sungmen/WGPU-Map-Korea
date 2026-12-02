@@ -16,6 +16,10 @@ from lib.national_coverage import COVERAGE_PATH, MAX_NODE_BYTES, coverage_record
 ROOT = Path(__file__).resolve().parents[1]
 LITE_DATASET = "korea-261009-pages-shared-v1"
 FULL_DATASET = "korea-261009-footprint-v3"
+MANIFEST_PATH = "manifest.json"
+DATA_LICENSE_PATH = "DATA-LICENSE.txt"
+FILE_INDEX_PATH = "files.json"
+GENERATED_DATA_PATHS = {path.casefold() for path in (COVERAGE_PATH, MANIFEST_PATH, DATA_LICENSE_PATH, FILE_INDEX_PATH)}
 APARTMENT_IDS = "apartment-ids.json.gz"
 MAX_APARTMENT_IDS_BYTES = 4 * 1024 * 1024
 MAX_MANIFEST_BYTES = 256 * 1024
@@ -93,7 +97,7 @@ def package_search(source, destination, sources_url, save):
 
 def package_data(source, data_root, expected_dataset):
     source = source.resolve(strict=True)
-    with (source / "manifest.json").open("rb") as stream:
+    with (source / MANIFEST_PATH).open("rb") as stream:
         raw_manifest = stream.read(MAX_MANIFEST_BYTES + 1)
     if len(raw_manifest) > MAX_MANIFEST_BYTES:
         raise ValueError("Dataset manifest exceeds its size limit")
@@ -131,9 +135,11 @@ def package_data(source, data_root, expected_dataset):
         return path in subway_paths or "subway" in path.split("/")
 
     def save(path, size=UNSPECIFIED_SIZE, digest=None, max_bytes=None):
-        if not re.fullmatch(r"[A-Za-z0-9_./-]+", path) or any(
-                part in ("", ".", "..") for part in path.split("/")):
+        parts = path.split("/")
+        if not re.fullmatch(r"[A-Za-z0-9_./-]+", path) or any(part in ("", ".", "..") for part in parts):
             raise ValueError(f"Invalid dataset path: {path}")
+        if parts[0].casefold() in GENERATED_DATA_PATHS:
+            raise ValueError(f"Dataset path conflicts with generated metadata: {path}")
         if is_subway_path(path):
             raise ValueError(f"Subway data cannot be packaged: {path}")
         has_size = size is not UNSPECIFIED_SIZE
@@ -229,16 +235,16 @@ def package_data(source, data_root, expected_dataset):
                                         compressedByteLength=entry["byteLength"], sha256=entry["sha256"],
                                         uncompressedSha256=hashlib.sha256(apartment_ids).hexdigest())
 
-    manifest.update(licenseUrl="DATA-LICENSE.txt", filesUrl="files.json")
-    write_json(destination / "manifest.json", manifest)
-    shutil.copyfile(ROOT / "dist/beta_3/DATA-LICENSE.txt", destination / "DATA-LICENSE.txt")
-    for path in ("manifest.json", "DATA-LICENSE.txt"):
+    manifest.update(licenseUrl=DATA_LICENSE_PATH, filesUrl=FILE_INDEX_PATH)
+    write_json(destination / MANIFEST_PATH, manifest)
+    shutil.copyfile(ROOT / "dist/beta_3" / DATA_LICENSE_PATH, destination / DATA_LICENSE_PATH)
+    for path in (MANIFEST_PATH, DATA_LICENSE_PATH):
         raw = (destination / path).read_bytes()
-        if path == "manifest.json" and len(raw) > MAX_MANIFEST_BYTES:
+        if path == MANIFEST_PATH and len(raw) > MAX_MANIFEST_BYTES:
             raise ValueError("Packaged dataset manifest exceeds its size limit")
         files[path] = dict(url=path, byteLength=len(raw), sha256=hashlib.sha256(raw).hexdigest())
-    write_json(destination / "files.json", dict(datasetId=dataset, licenseUrl="DATA-LICENSE.txt",
-                                                files=[files[k] for k in sorted(files)]))
+    write_json(destination / FILE_INDEX_PATH, dict(datasetId=dataset, licenseUrl=DATA_LICENSE_PATH,
+                                                    files=[files[k] for k in sorted(files)]))
     print(f"{len(visited):,} nodes, {len(files):,} indexed files, "
           f"{sum(f['byteLength'] for f in files.values()):,} indexed bytes")
     return dataset
@@ -261,8 +267,8 @@ def main():
             parser.error("--data-base requires an HTTPS directory URL ending in /")
     dataset = FULL_DATASET if args.full else LITE_DATASET
     source = args.source or default_source(dataset)
-    if not args.site_only and not (source / "manifest.json").is_file():
-        parser.error(f"Dataset manifest missing: {source / 'manifest.json'}. Use --source to select the data directory.")
+    if not args.site_only and not (source / MANIFEST_PATH).is_file():
+        parser.error(f"Dataset manifest missing: {source / MANIFEST_PATH}. Use --source to select the data directory.")
     with tempfile.TemporaryDirectory(prefix=".national-package-", dir=ROOT) as tmp:
         staged = Path(tmp) / "next"
         site = staged / "site"
