@@ -149,16 +149,12 @@ select {
   white-space: nowrap;
 }
 
-.place-toggle,
-.place-parent {
+.place-toggle {
   display: inline-flex;
   align-items: center;
   gap: 7px;
   color: var(--muted);
   white-space: nowrap;
-}
-
-.place-toggle {
   justify-self: start;
   min-height: 34px;
   padding-inline: 5px;
@@ -877,9 +873,41 @@ select {
   margin-top: 4px;
 }
 
-#measure-crosshair {
+#measure-route {
   position: absolute;
   z-index: 3;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+#measure-route path {
+  fill: none;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.measure-route-outline {
+  stroke: white;
+  stroke-width: 6;
+}
+
+.measure-route-line {
+  stroke: #2c514c;
+  stroke-width: 3;
+}
+
+#measure-route circle {
+  fill: #2c514c;
+  stroke: white;
+  stroke-width: 2;
+}
+
+#measure-crosshair {
+  position: absolute;
+  z-index: 4;
   top: 50%;
   left: 50%;
   width: 18px;

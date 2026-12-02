@@ -12,7 +12,7 @@ import {createMapControlSync,mapLayerIds,syncTerrainLegends} from './control-syn
 import {connectPlaceSearch,createPlaceSearch} from './place-search.js?v=review-fixes';
 import {MAP_VIEW_LIMITS,createMapClickMode,inMapBounds,makeViewLink,readViewLink} from './map-view-link.js';
 import {buildingDetails,createDetailList} from './feature-details.js';
-import {connectMeasurement} from './measurement.js?v=stream-validation';
+import {connectMeasurement} from './measurement.js?v=urban-terrain';
 const $=s=>document.querySelector(s),scope=new AbortController(),listen=(target,type,fn)=>target.addEventListener(type,fn,{signal:scope.signal});
 const PLACES={
   korea:{center:[127.6,35.95],zoom:7.2,pitch:40,bearing:0},
@@ -45,6 +45,7 @@ let module,wasmReady,runtime,atlas,stream,renderer,manifest,loadPromise,loadCont
 let closed=false,mapReady=false,candidates=[],renderMisses=0,background='normal',slope=$('#slope').checked;
 syncTerrainLegends($,layerVisibility.ground,slope);
 let coverageModule;
+let terrainDrape,terrainDrapeLoad;
 let selectionReturnFocus;
 const viewTrace=[];
 const camera=createFrameCamera();
@@ -68,6 +69,20 @@ const map=new maplibre.Map({
 });
 map.addControl(new maplibre.ScaleControl({maxWidth:100,unit:'metric'}),'bottom-left');
 map.addControl(new maplibre.AttributionControl({compact:false,customAttribution:osmCredit}),'bottom-right');
+function syncTerrainDrape(){
+  if(closed||!mapReady)return;
+  const enabled=Boolean(layerVisibility.ground&&manifest);
+  if(terrainDrape){
+    terrainDrape.setEnabled(enabled);
+  }else if(enabled&&!terrainDrapeLoad){
+    terrainDrapeLoad=import('./terrain-drape.js?v=urban-terrain').then(({createTerrainDrape})=>{
+      if(closed)return;
+      terrainDrape=createTerrainDrape({map,maplibre,base,dataset,getManifest:()=>manifest,signal:scope.signal});
+      syncTerrainDrape();
+    }).catch(error=>{if(!closed)console.error('Korea terrain background:',error);})
+      .finally(()=>{terrainDrapeLoad=null;});
+  }
+}
 const coverageControls=$('#coverage-controls'),coveragePanelStatus=$('#coverage-panel-status');
 listen(coverageControls,'change',()=>{
   if(coverageModule||!coverageControls.querySelector('input:checked'))return;
@@ -87,8 +102,8 @@ listen(coverageControls,'change',()=>{
 function notice(text){if(closed)return;clearTimeout(noticeTimer);$('#message').textContent=text;$('#message').hidden=false;noticeTimer=setTimeout(()=>{$('#message').hidden=true;},8000);}
 function resize(){if(closed)return;const target=map.getCanvas(),size=qualityDimensions(target.width,target.height,QUALITY_PRESETS[quality].scale,renderer?.max_texture_dimension()??8192);if(canvas.width!==size.width||canvas.height!==size.height){canvas.width=size.width;canvas.height=size.height;renderer?.resize(size.width,size.height);}}
 async function ensureWasm(){
-  module??=await import('../pkg/korea_map.js?v=review-fixes');
-  wasmReady??=module.default({module_or_path:new URL('../pkg/korea_map_bg.wasm?v=review-fixes',import.meta.url)}).catch(error=>{wasmReady=null;throw error;});
+  module??=await import('../pkg/korea_map.js?v=urban-terrain');
+  wasmReady??=module.default({module_or_path:new URL('../pkg/korea_map_bg.wasm?v=urban-terrain',import.meta.url)}).catch(error=>{wasmReady=null;throw error;});
   await wasmReady;scope.signal.throwIfAborted();return module;
 }
 function ready(){if(!renderer||lifecycle.state!=='ready')return false;if(renderer.is_device_lost()){void lifecycle.recover().catch(()=>{});return false;}return true;}
@@ -144,6 +159,7 @@ async function loadData(restart=false){
     else filesLink.href=prepared.filesHref;
     subwayLayer.hidden=$('#subway-source').hidden=!prepared.subwayAvailable;
     $('#building-detail').textContent=prepared.buildingDetail;
+    syncTerrainDrape();
     updateStreams();
   })().catch(error=>{if(!signal.aborted){dataError=error;console.error(error);notice('전국 자료를 불러오지 못했습니다. 자료 연결을 확인하고 다시 불러와 주세요.');}throw error;})
     .finally(()=>{if(loadController===controller){loadController=null;loadPromise=null;updateStatus();}});return loadPromise;
@@ -226,26 +242,20 @@ const renderFrame=createReadyFrameHandler({isClosed:()=>closed,isReady:ready,
 const startup=connectNationalStartup({map,isClosed:()=>closed,
   install(){
     if(!map.getLayer('wgpu-overlays'))map.addLayer({id:'wgpu-overlays',type:'custom',renderingMode:'3d',render:renderFrame});
-    mapReady=true;applyBackground(background);
+    mapReady=true;applyBackground(background);syncTerrainDrape();
   },
   start:()=>Promise.allSettled([lifecycle.start(),loadData()]),
   complete(){updateStreams();map.triggerRepaint();},
   onError(error){notice('입체 지도 레이어를 준비하지 못했습니다. 페이지를 다시 열어 주세요.');console.error('Korea startup:',error);}
 });
-function setActivePlace(place, name){
+function setActivePlace(place){
   for(const button of placeButtons){
     const active=button.dataset.place===place;
     button.classList.toggle('active',active);
     button.setAttribute('aria-pressed',String(active));
   }
-  const selected=placeButtons.find(button=>button.dataset.place===place);
-  $('#place-name').textContent=selected?.textContent??name??(place?'전국':'내 위치');
-  const parent=$('#place-parent');
-  parent.textContent=selected?.dataset.region??'';
-  parent.parentElement.hidden=!parent.textContent;
 }
-if(sharedView.camera)setActivePlace(null,'공유 위치');
-else setActivePlace(initialPlace);
+setActivePlace(sharedView.camera?null:initialPlace);
 for(const [picker,trigger] of [[regionPicker,placeToggle],[layerPanel,layerToggle]]){
   listen(picker,'beforetoggle',event=>trigger.setAttribute('aria-expanded',String(event.newState==='open')));
 }
@@ -293,7 +303,7 @@ function cancelPinPlacement(){
 }
 if(sharedView.pin)placePinAt(sharedView.pin);
 const measurement=connectMeasurement({map,panel:$('#measure-panel'),toggle:$('#measure-toggle'),
-  crosshair:$('#measure-crosshair'),base,dataset,getManifest:()=>manifest,isMapReady:()=>mapReady,
+  crosshair:$('#measure-crosshair'),route:$('#measure-route'),base,dataset,getManifest:()=>manifest,
   getModule:async()=>{await ensureWasm();return module;},signal:scope.signal,
   onStart(handler){setPinPlacement(false);mapClickMode.set(handler);mapShell.classList.add('measurement-active');setSelectionOpen(false);},
   onExit(){mapClickMode.set(null);mapShell.classList.remove('measurement-active');}});
@@ -321,14 +331,14 @@ listen(pinClear,'click',()=>{
 });
 
 function showPlaceSearchResult(result){
-  const {type,id,name,lng,lat}=result;
+  const {type,id,lng,lat}=result;
   if(!setMapPin(result)){
     notice('검색 위치가 지도 이동 범위 밖에 있습니다.');
     return;
   }
   setPinPlacement(false);
   const preset=type==='place'?PLACES[id]:null;
-  setActivePlace(preset?id:null,name);
+  setActivePlace(preset?id:null);
   regionPicker.hidePopover();
   setSelectionOpen(false);
   map.easeTo({...preset,center:[lng,lat],zoom:preset?.zoom??Math.max(16,map.getZoom()),duration:reduced?0:650});
@@ -371,7 +381,10 @@ map.on('error',event=>{if(!closed)console.error('Korea map:',event.error);});
 for(const id of mapLayerIds){
   listen($('#'+id),'change',event=>{
     layerVisibility[id]=event.target.checked;
-    if(id==='ground')syncTerrainLegends($,layerVisibility.ground,slope);
+    if(id==='ground'){
+      syncTerrainLegends($,layerVisibility.ground,slope);
+      syncTerrainDrape();
+    }
     updateStreams();
   });
   listen($('#'+id+'-opacity'),'input',event=>{setTransparency(id,Number(event.target.value));updateStreams();});
@@ -517,6 +530,7 @@ const controlSync=createMapControlSync({query:$,scope:{get disposed(){return clo
   apply(settings){
     Object.assign(layerVisibility,settings.layers);
     slope=settings.slope;
+    syncTerrainDrape();
     for(const [id,value]of Object.entries(settings.transparency))setTransparency(id,value);
     applyQuality(settings.quality);map.setPitch(settings.pitch);updateStreams();
   }});

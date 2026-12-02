@@ -5,14 +5,18 @@
   <meta name="theme-color" content="#fdfdfc">
   <title>대한민국 입체지도</title>
   <link rel="stylesheet" href="../vendor/maplibre-gl.css">
-  <link rel="stylesheet" href="./style.css?v=terrain-elevation">
+  <link rel="stylesheet" href="./style.css?v=urban-terrain">
 </head>
 <body>
-  <main id="map-shell" aria-label="대한민국 입체지도"><div id="basemap"></div><canvas id="overlays" aria-hidden="true"></canvas><span id="measure-crosshair" aria-hidden="true" hidden></span></main>
+  <main id="map-shell" aria-label="대한민국 입체지도">
+    <div id="basemap"></div><canvas id="overlays" aria-hidden="true"></canvas>
+    <svg id="measure-route" aria-hidden="true" hidden><path class="measure-route-outline"></path><path class="measure-route-line"></path><g></g></svg>
+    <span id="measure-crosshair" aria-hidden="true" hidden></span>
+  </main>
   <header class="topbar">
     <h1>대한민국 입체지도</h1>
-    <button id="place-toggle" class="place-toggle" type="button" aria-label="지역 이동" aria-describedby="place-name" aria-expanded="false" aria-controls="region-picker" popovertarget="region-picker">
-      <span class="place-parent" hidden><span id="place-parent"></span><span aria-hidden="true">/</span></span><strong id="place-name">전국</strong><span class="place-chevron" aria-hidden="true"></span>
+    <button id="place-toggle" class="place-toggle" type="button" aria-expanded="false" aria-controls="region-picker" popovertarget="region-picker">
+      <strong id="place-name">위치 검색</strong><span class="place-chevron" aria-hidden="true"></span>
     </button>
     <div class="toolbar-controls">
       <div class="toolbar-actions">
@@ -26,7 +30,7 @@
     </div>
   </header>
   <nav class="panel places" id="region-picker" aria-labelledby="regions-title" popover>
-    <div class="panel-heading"><h2 id="regions-title">지역 이동</h2><button class="panel-close" type="button" aria-label="지역 이동 닫기" popovertarget="region-picker" popovertargetaction="hide">×</button></div>
+    <div class="panel-heading"><h2 id="regions-title">위치 검색</h2><button class="panel-close" type="button" aria-label="위치 검색 닫기" popovertarget="region-picker" popovertargetaction="hide">×</button></div>
     <div class="place-search">
       <label for="place-search">지도 검색</label>
       <input id="place-search" type="search" placeholder="장소 · 도로명 주소" autocomplete="off" maxlength="120" aria-controls="place-search-results">
@@ -122,7 +126,7 @@
       <div><dt>고도 차 <span>(끝−시작)</span></dt><dd><output id="measure-elevation-difference">—</output></dd></div>
     </dl>
     <p id="measure-profile-status" role="status"></p><button id="measure-retry" type="button" hidden>고도 다시 불러오기</button>
-    <svg id="measure-profile" viewBox="0 0 280 100" role="img" aria-labelledby="measure-profile-title measure-profile-summary" hidden>
+    <svg id="measure-profile" viewBox="-24 0 304 100" role="img" aria-labelledby="measure-profile-title measure-profile-summary" hidden>
       <title id="measure-profile-title">추정 지면 고도 단면</title><desc id="measure-profile-summary"></desc>
       <path class="measure-axes" d="M32 10V77H273"></path>
       <text x="29" y="13" id="measure-high" text-anchor="end"></text><text x="29" y="77" id="measure-low" text-anchor="end"></text>
@@ -151,6 +155,6 @@
     </div>
   </details>
   <div id="message" role="status" hidden></div>
-  <script type="module" src="./main.js?v=review-fixes"></script>
+  <script type="module" src="./main.js?v=urban-terrain"></script>
 </body>
 </html>

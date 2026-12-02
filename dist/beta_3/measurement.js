@@ -1,4 +1,4 @@
-import {createTerrainProfileSampler,MAX_PROFILE_SAMPLES} from './measurement-ground.js?v=stream-validation';
+import {createTerrainProfileSampler,MAX_PROFILE_SAMPLES} from './measurement-ground.js?v=urban-terrain';
 import {inMapBounds} from './map-view-link.js';
 
 const MAX_WAYPOINTS = 24;
@@ -7,7 +7,6 @@ const MIN_PROFILE_STEP_METRES = 30;
 const degreesToRadians = Math.PI / 180;
 const metres = new Intl.NumberFormat('ko-KR', {maximumFractionDigits: 1});
 const kilometres = new Intl.NumberFormat('ko-KR', {maximumFractionDigits: 2});
-const SOURCE_ID = 'map-measurement';
 const SVG = 'http://www.w3.org/2000/svg';
 
 export function horizontalDistance(a, b) {
@@ -77,39 +76,26 @@ function heightText(height) {
   return metres.format(Math.abs(height) < .05 ? 0 : height) + ' m';
 }
 
-function routeFeatures(waypoints) {
-  const coordinates = waypoints.map(({lng, lat}) => [lng, lat]);
-  const features = coordinates.map(coordinate => ({type: 'Feature', properties: {},
-    geometry: {type: 'Point', coordinates: coordinate}}));
-  if (coordinates.length > 1) features.unshift({type: 'Feature', properties: {},
-    geometry: {type: 'LineString', coordinates}});
-  return {type: 'FeatureCollection', features};
-}
-
-function renderMapRoute(map, waypoints) {
-  const style = map.getStyle();
-  if (!style?.layers) return;
-  const data = routeFeatures(waypoints);
-  const source = map.getSource(SOURCE_ID);
-  if (source) {
-    source.setData(data);
-    return;
+export function projectMeasurementRoute(waypoints, samples, project) {
+  const toScreen = ({lng, lat}) => project([lng, lat]);
+  const valid = point => Number.isFinite(point?.x) && Number.isFinite(point?.y);
+  const markers = waypoints.map(toScreen);
+  const segments = samples.length ? samples.map(toScreen) : markers;
+  let joined = false;
+  const commands = [];
+  for (const point of segments) {
+    if (!valid(point)) {
+      joined = false;
+      continue;
+    }
+    commands.push(`${joined ? 'L' : 'M'}${point.x},${point.y}`);
+    joined = true;
   }
-  if (!waypoints.length) return;
-  map.addSource(SOURCE_ID, {type: 'geojson', data});
-  const route = ['==', ['geometry-type'], 'LineString'];
-  const waypoint = ['==', ['geometry-type'], 'Point'];
-  const rounded = {'line-cap': 'round', 'line-join': 'round'};
-  map.addLayer({id: SOURCE_ID + '-outline', type: 'line', source: SOURCE_ID, filter: route,
-    layout: rounded, paint: {'line-width': 6, 'line-color': '#fff'}});
-  map.addLayer({id: SOURCE_ID + '-line', type: 'line', source: SOURCE_ID, filter: route,
-    layout: rounded, paint: {'line-width': 3, 'line-color': '#2c514c'}});
-  map.addLayer({id: SOURCE_ID + '-points', type: 'circle', source: SOURCE_ID, filter: waypoint,
-    paint: {'circle-radius': 5, 'circle-color': '#2c514c', 'circle-stroke-color': '#fff', 'circle-stroke-width': 2}});
+  return {path: commands.join(''), markers: markers.filter(valid)};
 }
 
-export function connectMeasurement({map, panel, toggle, crosshair, getManifest, getModule,
-  base, dataset, signal, onStart, onExit, isMapReady}) {
+export function connectMeasurement({map, panel, toggle, crosshair, route, getManifest, getModule,
+  base, dataset, signal, onStart, onExit}) {
   const doc = panel.ownerDocument;
   const find = id => panel.querySelector('#measure-' + id);
   const center = find('center'), undo = find('undo'), reset = find('reset'), close = find('exit');
@@ -118,9 +104,12 @@ export function connectMeasurement({map, panel, toggle, crosshair, getManifest, 
   const summary = find('profile-summary'), sampleTable = find('sample-table'), rows = find('samples');
   const line = find('profile-line'), dots = find('profile-dots'), high = find('high'), low = find('low');
   const end = find('profile-end');
+  const routePaths = route.querySelectorAll('path');
+  const routeMarkers = route.querySelector('g');
   let active = false;
   let pending = null;
   let sampler;
+  let routeSamples = [];
   const waypoints = [];
   const listen = (target, type, handler) => target.addEventListener(type, handler, {signal});
 
@@ -185,17 +174,41 @@ export function connectMeasurement({map, panel, toggle, crosshair, getManifest, 
     rows.replaceChildren(sampleRows);
   }
 
-  const redraw = () => {if (isMapReady()) renderMapRoute(map, active ? waypoints : []);};
+  function redraw() {
+    if (!active || !waypoints.length) return;
+    // The native terrain may change the projection of interior points as well as the endpoints.
+    const points = projectMeasurementRoute(waypoints, map.getTerrain() ? routeSamples : [], point => map.project(point));
+    for (const element of routePaths) element.setAttribute('d', points.path);
+    while (routeMarkers.children.length > points.markers.length) routeMarkers.lastElementChild.remove();
+    for (const [i, {x, y}] of points.markers.entries()) {
+      let marker = routeMarkers.children[i];
+      if (!marker) {
+        marker = doc.createElementNS(SVG, 'circle');
+        marker.setAttribute('r', '5');
+        routeMarkers.append(marker);
+      }
+      marker.setAttribute('cx', x);
+      marker.setAttribute('cy', y);
+    }
+  }
+
+  function refreshTerrain({sourceId}) {
+    const terrain = map.getTerrain();
+    if (terrain && sourceId === terrain.source) redraw();
+  }
+
   function update() {
     pending?.abort();
     pending = null;
+    const path = measurementPath(waypoints);
+    routeSamples = path.samples;
+    route.toggleAttribute('hidden', !waypoints.length);
     redraw();
     undo.disabled = reset.disabled = waypoints.length === 0;
     center.disabled = waypoints.length >= MAX_WAYPOINTS;
     help.textContent = waypoints.length >= MAX_WAYPOINTS ? '지점 한도에 도달했습니다. 마지막 지점을 지울 수 있습니다.' :
       waypoints.length === 0 ? '지도 또는 중심점 추가로 측정을 시작하세요.' :
       waypoints.length === 1 ? '두 번째 지점을 추가하세요.' : `지점 ${waypoints.length}개`;
-    const path = measurementPath(waypoints);
     distance.textContent = path.samples.length ? distanceText(path.distance) : '—';
     if (!path.samples.length) {
       replaceProfile('idle', '');
@@ -250,10 +263,13 @@ export function connectMeasurement({map, panel, toggle, crosshair, getManifest, 
   listen(reset, 'click', () => {waypoints.length = 0;update();});
   listen(close, 'click', () => exit(true));
   listen(retry, 'click', update);
-  map.on('style.load', redraw);
+  const redrawEvents = ['move', 'resize', 'style.load', 'terrain'];
+  for (const event of redrawEvents) map.on(event, redraw);
+  map.on('sourcedata', refreshTerrain);
   signal.addEventListener('abort', () => {
     pending?.abort();
-    map.off('style.load', redraw);
+    for (const event of redrawEvents) map.off(event, redraw);
+    map.off('sourcedata', refreshTerrain);
   }, {once: true});
   return {get active() {return active;}, exit};
 }

@@ -82,18 +82,23 @@ fn slope_color(normal: vec3f) -> vec3f {
     // including faces whose first vertex belongs to the visible grid. Keep
     // normal depth writes to seal LOD cracks, while leaving the map unchanged.
     if input.skirt>0.0 {return vec4f(0.0);}
+    let normal = normalize(input.normal);
     let light = normalize(vec3f(-0.5,0.9,-0.35));
-    let shade = 0.53 + 0.47 * max(dot(normalize(input.normal), light),0.0);
+    let shade = 0.53 + 0.47 * max(dot(normal, light),0.0);
     var brightness = mix(shade, 1.0, settings.values.y);
     let contour = input.id < -2.5;
-    let opacity = select(settings.values.x,min(0.85,settings.values.x*3.55),contour);
+    var opacity = select(settings.values.x,min(0.85,settings.values.x*3.55),contour);
     var base=input.color.xyz;
     // SurfaceStyle in renderer.rs. The terrain light comes from the
     // north-west at a lower angle to reveal opposing faces of the ridges.
-    if settings.values.w == 2.0 {
+    if settings.values.w == 2.0 && !contour {
         let terrain_light = normalize(vec3f(-0.64, 0.55, -0.53));
-        let facing = max(dot(normalize(input.normal), terrain_light), 0.0);
-        brightness = 0.48 + 0.68 * facing;
+        let facing = max(dot(normal, terrain_light), 0.0);
+        brightness = 0.54 + 0.61 * facing;
+        // The horizontal component of the unit normal is sin(slope angle).
+        // Soften only the paint on flatter ground (5–25 degrees).
+        let relief = smoothstep(0.08716, 0.42262, length(normal.xz));
+        opacity *= mix(0.58, 1.0, relief);
     } else if settings.values.w == 1.0 && !contour {
         base = slope_color(input.normal);
     }

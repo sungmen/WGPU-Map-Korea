@@ -4,7 +4,7 @@ import {readFile} from 'node:fs/promises';
 import test from 'node:test';
 import {gzipSync} from 'node:zlib';
 import {createTerrainProfileSampler, MAX_PROFILE_SAMPLES} from '../dist/beta_3/measurement-ground.js';
-import {horizontalDistance, measurementPath, profileGeometry} from '../dist/beta_3/measurement.js';
+import {horizontalDistance, measurementPath, profileGeometry, projectMeasurementRoute} from '../dist/beta_3/measurement.js';
 import * as wasm from '../dist/pkg/korea_map.js';
 
 const origin = {lng: 126.978, lat: 37.5665};
@@ -35,6 +35,22 @@ test('the profile retains zero and breaks at gaps', () => {
   assert.deepEqual([chart.minimum, chart.maximum], [-2, 6]);
   assert.deepEqual(chart.segments.map(segment => segment.length), [2, 2]);
   assert.equal(profileGeometry(points, points.map(() => null), 200), null);
+});
+
+test('the foreground line projects terrain samples but marks only the waypoints', () => {
+  const waypoints = [{lng: 0, lat: 0}, {lng: 2, lat: 0}];
+  const samples = [waypoints[0], {lng: 1, lat: 0}, waypoints[1]];
+  const project = ([lng]) => ({x: (lng + 1) * 10, y: lng === 1 ? 13 : 30});
+  assert.deepEqual(projectMeasurementRoute(waypoints, [], project), {
+    path: 'M10,30L30,30', markers: [{x: 10, y: 30}, {x: 30, y: 30}],
+  });
+  assert.deepEqual(projectMeasurementRoute(waypoints, samples, project), {
+    path: 'M10,30L20,13L30,30', markers: [{x: 10, y: 30}, {x: 30, y: 30}],
+  });
+  assert.deepEqual(projectMeasurementRoute(waypoints, samples,
+    ([lng]) => lng === 1 ? {x: NaN, y: NaN} : project([lng])), {
+    path: 'M10,30M30,30', markers: [{x: 10, y: 30}, {x: 30, y: 30}],
+  });
 });
 
 function fixtureFiles() {

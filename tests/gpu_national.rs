@@ -49,6 +49,22 @@ fn indexed_terrain_occludes_compacted_v2_buildings_even_with_zero_opacity() {
             bytemuck::cast_slice(mesh.vertices()),
             wgpu::BufferUsages::VERTEX,
         );
+        // Hold projected coverage/depth fixed while varying the slope passed
+        // to the shader so paint and occlusion can be checked independently.
+        let with_flat_normal: Vec<_> = mesh
+            .vertices()
+            .iter()
+            .map(|vertex| {
+                let mut vertex = *vertex;
+                vertex.normal = [0, 32767, 0, 0];
+                vertex
+            })
+            .collect();
+        let flat_terrain = buffer(
+            "Indexed surface with flat normals",
+            bytemuck::cast_slice(&with_flat_normal),
+            wgpu::BufferUsages::VERTEX,
+        );
         let transparent_surface: Vec<_> = mesh
             .vertices()
             .iter()
@@ -211,18 +227,21 @@ fn indexed_terrain_occludes_compacted_v2_buildings_even_with_zero_opacity() {
                 samples,
                 &layout,
             );
-            for (reverse, alpha, slope, skirt, surface_style) in [
-                (false, 0f32, 0, 0, 0f32),
-                (false, 1., 0, 0, 0.),
-                (true, 0., 0, 0, 0.),
-                (true, 1., 0, 0, 0.),
-                (false, 1., 1, 0, 0.),
-                (false, 1., 2, 0, 0.),
-                (false, 1., 0, 1, 0.),
-                (false, 1., 0, 2, 0.),
-                (false, 1., 0, 3, 0.),
-                (false, 1., 0, 0, 1.), // slope palette
-                (false, 1., 0, 0, 2.), // elevation hillshade
+            for (reverse, alpha, slope, skirt, surface_style, flat_normal) in [
+                (false, 0f32, 0, 0, 0f32, false),
+                (false, 1., 0, 0, 0., false),
+                (true, 0., 0, 0, 0., false),
+                (true, 1., 0, 0, 0., false),
+                (false, 1., 1, 0, 0., false),
+                (false, 1., 2, 0, 0., false),
+                (false, 1., 0, 1, 0., false),
+                (false, 1., 0, 2, 0., false),
+                (false, 1., 0, 3, 0., false),
+                (false, 1., 0, 0, 1., false),  // steep slope palette
+                (false, 1., 0, 0, 1., true),   // flat slope palette
+                (false, 1., 0, 0, 2., false),  // steep elevation hillshade
+                (false, 0.78, 0, 0, 2., true), // default opacity with flat ground
+                (false, 0., 0, 0, 2., true),   // elevation still writes depth at zero alpha
             ] {
                 let camera_values: [f32; 16] = if slope != 0 {
                     [
@@ -318,6 +337,8 @@ fn indexed_terrain_occludes_compacted_v2_buildings_even_with_zero_opacity() {
                             zero_paint_terrain.slice(..)
                         } else if skirt != 0 {
                             skirt_terrain.slice(..)
+                        } else if flat_normal {
+                            flat_terrain.slice(..)
                         } else if slope == 0 {
                             terrain.slice(..)
                         } else {
@@ -418,6 +439,20 @@ fn indexed_terrain_occludes_compacted_v2_buildings_even_with_zero_opacity() {
                         [255, 0, 0, 255],
                         "V2 roof ordering must match NW SW NE SE"
                     );
+                } else if surface_style == 2. && flat_normal && alpha > 0. {
+                    assert_eq!(
+                        pixel[0], 0,
+                        "A faint flat surface still occludes the building"
+                    );
+                    assert_eq!(pixel[2], 0);
+                    assert!(
+                        (99..=103).contains(&pixel[1]),
+                        "Unexpected hillshade: {pixel:?}"
+                    );
+                    assert!(
+                        (114..=116).contains(&pixel[3]),
+                        "Flat paint should use 58% of the layer opacity: {pixel:?}"
+                    );
                 } else {
                     assert_eq!(
                         pixel,
@@ -425,11 +460,13 @@ fn indexed_terrain_occludes_compacted_v2_buildings_even_with_zero_opacity() {
                             &[255, 0, 0, 255]
                         } else if alpha == 0. {
                             &[0, 0, 0, 0]
+                        } else if surface_style == 1. && flat_normal {
+                            &[46, 163, 92, 255]
                         } else if surface_style == 1. {
                             &[222, 38, 48, 255]
                         } else if surface_style == 2. {
                             // The test plate faces away from the NW terrain light.
-                            &[0, 122, 0, 255]
+                            &[0, 138, 0, 255]
                         } else {
                             &[0, 255, 0, 255]
                         },
