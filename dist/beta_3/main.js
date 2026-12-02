@@ -3,13 +3,13 @@ import * as maplibre from '../vendor/maplibre-gl.mjs';
 import {skyAt} from '../sky.js';
 import {QUALITY_PRESETS,qualityDimensions} from '../quality.js';
 import {createRendererLifecycle} from '../renderer-lifecycle.js';
-import {createNationalStream,DEFAULT_TERRAIN_OPACITY} from './stream.js?v=terrain-elevation';
+import {createNationalStream,DEFAULT_TERRAIN_OPACITY} from './stream.js?v=review-fixes';
 import {fetchPage,loadApartmentIds} from './resources.js?v=stream-validation';
 import {createNationalMetrics} from './performance.js';
 import {createFrameCamera} from './camera-frame.js';
 import {connectNationalStartup,createReadyFrameHandler,disposeNationalDataset,prepareNationalDataset} from './startup.js?v=stream-validation';
 import {createMapControlSync,mapLayerIds,syncTerrainLegends} from './control-sync.js?v=terrain-elevation';
-import {connectPlaceSearch,createPlaceSearch} from './place-search.js?v=stream-validation';
+import {connectPlaceSearch,createPlaceSearch} from './place-search.js?v=review-fixes';
 import {MAP_VIEW_LIMITS,createMapClickMode,inMapBounds,makeViewLink,readViewLink} from './map-view-link.js';
 import {buildingDetails,createDetailList} from './feature-details.js';
 import {connectMeasurement} from './measurement.js?v=stream-validation';
@@ -87,8 +87,8 @@ listen(coverageControls,'change',()=>{
 function notice(text){if(closed)return;clearTimeout(noticeTimer);$('#message').textContent=text;$('#message').hidden=false;noticeTimer=setTimeout(()=>{$('#message').hidden=true;},8000);}
 function resize(){if(closed)return;const target=map.getCanvas(),size=qualityDimensions(target.width,target.height,QUALITY_PRESETS[quality].scale,renderer?.max_texture_dimension()??8192);if(canvas.width!==size.width||canvas.height!==size.height){canvas.width=size.width;canvas.height=size.height;renderer?.resize(size.width,size.height);}}
 async function ensureWasm(){
-  module??=await import('../pkg/korea_map.js?v=terrain-elevation');
-  wasmReady??=module.default({module_or_path:new URL('../pkg/korea_map_bg.wasm?v=terrain-elevation',import.meta.url)}).catch(error=>{wasmReady=null;throw error;});
+  module??=await import('../pkg/korea_map.js?v=review-fixes');
+  wasmReady??=module.default({module_or_path:new URL('../pkg/korea_map_bg.wasm?v=review-fixes',import.meta.url)}).catch(error=>{wasmReady=null;throw error;});
   await wasmReady;scope.signal.throwIfAborted();return module;
 }
 function ready(){if(!renderer||lifecycle.state!=='ready')return false;if(renderer.is_device_lost()){void lifecycle.recover().catch(()=>{});return false;}return true;}

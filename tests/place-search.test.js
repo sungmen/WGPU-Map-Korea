@@ -60,3 +60,42 @@ test('missing public index still returns local stations only for the local confi
   const publicSearch = createPlaceSearch({base, presets: []});
   assert.deepEqual(await publicSearch('시청역', center, signal()), {results: [], incomplete: true});
 });
+
+test('keeps matches from an available shard when the other shard fails and retries only the failure', async t => {
+  const base = 'https://example.test/project/data/korea/test/';
+  const records = [
+    ['building', 'way/42', '서울 중앙 도서관', center.lng, center.lat, '서울'],
+    ['building', 'way/43', '서울 어린이 도서관', center.lng, center.lat, '서울'],
+  ];
+  const files = new Map();
+  const catalog = {version: 1, shards: {}};
+  for (const [word, record] of [['서울', records[0]], ['도서관', records[1]]]) {
+    const key = searchBucket(word);
+    const raw = Buffer.from(JSON.stringify([record]));
+    const compressed = gzipSync(raw);
+    const digest = sha256(compressed);
+    const url = `search/${key}-${digest.slice(0, 16)}.json.gz`;
+    catalog.shards[key] = {url, byteLength: raw.length, compressedByteLength: compressed.length,
+      sha256: digest, uncompressedSha256: sha256(raw)};
+    files.set(base + url, compressed);
+  }
+  const failedUrl = base + catalog.shards[searchBucket('도서관')].url;
+  let fail = true;
+  const requests = [];
+  t.mock.method(globalThis, 'fetch', async url => {
+    requests.push(url);
+    if (url === base + 'search/index.json') return Response.json(catalog);
+    if (fail && url === failedUrl) return new Response(null, {status: 503});
+    return new Response(files.get(url));
+  });
+  const search = createPlaceSearch({base, presets: []});
+  const partial = await search('서울 도서관', center, signal());
+  assert.deepEqual(partial.results.map(row => row.id), ['way/42']);
+  assert.equal(partial.incomplete, true);
+
+  fail = false;
+  const full = await search('서울 도서관', center, signal());
+  assert.deepEqual(new Set(full.results.map(row => row.id)), new Set(['way/42', 'way/43']));
+  assert.equal(full.incomplete, false);
+  assert.deepEqual(requests.slice(3), [failedUrl]);
+});

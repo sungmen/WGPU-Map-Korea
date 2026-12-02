@@ -286,8 +286,13 @@ export function createNationalStream({module,runtime,atlas,base,onChange=()=>{},
     pick(x,y,width,height){
       const hits=[];if(!renderer||!lastPlan)return hits;
       for(const key of lastPlan.renderResources){const r=resources.get(key);if((r?.kind!=='detail'&&!r?.footprint)||r.installedRenderer!==renderer||r.footprint&&(!r.visibleCount||!r.compact))continue;
-        const pairs=renderer.pick_layer_cpu(r.gpuId,r.compact??r.owner,x,y,width,height),byId=new Map(r.metadata.buildings.map(b=>[b.id,b]));
-        for(let i=0;i<pairs.length;i+=2)if(byId.has(pairs[i]))hits.push({building:byId.get(pairs[i]),depth:pairs[i+1]});
+        const pairs=renderer.pick_layer_cpu(r.gpuId,r.compact??r.owner,x,y,width,height);
+        if(!pairs.length)continue;
+        const byId=new Map(r.metadata.buildings.map(building=>[building.id,building]));
+        for(let i=0;i<pairs.length;i+=2){
+          const building=byId.get(pairs[i]);
+          if(building)hits.push({building,depth:pairs[i+1]});
+        }
       }
       hits.sort((a,b)=>a.depth-b.depth);return [...new Map(hits.map(h=>[h.building.globalId,h.building])).values()];
     },

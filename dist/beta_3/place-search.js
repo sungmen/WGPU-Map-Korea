@@ -110,13 +110,6 @@ export function createPlaceSearch({base, presets, stationBase, stationFile}) {
     return records;
   }
 
-  async function loadPlaces(keys, signal) {
-    if (!keys.length) return [];
-    const entries = await descriptors(signal);
-    const results = await Promise.all(keys.map(key => loadShard(key, entries[key], signal)));
-    return results.flat();
-  }
-
   async function loadStations(signal) {
     if (!stationFile) return [];
     if (stations) return stations;
@@ -129,7 +122,12 @@ export function createPlaceSearch({base, presets, stationBase, stationFile}) {
     const words = searchWords(query);
     if (!words.length) return {results: [], incomplete: false};
     const sourceSignal = AbortSignal.any([signal, AbortSignal.timeout(2_000)]);
-    const sources = await Promise.allSettled([loadPlaces(queryBuckets(words), sourceSignal), loadStations(sourceSignal)]);
+    const keys = queryBuckets(words);
+    const places = keys.length ? descriptors(sourceSignal) : null;
+    const sources = await Promise.allSettled([
+      ...keys.map(key => places.then(entries => loadShard(key, entries[key], sourceSignal))),
+      loadStations(sourceSignal),
+    ]);
     signal.throwIfAborted();
     const records = [...presets, ...sources.flatMap(entry => entry.status === 'fulfilled' ? entry.value : [])];
     return {results: rankPlaceResults(records, words, center), incomplete: sources.some(entry => entry.status === 'rejected')};
@@ -196,7 +194,7 @@ export function connectPlaceSearch({panel, input, results, status, search, getCe
   listen(input, 'compositionend', () => { composing = false; schedule(); });
   listen(panel, 'beforetoggle', event => {
     if (event.newState === 'closed') cancel();
-    else if (input.value.trim() && !results.firstElementChild) schedule();
+    else if (input.value.trim()) schedule();
   });
   listen(panel, 'keydown', event => {
     if (event.isComposing || composing) return;

@@ -2,7 +2,7 @@ use crate::frame_uniforms::{
     CAMERA_BYTES, LAYER_SETTINGS_BYTES, PresentedTransform, UniformCache, tile_camera,
 };
 use crate::instances::{CUBE_VERTEX_COUNT, InstanceVisibility};
-use crate::pass_plan::{PassPolicy, scene_passes};
+use crate::pass_plan::{PassPolicy, scene_passes, submits_layer};
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -51,8 +51,22 @@ struct RenderLayer {
     surface_style: SurfaceStyle,
 }
 impl RenderLayer {
+    fn paints_color(&self) -> bool {
+        submits_layer(self.visible, self.opacity, false)
+    }
+
+    fn has_draw_content(&self) -> bool {
+        submits_layer(self.visible, self.opacity, self.occluder) && self.draw_vertex_count > 0
+    }
+
     fn drawable(&self) -> bool {
-        (self.visible || self.occluder) && self.in_view && self.draw_vertex_count > 0
+        self.has_draw_content() && self.in_view
+    }
+
+    fn invalidate_unpainted_pick(&mut self) {
+        if !self.paints_color() {
+            self.presented.clear();
+        }
     }
 }
 
@@ -932,6 +946,7 @@ impl MapRenderer {
             .find(|layer| layer.id == id)
             .ok_or_else(|| error("Unknown layer"))?;
         layer.visible = visible;
+        layer.invalidate_unpainted_pick();
         Ok(())
     }
 
@@ -946,6 +961,7 @@ impl MapRenderer {
             .find(|layer| layer.id == id)
             .ok_or_else(|| error("Unknown layer"))?;
         layer.opacity = opacity.clamp(0.0, 1.0);
+        layer.invalidate_unpainted_pick();
         Ok(())
     }
 
@@ -1220,7 +1236,7 @@ impl MapRenderer {
                 matrix
             };
             layer.in_view = layer.bounds.in_frustum(&layer.frame_camera);
-            if !(layer.visible || layer.occluder) || layer.draw_vertex_count == 0 {
+            if !layer.has_draw_content() {
                 continue;
             }
             if !layer.in_view {
@@ -1329,7 +1345,7 @@ impl MapRenderer {
             None
         };
         for layer in &mut self.layers {
-            if layer.drawable() {
+            if layer.drawable() && layer.paints_color() {
                 layer
                     .presented
                     .present(layer.generation, layer.resource, layer.frame_camera);

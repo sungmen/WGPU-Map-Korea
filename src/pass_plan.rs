@@ -1,5 +1,11 @@
 //! Borrowed depth-group iteration and the attachment policy used by the renderer.
 //! Input layers must be sorted by depth group; no per-frame Vec is allocated.
+
+#[cfg(any(test, target_arch = "wasm32"))]
+pub(crate) fn submits_layer(visible: bool, opacity: f32, occluder: bool) -> bool {
+    occluder || (visible && opacity > 0.0)
+}
+
 pub struct ScenePass<'a, T> {
     pub layers: &'a [T],
     pub group: u32,
@@ -108,6 +114,16 @@ impl PassPolicy {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn transparent_layers_submit_only_if_they_occlude() {
+        assert!(!submits_layer(true, 0.0, false));
+        assert!(!submits_layer(false, 1.0, false));
+        assert!(submits_layer(true, 0.01, false));
+        assert!(submits_layer(true, 0.0, true));
+        assert!(submits_layer(false, 0.0, true));
+    }
+
     #[test]
     fn real_groups_skip_inactive_layers_and_keep_original_slices() {
         let layers = [
