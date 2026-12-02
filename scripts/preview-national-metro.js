@@ -346,6 +346,13 @@ export function installMetroOverlay(map, maplibre, picker, attribution, routes, 
   let popup;
   let activeStations = new Map();
 
+  function dismissPopup() {
+    if (popup?.isOpen()) popup.remove();
+  }
+  // Register before the app's inspection handler so the previous popup closes
+  // before this same click can open a different station's popup.
+  map.on('click', dismissPopup);
+
   function loadSelection(selected) {
     const rail = map.getSource(source);
     if (!rail) return;
@@ -399,13 +406,16 @@ export function installMetroOverlay(map, maplibre, picker, attribution, routes, 
       'circle-stroke-width': ['interpolate', ['linear'], ['zoom'], 10, 1.2, 13, 1.6, 16, 2, 19, 2.2]
     }});
     stationLabels = createStationLabels(map);
-    popup = new maplibre.Popup({className: 'metro-station-popup', focusAfterOpen: false,
+    popup = new maplibre.Popup({className: 'metro-station-popup', closeOnClick: false, focusAfterOpen: false,
       maxWidth: 'min(270px, calc(100vw - 32px))'});
     popup.on('open', stationLabels.schedule);
     popup.on('close', stationLabels.schedule);
     loadSelection(getSelected());
   });
-  map.once('remove', () => loadController?.abort());
+  map.once('remove', () => {
+    loadController?.abort();
+    map.off('click', dismissPopup);
+  });
 
   return event => {
     if (!activeStations.size || !canInspect(event)) return false;
