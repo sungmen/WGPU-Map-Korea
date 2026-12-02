@@ -478,11 +478,37 @@ select {
   font-size: 12px;
 }
 
-#slope-legend {
+#slope-legend,
+#elevation-legend {
   margin: 2px 0 3px;
   color: var(--muted);
   font-size: 11px;
 }
+
+.elevation-ramp {
+  height: 7px;
+  margin: 4px 0 3px;
+  border-radius: 3px;
+  box-shadow: inset 0 0 0 1px #10241b26;
+  /* Matches the terrain palette in src/cpu_mesh.rs. */
+  background: linear-gradient(to right, #b2bf8a 0%, #769164 15.38%, #929763 35.90%, #b3996d 56.41%, #a99e8d 76.92%, #eae2d2 100%);
+}
+
+.elevation-ticks {
+  position: relative;
+  display: flex;
+  justify-content: space-between;
+  font-variant-numeric: tabular-nums;
+}
+
+.elevation-ticks span:nth-child(2),
+.elevation-ticks span:nth-child(3) {
+  position: absolute;
+  transform: translateX(-50%);
+}
+
+.elevation-ticks span:nth-child(2) { left: 35.90%; }
+.elevation-ticks span:nth-child(3) { left: 76.92%; }
 
 .layer-actions {
   display: grid;

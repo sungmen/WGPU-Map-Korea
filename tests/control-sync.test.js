@@ -27,7 +27,8 @@ test('fresh history document applies late restored controls and aligns values, l
     assert.equal(h.query('#'+id).checked,h.state.layers[id]);
   }
   assert.equal(h.query('#pitch-value').value,'0°');assert.equal(h.query('#flat').attributes['aria-pressed'],'true');
-  assert.equal(h.query('#tilt').attributes['aria-pressed'],'false');assert.equal(h.query('#slope-legend').hidden,false);
+  assert.equal(h.query('#tilt').attributes['aria-pressed'],'false');assert.equal(h.query('#slope-legend').hidden,true);
+  assert.equal(h.query('#elevation-legend').hidden,true);
 });
 test('persisted page retains current app settings and only redraws controls',()=>{
   const h=harness();h.state.opacity={ground:.5,buildings:.25,subway:.75};h.state.pitch=35;
@@ -53,6 +54,9 @@ test('shared pitch and visibility override fresh form restoration while BFCache 
   h.controls.pageshow({persisted:true});h.queued.shift()();
   assert.equal(h.applied.length,1);assert.equal(h.query('#ground').checked,true);
   assert.equal(h.query('#slope').checked,true);assert.equal(h.query('#pitch').value,'35');
+  assert.equal(h.query('#elevation-legend').hidden,true);assert.equal(h.query('#slope-legend').hidden,false);
+  h.state.slope=false;h.controls.sync();
+  assert.equal(h.query('#elevation-legend').hidden,false);assert.equal(h.query('#slope-legend').hidden,true);
 });
 test('invalid restored values use existing app settings instead of submitting invalid GPU or camera settings',()=>{
   const h=harness();for(const [id,value] of [['ground-opacity','101'],['buildings-opacity','NaN'],['subway-opacity',''],['pitch','81'],['quality','unknown']])h.query('#'+id).value=value;

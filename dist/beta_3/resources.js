@@ -134,6 +134,5 @@ export function importMesh(module,vertices,indices,metadata,descriptor) {
   if(indices&&indices.byteLength%4)throw new Error('지형 인덱스 용량이 유효하지 않습니다.');
   const indexValues=indices?new Uint32Array(indices.buffer,indices.byteOffset,indices.byteLength/4):new Uint32Array();
   const maxBytes=4*MIB;
-  if(indices&&descriptor.surfaceVertexCount!=null)return module.CpuMesh.from_indexed_surface(vertices,descriptor.byteLength,descriptor.vertexCount,maxBytes,new Uint32Array(),indexValues,descriptor.surfaceVertexCount);
   return indices?module.CpuMesh.from_indexed_packed(vertices,descriptor.byteLength,descriptor.vertexCount,maxBytes,new Uint32Array(ids),indexValues):module.CpuMesh.from_packed(vertices,descriptor.byteLength,descriptor.vertexCount,maxBytes,new Uint32Array(ids));
 }

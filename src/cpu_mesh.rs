@@ -95,7 +95,8 @@ impl CpuMesh {
     }
     /// Indexed terrain keeps its first grid vertices visible and its appended
     /// edge skirts depth-only. This uses the spare packed normal component,
-    /// preserving the 28-byte GPU and downloaded vertex contracts.
+    /// preserving the 28-byte GPU and downloaded vertex contracts. The tile
+    /// origin converts Mercator height to physical metres for the surface tint.
     #[allow(clippy::too_many_arguments)]
     pub fn from_indexed_surface(
         bytes: Vec<u8>,
@@ -105,6 +106,7 @@ impl CpuMesh {
         ids: Vec<u32>,
         indices: Vec<u32>,
         surface_vertex_count: usize,
+        origin_z: f64,
     ) -> Result<CpuMesh, String> {
         if indices.is_empty()
             || surface_vertex_count < 3
@@ -112,7 +114,10 @@ impl CpuMesh {
         {
             return Err("Invalid indexed terrain surface/skirt partition".into());
         }
-        Self::decode_packed(
+        if !(0. ..=1.).contains(&origin_z) {
+            return Err("Invalid normalized Mercator terrain origin".into());
+        }
+        let mut mesh = Self::decode_packed(
             bytes,
             expected_bytes,
             expected_vertices,
@@ -120,7 +125,20 @@ impl CpuMesh {
             ids,
             indices,
             Some(surface_vertex_count),
-        )
+        )?;
+        // Rows in the surface grid share a latitude. Adjacent tile edges use
+        // the same physical colour scale, independently of the tile's LOD.
+        let mut last_row = f32::NAN;
+        let mut scale = 1.;
+        for vertex in &mut mesh.vertices[..surface_vertex_count] {
+            let [_, y, z] = vertex.position;
+            if z != last_row {
+                scale = crate::korea_ground::meter_scale(origin_z + f64::from(z));
+                last_row = z;
+            }
+            vertex.color[..3].copy_from_slice(&elevation_color(f64::from(y) / scale));
+        }
+        Ok(mesh)
     }
     fn decode_packed(
         bytes: Vec<u8>,
@@ -186,6 +204,30 @@ impl CpuMesh {
         Self::from_vertices(vertices, indices, &ids, surface_vertex_count)
     }
 }
+
+fn elevation_color(metres: f64) -> [u8; 3] {
+    // Keep the displayed terrain legend in beta_3/style.css in sync.
+    const STOPS: [(f64, [u8; 3]); 6] = [
+        (0., [178, 191, 138]),
+        (300., [118, 145, 100]),
+        (700., [146, 151, 99]),
+        (1100., [179, 153, 109]),
+        (1500., [169, 158, 141]),
+        (1950., [234, 226, 210]),
+    ];
+    for band in STOPS.windows(2) {
+        let (low, a) = band[0];
+        let (high, b) = band[1];
+        if metres <= high {
+            let t = ((metres - low) / (high - low)).max(0.);
+            return std::array::from_fn(|i| {
+                (f64::from(a[i]) + (f64::from(b[i]) - f64::from(a[i])) * t).round() as u8
+            });
+        }
+    }
+    STOPS[STOPS.len() - 1].1
+}
+
 impl CpuMesh {
     pub(crate) fn from_vertices(
         mut vertices: Vec<GpuVertex>,
@@ -866,9 +908,17 @@ mod tests {
             0,
         );
         let indices = vec![0, 1, 2, 0, 2, 3, 0, 1, 4, 4, 1, 5];
-        let surface =
-            CpuMesh::from_indexed_surface(bytes.clone(), 168, 6, 216, vec![], indices.clone(), 4)
-                .unwrap();
+        let surface = CpuMesh::from_indexed_surface(
+            bytes.clone(),
+            168,
+            6,
+            216,
+            vec![],
+            indices.clone(),
+            4,
+            0.4,
+        )
+        .unwrap();
         assert!(
             surface.vertices()[..4]
                 .iter()
@@ -894,10 +944,65 @@ mod tests {
                     vec![],
                     indices.clone(),
                     invalid,
+                    0.4,
                 )
                 .is_err()
             );
         }
-        assert!(CpuMesh::from_indexed_surface(bytes, 168, 6, 216, vec![], vec![], 4).is_err());
+        assert!(CpuMesh::from_indexed_surface(bytes, 168, 6, 216, vec![], vec![], 4, 0.4).is_err());
+    }
+
+    #[test]
+    fn terrain_palette_uses_physical_height_at_each_latitude() {
+        let origin = 0.37;
+        let heights = [300., 1950., 700., 1950.];
+        let positions = heights
+            .into_iter()
+            .enumerate()
+            .map(|(i, height)| {
+                let z = (i / 2) as f32 / 128.;
+                let y = height * crate::korea_ground::meter_scale(origin + f64::from(z));
+                [(i % 2) as f32 / 128., y as f32, z]
+            })
+            .collect::<Vec<_>>();
+        let bytes = packed(&positions, 0);
+        let mesh = CpuMesh::from_indexed_surface(
+            bytes.clone(),
+            112,
+            4,
+            136,
+            vec![],
+            vec![0, 2, 1, 1, 2, 3],
+            4,
+            origin,
+        )
+        .unwrap();
+        for (vertex, height) in mesh.vertices().iter().zip(heights) {
+            assert_eq!(vertex.color[..3], elevation_color(height));
+            assert_eq!(vertex.color[3], 255);
+        }
+        assert_eq!(
+            mesh.vertices()
+                .iter()
+                .map(|v| v.position)
+                .collect::<Vec<_>>(),
+            positions
+        );
+        assert_ne!(elevation_color(300.), elevation_color(700.));
+        assert_eq!(elevation_color(-20.), elevation_color(0.));
+        assert_eq!(elevation_color(2000.), elevation_color(1950.));
+        assert!(
+            CpuMesh::from_indexed_surface(
+                bytes,
+                112,
+                4,
+                136,
+                vec![],
+                vec![0, 2, 1, 1, 2, 3],
+                4,
+                f64::NAN,
+            )
+            .is_err()
+        );
     }
 }

@@ -34,9 +34,10 @@ export class CpuMesh {
     /**
      * Indexed terrain keeps its first grid vertices visible and its appended
      * edge skirts depth-only. This uses the spare packed normal component,
-     * preserving the 28-byte GPU and downloaded vertex contracts.
+     * preserving the 28-byte GPU and downloaded vertex contracts. The tile
+     * origin converts Mercator height to physical metres for the surface tint.
      */
-    static from_indexed_surface(bytes: Uint8Array, expected_bytes: number, expected_vertices: number, max_bytes: number, ids: Uint32Array, indices: Uint32Array, surface_vertex_count: number): CpuMesh;
+    static from_indexed_surface(bytes: Uint8Array, expected_bytes: number, expected_vertices: number, max_bytes: number, ids: Uint32Array, indices: Uint32Array, surface_vertex_count: number, origin_z: number): CpuMesh;
     /**
      * V2 download layout: position xyz, color rgb (six Float32), feature Uint32.
      * Normals are derived in Rust, keeping browser adapters out of geometry work.
@@ -268,7 +269,7 @@ export interface InitOutput {
     readonly cpumesh_cpu_bytes: (a: number) => number;
     readonly cpumesh_feature_ids: (a: number) => [number, number];
     readonly cpumesh_from_indexed_packed: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => [number, number, number];
-    readonly cpumesh_from_indexed_surface: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => [number, number, number];
+    readonly cpumesh_from_indexed_surface: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number) => [number, number, number];
     readonly cpumesh_from_packed: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number, number];
     readonly cpumesh_index_count: (a: number) => number;
     readonly cpumesh_length: (a: number) => number;

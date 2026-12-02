@@ -190,7 +190,8 @@ export class CpuMesh {
     /**
      * Indexed terrain keeps its first grid vertices visible and its appended
      * edge skirts depth-only. This uses the spare packed normal component,
-     * preserving the 28-byte GPU and downloaded vertex contracts.
+     * preserving the 28-byte GPU and downloaded vertex contracts. The tile
+     * origin converts Mercator height to physical metres for the surface tint.
      * @param {Uint8Array} bytes
      * @param {number} expected_bytes
      * @param {number} expected_vertices
@@ -198,16 +199,17 @@ export class CpuMesh {
      * @param {Uint32Array} ids
      * @param {Uint32Array} indices
      * @param {number} surface_vertex_count
+     * @param {number} origin_z
      * @returns {CpuMesh}
      */
-    static from_indexed_surface(bytes, expected_bytes, expected_vertices, max_bytes, ids, indices, surface_vertex_count) {
+    static from_indexed_surface(bytes, expected_bytes, expected_vertices, max_bytes, ids, indices, surface_vertex_count, origin_z) {
         const ptr0 = passArray8ToWasm0(bytes, wasm.__wbindgen_malloc);
         const len0 = WASM_VECTOR_LEN;
         const ptr1 = passArray32ToWasm0(ids, wasm.__wbindgen_malloc);
         const len1 = WASM_VECTOR_LEN;
         const ptr2 = passArray32ToWasm0(indices, wasm.__wbindgen_malloc);
         const len2 = WASM_VECTOR_LEN;
-        const ret = wasm.cpumesh_from_indexed_surface(ptr0, len0, expected_bytes, expected_vertices, max_bytes, ptr1, len1, ptr2, len2, surface_vertex_count);
+        const ret = wasm.cpumesh_from_indexed_surface(ptr0, len0, expected_bytes, expected_vertices, max_bytes, ptr1, len1, ptr2, len2, surface_vertex_count, origin_z);
         if (ret[2]) {
             throw takeFromExternrefTable0(ret[1]);
         }

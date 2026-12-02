@@ -95,6 +95,7 @@ fn indexed_terrain_occludes_compacted_v2_buildings_even_with_zero_opacity() {
             vec![],
             vec![0, 1, 2, 0, 2, 3, 1, 4, 2, 4, 5, 2],
             4,
+            0.4,
         )
         .unwrap();
         let skirt_terrain = buffer(
@@ -210,16 +211,18 @@ fn indexed_terrain_occludes_compacted_v2_buildings_even_with_zero_opacity() {
                 samples,
                 &layout,
             );
-            for (reverse, alpha, slope, skirt) in [
-                (false, 0f32, 0, 0),
-                (false, 1., 0, 0),
-                (true, 0., 0, 0),
-                (true, 1., 0, 0),
-                (false, 1., 1, 0),
-                (false, 1., 2, 0),
-                (false, 1., 0, 1),
-                (false, 1., 0, 2),
-                (false, 1., 0, 3),
+            for (reverse, alpha, slope, skirt, surface_style) in [
+                (false, 0f32, 0, 0, 0f32),
+                (false, 1., 0, 0, 0.),
+                (true, 0., 0, 0, 0.),
+                (true, 1., 0, 0, 0.),
+                (false, 1., 1, 0, 0.),
+                (false, 1., 2, 0, 0.),
+                (false, 1., 0, 1, 0.),
+                (false, 1., 0, 2, 0.),
+                (false, 1., 0, 3, 0.),
+                (false, 1., 0, 0, 1.), // slope palette
+                (false, 1., 0, 0, 2.), // elevation hillshade
             ] {
                 let camera_values: [f32; 16] = if slope != 0 {
                     [
@@ -249,7 +252,7 @@ fn indexed_terrain_occludes_compacted_v2_buildings_even_with_zero_opacity() {
                 queue.write_buffer(
                     &terrain_settings,
                     0,
-                    bytemuck::cast_slice(&[alpha, 1., 0., 0.]),
+                    bytemuck::cast_slice(&[alpha, 1., 0., surface_style]),
                 );
                 let texture = |format, sample_count, usage| {
                     device.create_texture(&wgpu::TextureDescriptor {
@@ -383,11 +386,9 @@ fn indexed_terrain_occludes_compacted_v2_buildings_even_with_zero_opacity() {
                 } else if skirt != 0 {
                     let pixel_at =
                         |x: usize, y: usize| &bytes[y * 256 + x * 4..y * 256 + x * 4 + 4];
-                    assert_eq!(
-                        pixel_at(4, 8),
-                        [0, 255, 0, 255],
-                        "Terrain surface remains colored"
-                    );
+                    let surface = pixel_at(4, 8);
+                    assert_eq!(surface[3], 255, "Terrain surface remains opaque");
+                    assert!(surface[1] > surface[0] && surface[0] > surface[2]);
                     for (x, y) in [(10, 6), (10, 10)] {
                         assert_eq!(
                             pixel_at(x, y),
@@ -424,6 +425,11 @@ fn indexed_terrain_occludes_compacted_v2_buildings_even_with_zero_opacity() {
                             &[255, 0, 0, 255]
                         } else if alpha == 0. {
                             &[0, 0, 0, 0]
+                        } else if surface_style == 1. {
+                            &[222, 38, 48, 255]
+                        } else if surface_style == 2. {
+                            // The test plate faces away from the NW terrain light.
+                            &[0, 122, 0, 255]
                         } else {
                             &[0, 255, 0, 255]
                         },

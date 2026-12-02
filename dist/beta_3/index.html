@@ -5,7 +5,7 @@
   <meta name="theme-color" content="#fdfdfc">
   <title>대한민국 입체지도</title>
   <link rel="stylesheet" href="../vendor/maplibre-gl.css">
-  <link rel="stylesheet" href="./style.css?v=measurement">
+  <link rel="stylesheet" href="./style.css?v=terrain-elevation">
 </head>
 <body>
   <main id="map-shell" aria-label="대한민국 입체지도"><div id="basemap"></div><canvas id="overlays" aria-hidden="true"></canvas><span id="measure-crosshair" aria-hidden="true" hidden></span></main>
@@ -50,7 +50,7 @@
     <div class="panel-heading"><h2 id="layer-title">레이어</h2><button class="panel-close" type="button" aria-label="레이어 닫기" popovertarget="layer-controls" popovertargetaction="hide">×</button></div>
     <div class="layer-row">
       <label><span class="layer-name">지형<small>Copernicus 30m 추정 지면</small></span><input id="ground" type="checkbox"></label>
-      <label class="opacity">투명도 <input id="ground-opacity" type="range" min="0" max="100" value="82" aria-label="도시 지형 투명도"><output id="ground-opacity-value">82%</output></label>
+      <label class="opacity">투명도 <input id="ground-opacity" type="range" min="0" max="100" value="22" aria-label="지형 투명도"><output id="ground-opacity-value">22%</output></label>
     </div>
     <div class="layer-row">
       <label><span class="layer-name">건물<small id="building-detail">원본 외곽선</small></span><input id="buildings" type="checkbox" checked></label>
@@ -61,6 +61,11 @@
       <label class="opacity">투명도 <input id="subway-opacity" type="range" min="0" max="100" value="0" aria-label="지하철 투명도"><output id="subway-opacity-value">0%</output></label>
     </div>
     <label class="option"><input id="slope" type="checkbox">지형 경사 색상</label>
+    <div id="elevation-legend" hidden>
+      <span>고도 (m)</span>
+      <div class="elevation-ramp" aria-hidden="true"></div>
+      <div class="elevation-ticks"><span>0</span><span>700</span><span>1,500</span><span>1,950</span></div>
+    </div>
     <div id="slope-legend" hidden>초록 0° · 노랑 15° · 주황 30° · 빨강 45°+</div>
     <div class="ground-readout" id="ground-readout" hidden><span>중심 지면</span><strong id="ground-height">—</strong></div>
     <fieldset class="coverage-controls" id="coverage-controls">
@@ -146,6 +151,6 @@
     </div>
   </details>
   <div id="message" role="status" hidden></div>
-  <script type="module" src="./main.js?v=stream-validation"></script>
+  <script type="module" src="./main.js?v=terrain-elevation"></script>
 </body>
 </html>

@@ -2,6 +2,7 @@ import {MIB,fetchPageBytes,fetchCompressed,decodePayload,verifyPageBytes,createS
 import {applyEstimatedBuildingHeights} from './estimated-buildings.js';
 // The native runtime makes coverage, LOD, admission and budget decisions. This
 // bridge owns asynchronous browser requests and the corresponding WASM handles.
+export const DEFAULT_TERRAIN_OPACITY=.78;
 export function createNationalStream({module,runtime,atlas,base,onChange=()=>{},onError=()=>{},metrics,footprints=false,isApartment,
   transport={fetchPageBytes,fetchCompressed,decodePayload}}) {
   const resources=new Map(),pending=new Map(),decoder=createSerialDecoder();
@@ -29,7 +30,7 @@ export function createNationalStream({module,runtime,atlas,base,onChange=()=>{},
     const target=renderer;
     try {
       if(target){
-        const opacity=resource.kind==='terrain'?view?.groundOpacity??.18:resource.kind==='subway'?view?.subwayOpacity??1:view?.buildingOpacity??.92;
+        const opacity=resource.kind==='terrain'?view?.groundOpacity??DEFAULT_TERRAIN_OPACITY:resource.kind==='subway'?view?.subwayOpacity??1:view?.buildingOpacity??.92;
         target.upload_cpu_layer(resource.gpuId,resource.owner,opacity,resource.kind==='subway');
         target.set_layer_origin(resource.gpuId,resource.origin[0],resource.origin[2]);
         target.set_layer_group(resource.gpuId,resource.kind==='subway'?20:0);
@@ -119,13 +120,16 @@ export function createNationalStream({module,runtime,atlas,base,onChange=()=>{},
           runtime.register_candidates_json(metadataText,bytes);
         } else {
           const bytes=decoded.vertices??decoded.mesh;
-          owner=importMesh(module,bytes,decoded.indices,metadata,{byteLength:bytes.byteLength,vertexCount:bytes.byteLength/28,surfaceVertexCount:request.kind==='terrain'?129*129:undefined});
+          const vertexCount=bytes.byteLength/28;
           if(request.kind==='terrain'){
+            if(!decoded.indices||decoded.indices.byteLength%4)throw new Error('지형 인덱스 용량이 유효하지 않습니다.');
+            const indices=new Uint32Array(decoded.indices.buffer,decoded.indices.byteOffset,decoded.indices.byteLength/4);
+            owner=module.CpuMesh.from_indexed_surface(bytes,bytes.byteLength,vertexCount,4*MIB,new Uint32Array(),indices,129*129,request.origin[2]);
             const values=new Float32Array(decoded.ground.buffer,decoded.ground.byteOffset,decoded.ground.byteLength/4);
             groundBytes=atlas.insert(request.key,values,decoded.validity,request.origin[0],request.origin[2],request.bounds[2]-request.bounds[0]);
             groundInserted=true;
             if(footprints)runtime.register_ground(request.key,request.origin,request.bounds,values,decoded.validity);
-          }
+          }else owner=importMesh(module,bytes,decoded.indices,metadata,{byteLength:bytes.byteLength,vertexCount});
         }
         const resource={key:request.key,kind:request.kind,gpuId:nextId[request.kind]++,origin:request.origin,bounds:request.bounds,owner,metadata,footprint,compact:null,
           // Native candidate strings/catalogs are charged separately by Rust.
@@ -211,7 +215,7 @@ export function createNationalStream({module,runtime,atlas,base,onChange=()=>{},
       } else {
         if(resource.installedRenderer!==renderer)continue;
         renderer.set_layer_visible(resource.gpuId,visible&&(resource.kind==='terrain'?terrainEnabled:resource.kind==='subway'?currentView.subway:currentView.buildings));
-        renderer.set_layer_opacity(resource.gpuId,resource.kind==='terrain'?currentView.groundOpacity??.18:resource.kind==='subway'?currentView.subwayOpacity??1:currentView.buildingOpacity??.92);
+        renderer.set_layer_opacity(resource.gpuId,resource.kind==='terrain'?currentView.groundOpacity??DEFAULT_TERRAIN_OPACITY:resource.kind==='subway'?currentView.subwayOpacity??1:currentView.buildingOpacity??.92);
         if(resource.kind==='terrain'){renderer.set_layer_occluder(resource.gpuId,visible&&terrainEnabled&&currentView.buildings);renderer.set_layer_surface_style(resource.gpuId,resource.owner.index_count(),currentView.slope??false);}
       }
     }

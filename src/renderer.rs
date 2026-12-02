@@ -13,6 +13,14 @@ use wgpu::util::DeviceExt;
 
 const SELECTION_CAPACITY: usize = 1024;
 
+#[derive(Clone, Copy)]
+#[repr(u8)]
+enum SurfaceStyle {
+    Mesh = 0,
+    Slope = 1,
+    Elevation = 2,
+}
+
 struct RenderLayer {
     id: u32,
     depth_group: u32,
@@ -40,7 +48,7 @@ struct RenderLayer {
     visible: bool,
     opacity: f32,
     emissive: bool,
-    slope: bool,
+    surface_style: SurfaceStyle,
 }
 impl RenderLayer {
     fn drawable(&self) -> bool {
@@ -245,7 +253,7 @@ impl MapRenderer {
             visible: true,
             opacity: opacity.clamp(0.0, 1.0),
             emissive,
-            slope: false,
+            surface_style: SurfaceStyle::Mesh,
         };
         self.remove_layer(id)?;
         self.layers.push(layer);
@@ -551,7 +559,7 @@ impl MapRenderer {
             visible: true,
             opacity: opacity.clamp(0., 1.),
             emissive: false,
-            slope: false,
+            surface_style: SurfaceStyle::Mesh,
         };
         self.remove_layer(id)?;
         self.layers.push(layer);
@@ -677,7 +685,7 @@ impl MapRenderer {
             visible: true,
             opacity: opacity.clamp(0., 1.),
             emissive: false,
-            slope: false,
+            surface_style: SurfaceStyle::Mesh,
         };
         self.remove_layer(id)?;
         self.layers.push(layer);
@@ -959,7 +967,11 @@ impl MapRenderer {
             ));
         }
         layer.draw_vertex_count = vertex_limit.min(layer.vertex_count) / 3 * 3;
-        layer.slope = slope;
+        layer.surface_style = if slope {
+            SurfaceStyle::Slope
+        } else {
+            SurfaceStyle::Elevation
+        };
         Ok(())
     }
 
@@ -1228,7 +1240,7 @@ impl MapRenderer {
                 if layer.visible { layer.opacity } else { 0.0 },
                 f32::from(layer.emissive),
                 f32::from(layer.selectable),
-                f32::from(layer.slope),
+                f32::from(layer.surface_style as u8),
             ];
             if let Some(settings) = layer.last_settings.changed(settings) {
                 self.queue

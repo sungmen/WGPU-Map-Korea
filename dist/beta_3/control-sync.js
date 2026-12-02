@@ -2,6 +2,10 @@
 // A fresh document applies those values; BFCache keeps the existing app state.
 export const mapLayerIds=Object.freeze(['ground','buildings','subway']);
 const qualities=new Set(['economy','balanced','sharp']);
+export function syncTerrainLegends(query,ground,slope) {
+  query('#elevation-legend').hidden=!ground||slope;
+  query('#slope-legend').hidden=!ground||!slope;
+}
 export function createMapControlSync({query,getState,apply,scope,
   initialOverrides={},schedule=callback=>setTimeout(callback,0),cancel=clearTimeout}) {
   let pending=null,disposed=false;
@@ -16,7 +20,7 @@ export function createMapControlSync({query,getState,apply,scope,
       query('#'+id+'-opacity').value=String(value);
       query('#'+id+'-opacity-value').textContent=value+'%';
     }
-    query('#slope').checked=state.slope;query('#slope-legend').hidden=!state.slope;
+    query('#slope').checked=state.slope;syncTerrainLegends(query,state.layers.ground,state.slope);
     query('#quality').value=state.quality;
     query('#pitch').value=String(Math.round(state.pitch));query('#pitch-value').value=Math.round(state.pitch)+'°';
     for(const [id,pressed] of [['flat',state.pitch<1],['tilt',state.pitch>=1],

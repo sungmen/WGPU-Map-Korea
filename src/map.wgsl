@@ -84,11 +84,19 @@ fn slope_color(normal: vec3f) -> vec3f {
     if input.skirt>0.0 {return vec4f(0.0);}
     let light = normalize(vec3f(-0.5,0.9,-0.35));
     let shade = 0.53 + 0.47 * max(dot(normalize(input.normal), light),0.0);
-    let brightness = mix(shade, 1.0, settings.values.y);
+    var brightness = mix(shade, 1.0, settings.values.y);
     let contour = input.id < -2.5;
     let opacity = select(settings.values.x,min(0.85,settings.values.x*3.55),contour);
     var base=input.color.xyz;
-    if settings.values.w>0.5 && !contour {base=slope_color(input.normal);}
+    // SurfaceStyle in renderer.rs. The terrain light comes from the
+    // north-west at a lower angle to reveal opposing faces of the ridges.
+    if settings.values.w == 2.0 {
+        let terrain_light = normalize(vec3f(-0.64, 0.55, -0.53));
+        let facing = max(dot(normalize(input.normal), terrain_light), 0.0);
+        brightness = 0.48 + 0.68 * facing;
+    } else if settings.values.w == 1.0 && !contour {
+        base = slope_color(input.normal);
+    }
     var color=base*select(brightness,1.0,contour);
     var alpha=opacity*input.color.w;
     if settings.values.z>0.5 && input.id>0.0 {

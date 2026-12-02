@@ -3,12 +3,12 @@ import * as maplibre from '../vendor/maplibre-gl.mjs';
 import {skyAt} from '../sky.js';
 import {QUALITY_PRESETS,qualityDimensions} from '../quality.js';
 import {createRendererLifecycle} from '../renderer-lifecycle.js';
-import {createNationalStream} from './stream.js?v=stream-validation';
+import {createNationalStream,DEFAULT_TERRAIN_OPACITY} from './stream.js?v=terrain-elevation';
 import {fetchPage,loadApartmentIds} from './resources.js?v=stream-validation';
 import {createNationalMetrics} from './performance.js';
 import {createFrameCamera} from './camera-frame.js';
 import {connectNationalStartup,createReadyFrameHandler,disposeNationalDataset,prepareNationalDataset} from './startup.js?v=stream-validation';
-import {createMapControlSync,mapLayerIds} from './control-sync.js?v=map-sharing';
+import {createMapControlSync,mapLayerIds,syncTerrainLegends} from './control-sync.js?v=terrain-elevation';
 import {connectPlaceSearch,createPlaceSearch} from './place-search.js?v=stream-validation';
 import {MAP_VIEW_LIMITS,createMapClickMode,inMapBounds,makeViewLink,readViewLink} from './map-view-link.js';
 import {buildingDetails,createDetailList} from './feature-details.js';
@@ -31,12 +31,11 @@ const requestedPlace=params.get('place'),initialPlace=Object.hasOwn(PLACES,reque
 const sharedView=readViewLink(params),mapClickMode=createMapClickMode();
 const dataset=/^[a-zA-Z0-9_-]{1,80}$/.test(requestedDataset)?requestedDataset:deployment.defaultDataset;
 const base=new URL(dataset+'/',new URL(deployment.dataBase,import.meta.url)).href,canvas=$('#overlays'),metrics=createNationalMetrics(),selectedInfo=new Map();
-const opacity={ground:.18,buildings:.92,subway:1};
+const opacity={ground:DEFAULT_TERRAIN_OPACITY,buildings:.92,subway:1};
 const layerVisibility=Object.fromEntries(mapLayerIds.map(id=>[id,$('#'+id).checked]));
 if(sharedView.layers){
   for(const id of ['ground','buildings'])layerVisibility[id]=$('#'+id).checked=sharedView.layers[id];
   $('#slope').checked=sharedView.layers.slope;
-  $('#slope-legend').hidden=!sharedView.layers.slope;
 }
 const subwayLayer=$('#subway-layer');
 const layerToggle=$('#layers-toggle'),layerPanel=$('#layer-controls');
@@ -44,6 +43,7 @@ const placeToggle=$('#place-toggle'),regionPicker=$('#region-picker');
 const placeButtons=[...regionPicker.querySelectorAll('[data-place]')];
 let module,wasmReady,runtime,atlas,stream,renderer,manifest,loadPromise,loadController,dataError,quality='balanced',matrix=null,streamTimer,noticeTimer;
 let closed=false,mapReady=false,candidates=[],renderMisses=0,background='normal',slope=$('#slope').checked;
+syncTerrainLegends($,layerVisibility.ground,slope);
 let coverageModule;
 let selectionReturnFocus;
 const viewTrace=[];
@@ -87,8 +87,8 @@ listen(coverageControls,'change',()=>{
 function notice(text){if(closed)return;clearTimeout(noticeTimer);$('#message').textContent=text;$('#message').hidden=false;noticeTimer=setTimeout(()=>{$('#message').hidden=true;},8000);}
 function resize(){if(closed)return;const target=map.getCanvas(),size=qualityDimensions(target.width,target.height,QUALITY_PRESETS[quality].scale,renderer?.max_texture_dimension()??8192);if(canvas.width!==size.width||canvas.height!==size.height){canvas.width=size.width;canvas.height=size.height;renderer?.resize(size.width,size.height);}}
 async function ensureWasm(){
-  module??=await import('../pkg/korea_map.js?v=stream-validation');
-  wasmReady??=module.default({module_or_path:new URL('../pkg/korea_map_bg.wasm?v=stream-validation',import.meta.url)}).catch(error=>{wasmReady=null;throw error;});
+  module??=await import('../pkg/korea_map.js?v=terrain-elevation');
+  wasmReady??=module.default({module_or_path:new URL('../pkg/korea_map_bg.wasm?v=terrain-elevation',import.meta.url)}).catch(error=>{wasmReady=null;throw error;});
   await wasmReady;scope.signal.throwIfAborted();return module;
 }
 function ready(){if(!renderer||lifecycle.state!=='ready')return false;if(renderer.is_device_lost()){void lifecycle.recover().catch(()=>{});return false;}return true;}
@@ -369,11 +369,15 @@ map.on('click',event=>{
 });
 map.on('error',event=>{if(!closed)console.error('Korea map:',event.error);});
 for(const id of mapLayerIds){
-  listen($('#'+id),'change',event=>{layerVisibility[id]=event.target.checked;updateStreams();});
+  listen($('#'+id),'change',event=>{
+    layerVisibility[id]=event.target.checked;
+    if(id==='ground')syncTerrainLegends($,layerVisibility.ground,slope);
+    updateStreams();
+  });
   listen($('#'+id+'-opacity'),'input',event=>{setTransparency(id,Number(event.target.value));updateStreams();});
 }
 function setTransparency(id,value){opacity[id]=1-value/100;$('#'+id+'-opacity-value').value=value+'%';}
-listen($('#slope'),'change',event=>{slope=event.target.checked;$('#slope-legend').hidden=!slope;updateStreams();});
+listen($('#slope'),'change',event=>{slope=event.target.checked;syncTerrainLegends($,layerVisibility.ground,slope);updateStreams();});
 function applyBackground(type){
   background=type;
   for(const id of ['normal','satellite']){const active=id===type;if(mapReady && sources[id])map.setLayoutProperty(id,'visibility',active?'visible':'none');$('#'+id).classList.toggle('active',active);$('#'+id).setAttribute('aria-pressed',String(active));}
