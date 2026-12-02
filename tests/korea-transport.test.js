@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {gzipSync} from 'node:zlib';
 import {createHash,webcrypto} from 'node:crypto';
-import {datasetUrl,validateDescriptor,fetchCompressed,decodePayload,fetchPage,createSerialDecoder} from '../dist/beta_3/resources.js';
+import {DatasetRequestError,datasetUrl,validateDescriptor,fetchCompressed,decodePayload,fetchPage,createSerialDecoder} from '../dist/beta_3/resources.js';
 globalThis.crypto??=webcrypto;
 const hash=bytes=>createHash('sha256').update(bytes).digest('hex');
 function payload(source=Buffer.from('verified public geometry')) {
@@ -14,6 +14,13 @@ test('national transport rejects escape paths and nonfinite/oversize payload con
   for(const path of ['../secret','/absolute','https://elsewhere.test/file','nodes/%2e%2e/%2e%2e/outside','nodes\\private'])assert.throws(()=>datasetUrl('http://localhost/data/korea/snapshot/',path));
   const {d}=payload();assert.equal(validateDescriptor(d),d);
   for(const bad of [{byteLength:Infinity},{byteLength:0},{byteLength:4194305},{compressedByteLength:-1},{sha256:'invalid'}])assert.throws(()=>validateDescriptor({...d,...bad}));
+});
+test('dataset filenames match the packaged relative path contract',()=>{
+  const base='https://maps.example/archive%20files/';
+  assert.equal(datasetUrl(base,'search/12f-name_v2.json.gz'),base+'search/12f-name_v2.json.gz');
+  for(const path of ['./manifest.json','nodes//tile.json','manifest.json?version=2','manifest.json#section','tile copy.json']){
+    assert.throws(()=>datasetUrl(base,path),/경로/);
+  }
 });
 test('bounded national transfer and decode verify both hashes and reject corruption',async t=>{
   const {d,source,compressed}=payload();
@@ -87,4 +94,24 @@ test('deadline aborts a manifest body that stalls after HTTP headers',async t=>{
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
   t.after(()=>{server.closeAllConnections();server.close();});
   await assert.rejects(fetchPage('http://127.0.0.1:'+server.address().port+'/','manifest.json'),{name:'TimeoutError'});
+});
+
+test('national transport rejects redirects and accepts the direct packaged URL',async t=>{
+  const {createServer}=await import('node:http');
+  const requested=[];
+  const server=createServer((req,res)=>{
+    requested.push(req.url);
+    if(req.url==='/maps/manifest.json'){
+      res.writeHead(302,{Location:'/maps/published.json'});
+      res.end();
+    }else res.end('{"formatVersion":2}');
+  });
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+  t.after(()=>{server.closeAllConnections();server.close();});
+  const base='http://127.0.0.1:'+server.address().port+'/maps/';
+  await assert.rejects(fetchPage(base,'manifest.json'),DatasetRequestError);
+  assert.deepEqual(requested,['/maps/manifest.json']);
+  const result=await fetchPage(base,'published.json');
+  assert.equal(result.value.formatVersion,2);
+  assert.deepEqual(requested,['/maps/manifest.json','/maps/published.json']);
 });

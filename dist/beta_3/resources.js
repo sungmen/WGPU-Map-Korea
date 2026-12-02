@@ -2,7 +2,8 @@
 export const MIB=1048576;
 export class DatasetRequestError extends Error {}
 export function datasetUrl(base,path) {
-  if(typeof path!=='string'||!path||path.includes('\\')||path.split('/').some(part=>part==='..')||/^[a-z]+:/i.test(path)||path.startsWith('/'))throw new Error('자료 경로가 유효하지 않습니다.');
+  if(typeof path!=='string'||!path||/[^A-Za-z0-9_./-]/.test(path)||
+    path.split('/').some(part=>!part||part==='.'||part==='..'))throw new Error('자료 경로가 유효하지 않습니다.');
   const root=new URL(base,globalThis.location?.href??'http://localhost/');
   const url=new URL(path,root);
   if(url.origin!==root.origin||!url.pathname.startsWith(root.pathname))throw new Error('자료 범위를 벗어난 요청입니다.');
@@ -53,7 +54,7 @@ function transferSignal(signal) {
 async function fetchBytes(base,path,signal,length,kind) {
   const requestSignal=transferSignal(signal);
   const url=datasetUrl(base,path);
-  const response=await fetch(url,{signal:requestSignal,cache:'no-cache'}).catch(error=>{
+  const response=await fetch(url,{signal:requestSignal,cache:'no-cache',redirect:'error'}).catch(error=>{
     requestSignal.throwIfAborted();
     throw new DatasetRequestError(`${kind} 요청 실패`,{cause:error});
   });

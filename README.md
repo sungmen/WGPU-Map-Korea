@@ -81,7 +81,7 @@ python3 scripts/export-apartment-ids.py --index <V2-index.sqlite> --dataset <데
 python3 scripts/package-national.py --full --data-base https://maps.example.org/data/korea/
 ```
 
-이 모드에서는 `out/`를 Pages에, `release-data/`의 **내용**을 지정한 HTTPS 디렉터리에 업로드한다. 데이터 호스트는 지도 사이트 출처의 CORS GET을 허용하고, `.gz`는 HTTP `Content-Encoding: gzip` 없이 원본 압축 바이트를 보내야 한다. 앱 호스트는 `.wasm`을 `application/wasm`으로 보낸다. 배포 후 지도 출처 메뉴에서 전체 파일 목록과 데이터 이용 조건을 열 수 있다. `files.json`의 각 `url`은 그 파일 목록 기준 상대 주소다.
+이 모드에서는 `out/`를 Pages에, `release-data/`의 **내용**을 지정한 HTTPS 디렉터리에 업로드한다. 데이터 호스트는 지도 사이트 출처의 CORS GET을 허용하고, 목록과 타일 요청에 지정된 URL에서 직접 응답해야 한다. `.gz`는 HTTP `Content-Encoding: gzip` 없이 원본 압축 바이트를 보내야 한다. 앱 호스트는 `.wasm`을 `application/wasm`으로 보낸다. 배포 후 지도 출처 메뉴에서 전체 파일 목록과 데이터 이용 조건을 열 수 있다. `files.json`의 각 `url`은 그 파일 목록 기준 상대 주소다.
 
 데이터가 이미 호스팅되어 있고 화면 코드만 바뀌었다면 `--site-only --data-base <운영 HTTPS 주소>`로 앱만 패키징할 수 있다. 이 모드는 로컬 데이터 폴더를 요구하지 않는다. 운영 서버에 전국 상세판이 있으면 `--full`을 함께 지정한다. 데이터 호스트에는 지하철 제외 후 생성한 공개 패키지의 `manifest.json`, `files.json`과 데이터만 올린다. 이전 데이터를 이미 올렸다면 지하철 파일이 계속 다운로드되지 않도록 공개 폴더 전체를 교체하거나 새 HTTPS 디렉터리를 사용한다. 처음 게시할 때 실제 사이트에서 manifest, 노드 JSON, 압축 타일, 파일 목록에 접근할 수 있는지 확인한다. Pages 게시에는 저장소 쓰기 권한과 Pages 게시 소스를 설정할 권한이 필요하다. [GitHub Pages 게시 소스 설정](https://docs.github.com/en/pages/getting-started-with-github-pages/configuring-a-publishing-source-for-your-github-pages-site)
 

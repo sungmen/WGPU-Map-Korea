@@ -111,3 +111,18 @@ test('invalid page integrity is distinct from missing terrain and is retryable',
   controller.abort();
   await assert.rejects(sampler([north], controller.signal), {name: 'AbortError'});
 });
+
+test('invalid manifest roots are rejected before allocating the WASM terrain atlas', async () => {
+  const {manifest} = fixtureFiles();
+  const validRoot = manifest.roots[0];
+  let allocations = 0;
+  const module = {GroundAtlas: class {constructor() {allocations++;}}};
+  const sampler = createTerrainProfileSampler({base: 'https://fixture.test/', dataset,
+    getManifest: () => manifest, getModule: () => module});
+  const signal = new AbortController().signal;
+  manifest.roots = [null];
+  await assert.rejects(sampler([north], signal), /전국 지형 목록/);
+  manifest.roots = [validRoot, validRoot];
+  await assert.rejects(sampler([north], signal), /중복 타일/);
+  assert.equal(allocations, 0);
+});

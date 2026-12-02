@@ -1,4 +1,4 @@
-import {MIB,decodePayload,fetchCompressed,fetchPage,fetchPageBytes,verifyPageBytes} from './resources.js?v=measurement';
+import {MIB,decodePayload,fetchCompressed,fetchPage,fetchPageBytes,verifyPageBytes} from './resources.js?v=stream-validation';
 
 const GRID = 129 * 129;
 const MAX_PAGE_CACHE = 128;
@@ -102,17 +102,17 @@ export function createTerrainProfileSampler({base, dataset, getManifest, getModu
     const {rootZoom, leafZoom, roots} = manifest ?? {};
     if (manifest?.datasetId !== dataset || !Number.isInteger(rootZoom) || rootZoom < 7 ||
         !Number.isInteger(leafZoom) || leafZoom > 13 || leafZoom < rootZoom ||
-        !Array.isArray(roots) || roots.length > 64) {
+        !Array.isArray(roots) || roots.length > 64 || roots.some(stub => typeof stub?.key !== 'string')) {
       throw new Error('전국 지형 목록을 확인하지 못했습니다.');
     }
+    const rootsByKey = new Map(roots.map(stub => [stub.key, stub]));
+    if (rootsByKey.size !== roots.length) throw new Error('전국 지형 목록에 중복 타일이 있습니다.');
 
-    const atlas = new module.GroundAtlas();
     const pageWork = new Map();
     const gridWork = new Map();
     const payloadWork = new Map();
     const pathWork = new Map();
     const activeGrids = new Set();
-    const rootsByKey = new Map(roots.map(stub => [stub.key, stub]));
     const results = new Array(points.length);
     let pageRequests = 0;
     let gridRequests = 0;
@@ -184,6 +184,7 @@ export function createTerrainProfileSampler({base, dataset, getManifest, getModu
       }
     }
 
+    const atlas = new module.GroundAtlas();
     try {
       const workers = await Promise.allSettled(Array.from({length: Math.min(WORKERS, points.length)}, worker));
       requestSignal.throwIfAborted();
