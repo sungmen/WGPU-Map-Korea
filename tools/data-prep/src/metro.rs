@@ -1,3 +1,4 @@
+use crate::country::KOREA_OSM_SHA256;
 use anyhow::{Result, ensure};
 use osmpbfreader::{NodeId, OsmId, OsmPbfReader, Relation, Tags, WayId};
 use serde_json::{Value, json};
@@ -10,7 +11,6 @@ use std::{
 
 type Routes = BTreeSet<String>;
 type Coordinate = [f64; 2];
-const OSM_SHA256: &str = "70007aa979f8e362ca609fdc2d6302164c2f1379f11c8fc5fd39a7a2e79d3c17";
 
 struct RouteInfo {
     network: &'static str,
@@ -175,7 +175,7 @@ fn station_key(name: &str) -> String {
 pub fn export(input: &Path, output: &Path) -> Result<()> {
     let source_sha = crate::country::digest_file(input)?;
     ensure!(
-        source_sha == OSM_SHA256,
+        source_sha == KOREA_OSM_SHA256,
         "Expected the verified 2026-10-09 Korea OSM snapshot"
     );
     let mut definitions = BTreeMap::new();

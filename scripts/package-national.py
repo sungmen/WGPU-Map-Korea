@@ -12,7 +12,10 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from lib.national_coverage import COVERAGE_PATH, MAX_NODE_BYTES, coverage_record, encode_coverage
-from lib.public_metro import MetroPackageError, check_building_osm_snapshot, read_public_metro, stage_public_metro
+from lib.public_metro import (GEOFABRIK_URL, ODBL_URL, OSM_COPYRIGHT, OSM_FILE, OSM_SHA256, OSM_SNAPSHOT,
+                              MetroPackageError, check_building_osm_snapshot, read_public_metro, stage_public_metro)
+from lib.public_search import (BUILDING_TYPES, CATALOG_LIMIT, COMPRESSED_LIMIT, PUBLIC_TYPES, SEARCH_INDEX,
+                               SHARED_SEARCH_PATH, decode_shard, read_search_file, validate_catalog)
 
 ROOT = Path(__file__).resolve().parents[1]
 LITE_DATASET = "korea-261009-pages-shared-v1"
@@ -27,8 +30,6 @@ MAX_MANIFEST_BYTES = 256 * 1024
 MAX_PAYLOAD_BYTES = 4 * 1024 * 1024
 MAX_COMPRESSED_PAYLOAD_BYTES = MAX_PAYLOAD_BYTES + 65536
 UNSPECIFIED_SIZE = object()
-SEARCH_INDEX = "search/index.json"
-SEARCH_SHARD_BYTES = 4 * 1024 * 1024
 
 
 def default_source(dataset):
@@ -59,44 +60,45 @@ def read_gzip_payload(path, max_bytes):
 def package_search(source, destination, sources_url, save):
     if not (source / SEARCH_INDEX).exists():
         return False
-    save(SEARCH_INDEX, max_bytes=256 * 1024)
-    catalog = json.loads((destination / SEARCH_INDEX).read_bytes())
+    save(SEARCH_INDEX, max_bytes=CATALOG_LIMIT)
     provenance = json.loads((destination / sources_url).read_bytes())
     hashes = [entry["sha256"] for entry in provenance["files"] if entry["file"].endswith(".osm.pbf")]
-    if (not isinstance(catalog, dict) or catalog.keys() != {"version", "sourceSha256", "shards"}
-            or catalog["version"] != 1 or hashes != [catalog["sourceSha256"]]
-            or not re.fullmatch(r"[0-9a-f]{64}", catalog["sourceSha256"])
-            or not isinstance(catalog["shards"], dict) or len(catalog["shards"]) > 512):
-        raise ValueError("Invalid search index or OSM snapshot")
-    for key, entry in catalog["shards"].items():
-        if (not isinstance(entry, dict)
-                or entry.keys() != {"url", "byteLength", "compressedByteLength", "sha256", "uncompressedSha256"}
-                or not re.fullmatch(r"[01][0-9a-f]{2}", key)
-                or not re.fullmatch(r"[0-9a-f]{64}", entry["sha256"])
-                or not re.fullmatch(r"[0-9a-f]{64}", entry["uncompressedSha256"])
-                or entry["url"] != f"search/{key}-{entry['sha256'][:16]}.json.gz"
-                or type(entry["byteLength"]) is not int or not 0 < entry["byteLength"] <= SEARCH_SHARD_BYTES
-                or type(entry["compressedByteLength"]) is not int
-                or not 0 < entry["compressedByteLength"] <= SEARCH_SHARD_BYTES + 65536):
-            raise ValueError("Invalid search shard descriptor")
-        save(entry["url"], entry["compressedByteLength"], entry["sha256"], SEARCH_SHARD_BYTES + 65536)
-        raw = read_gzip_payload(destination / entry["url"], entry["byteLength"])
-        if len(raw) != entry["byteLength"] or hashlib.sha256(raw).hexdigest() != entry["uncompressedSha256"]:
-            raise ValueError("Search shard integrity mismatch")
-        records = json.loads(raw)
-        if not isinstance(records, list):
-            raise ValueError("Invalid search shard records")
-        for record in records:
-            if (not isinstance(record, list) or len(record) != 6 or record[0] not in ("building", "address")
-                    or not isinstance(record[1], str) or not re.fullmatch(r"(?:way|relation)/[0-9]+", record[1])
-                    or not isinstance(record[2], str) or not record[2] or not isinstance(record[5], str)
-                    or type(record[3]) not in (int, float) or not -180 <= record[3] <= 180
-                    or type(record[4]) not in (int, float) or not -90 <= record[4] <= 90):
-                raise ValueError("Invalid public search record")
+    catalog = validate_catalog((destination / SEARCH_INDEX).read_bytes(), hashes[0] if len(hashes) == 1 else None)
+    for entry in catalog["shards"].values():
+        save(entry["url"], entry["compressedByteLength"], entry["sha256"], COMPRESSED_LIMIT)
+        decode_shard((destination / entry["url"]).read_bytes(), entry, BUILDING_TYPES)
     return True
 
 
-def package_data(source, data_root, expected_dataset, *, with_public_metro=False):
+def stage_shared_search(source, site):
+    source = source.resolve(strict=True)
+    raw = read_search_file(source, SEARCH_INDEX, CATALOG_LIMIT)
+    catalog = validate_catalog(raw, OSM_SHA256)
+    destination = site / SHARED_SEARCH_PATH
+    index = destination / SEARCH_INDEX
+    index.parent.mkdir(parents=True)
+    types = set()
+    for entry in catalog["shards"].values():
+        packed = read_search_file(source, entry["url"], entry["compressedByteLength"])
+        types.update(record[0] for record in decode_shard(packed, entry, PUBLIC_TYPES))
+        (destination / entry["url"]).write_bytes(packed)
+    if types != set(PUBLIC_TYPES):
+        raise ValueError("Shared search must include building names, addresses and OSM points of interest")
+    index.write_bytes(raw)
+    (destination / DATA_LICENSE_PATH).write_text(
+        "대한민국 OSM 장소 검색 데이터\n\n"
+        "© OpenStreetMap contributors. 원자료 제공 Geofabrik. 가공 검색 데이터는 ODbL 1.0으로 제공합니다.\n"
+        f"{OSM_COPYRIGHT}\n{ODBL_URL}\n{GEOFABRIK_URL}\n\n"
+        f"원본 추출본: {OSM_FILE} ({OSM_SNAPSHOT})\n"
+        f"원본 SHA-256: {OSM_SHA256}\n\n"
+        f"{SEARCH_INDEX}에 전체 검색 파일의 상대 경로, 크기, SHA-256이 있습니다.\n"
+        "건물명, 주소, 관심 장소와 좌표는 해당 OSM 스냅샷에 등록된 범위에서 제공합니다.\n",
+        encoding="utf-8",
+    )
+    return f"../{SHARED_SEARCH_PATH}/"
+
+
+def package_data(source, data_root, expected_dataset, *, with_public_metro=False, with_shared_search=False):
     source = source.resolve(strict=True)
     with (source / MANIFEST_PATH).open("rb") as stream:
         raw_manifest = stream.read(MAX_MANIFEST_BYTES + 1)
@@ -187,9 +189,10 @@ def package_data(source, data_root, expected_dataset, *, with_public_metro=False
         verified_payloads[path] = signature
 
     sources_url = manifest["sourcesUrl"]
-    save(sources_url, max_bytes=MAX_MANIFEST_BYTES if with_public_metro else None)
-    if with_public_metro:
-        check_building_osm_snapshot(destination / sources_url)
+    verify_sources = with_public_metro or with_shared_search
+    save(sources_url, max_bytes=MAX_MANIFEST_BYTES if verify_sources else None)
+    if verify_sources:
+        check_building_osm_snapshot(destination / sources_url, "public search" if with_shared_search else "public metro")
 
     nodes = list(manifest["roots"])
     visited = set()
@@ -219,7 +222,7 @@ def package_data(source, data_root, expected_dataset, *, with_public_metro=False
     if dataset == FULL_DATASET or "qualityUrl" in manifest:
         save(manifest["qualityUrl"])
     manifest.pop("searchIndexUrl", None)
-    if package_search(source, destination, sources_url, save):
+    if not with_shared_search and package_search(source, destination, sources_url, save):
         manifest["searchIndexUrl"] = SEARCH_INDEX
 
     manifest.pop("apartmentIds", None)
@@ -255,6 +258,17 @@ def package_data(source, data_root, expected_dataset, *, with_public_metro=False
     return dataset
 
 
+def https_directory(value):
+    if any(char.isspace() or char in "\\?#" for char in value):
+        return False
+    try:
+        url = urlsplit(value)
+        return (url.scheme == "https" and url.hostname and url.username is None and url.password is None
+                and (url.port is None or url.port > 0) and url.path.endswith("/"))
+    except ValueError:
+        return False
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source", type=Path, help="Directory containing a supported dataset manifest")
@@ -263,14 +277,14 @@ def main():
     parser.add_argument("--site-only", action="store_true",
                         help="Package only the web app for an already hosted dataset")
     parser.add_argument("--metro", type=Path, help="Verified 2026-10-09 OSM metro GeoJSON to include in the site")
+    parser.add_argument("--search-source", type=Path, help="Directory containing the merged OSM search index")
+    parser.add_argument("--routing-url", help="HTTPS directory URL for the routing API")
     args = parser.parse_args()
     if args.site_only and not args.data_base:
         parser.error("--site-only requires --data-base")
-    if args.data_base:
-        url = urlsplit(args.data_base)
-        if (url.scheme != "https" or not url.hostname or url.username or url.password or
-                url.query or url.fragment or not url.path.endswith("/")):
-            parser.error("--data-base requires an HTTPS directory URL ending in /")
+    for option, value in (("--data-base", args.data_base), ("--routing-url", args.routing_url)):
+        if value is not None and not https_directory(value):
+            parser.error(f"{option} requires an HTTPS directory URL ending in / without credentials, query or fragment")
     dataset = FULL_DATASET if args.full else LITE_DATASET
     source = args.source or default_source(dataset)
     if not args.site_only and not (source / MANIFEST_PATH).is_file():
@@ -293,11 +307,18 @@ def main():
                 target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(asset, target)
         outputs = [(site, ROOT / "out")]
+        search_base = None
+        if args.search_source is not None:
+            try:
+                search_base = stage_shared_search(args.search_source, site)
+            except (OSError, ValueError) as error:
+                parser.error(str(error))
         if not args.site_only:
             data_root = (staged if args.data_base else site) / "data/korea"
             expected_dataset = dataset if args.full or args.source is None else None
             try:
-                dataset = package_data(source, data_root, expected_dataset, with_public_metro=metro is not None)
+                dataset = package_data(source, data_root, expected_dataset, with_public_metro=metro is not None,
+                                       with_shared_search=search_base is not None)
             except MetroPackageError as error:
                 parser.error(str(error))
             if args.data_base:
@@ -307,6 +328,8 @@ def main():
             config.write(f"\ndeployment.defaultDataset = {json.dumps(dataset)};\n")
             config.write("deployment.subway = false;\n")
             config.write(f"deployment.metro = {json.dumps(metro_config)};\n")
+            config.write(f"deployment.searchBase = {json.dumps(search_base)};\n")
+            config.write(f"deployment.routingUrl = {json.dumps(args.routing_url)};\n")
             if args.data_base:
                 config.write(f"deployment.dataBase = {json.dumps(args.data_base)};\n")
         (site / ".nojekyll").touch()

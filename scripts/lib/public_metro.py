@@ -161,15 +161,15 @@ def read_public_metro(path):
     return raw
 
 
-def check_building_osm_snapshot(path):
+def check_building_osm_snapshot(path, purpose="public metro"):
     try:
         provenance = json.loads(path.read_bytes())
         pbf = [entry for entry in provenance["files"] if entry["file"].endswith(".osm.pbf")]
         matching = (provenance["snapshot"] == OSM_SNAPSHOT and len(pbf) == 1
                     and pbf[0]["file"] == OSM_FILE and pbf[0]["sha256"] == OSM_SHA256)
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
-        raise MetroPackageError("Cannot verify the building dataset's OSM provenance for public metro") from error
-    require(matching, "Building and public metro data must use the same pinned 2026-10-09 Geofabrik OSM snapshot")
+        raise MetroPackageError(f"Cannot verify the building dataset's OSM provenance for {purpose}") from error
+    require(matching, f"Building and {purpose} data must use the same pinned 2026-10-09 Geofabrik OSM snapshot")
 
 
 def stage_public_metro(site, raw):

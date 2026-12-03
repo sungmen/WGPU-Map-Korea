@@ -7,6 +7,7 @@ mod korea_verify;
 mod metro;
 mod osm;
 mod overview;
+mod poi;
 mod serve;
 mod subway;
 mod terrain;
@@ -23,6 +24,13 @@ struct Cli {
 enum Command {
     /// Export planar urban rail from the pinned nationwide OpenStreetMap snapshot.
     KoreaMetro {
+        #[arg(long)]
+        pbf: PathBuf,
+        #[arg(long)]
+        out: PathBuf,
+    },
+    /// Extract named points of interest from the pinned nationwide OSM snapshot.
+    KoreaPoi {
         #[arg(long)]
         pbf: PathBuf,
         #[arg(long)]
@@ -158,6 +166,7 @@ fn main() -> Result<()> {
     let started = std::time::Instant::now();
     match Cli::parse().command {
         Command::KoreaMetro { pbf, out } => metro::export(&pbf, &out)?,
+        Command::KoreaPoi { pbf, out } => poi::export(&pbf, &out)?,
         Command::KoreaFootprints { source, out } => korea::footprints::derive(&source, &out)?,
         Command::VerifyFootprints { dataset } => korea::footprints::verify(&dataset)?,
         Command::VerifyKorea { dataset, sources } => korea_verify::verify(&dataset, &sources)?,

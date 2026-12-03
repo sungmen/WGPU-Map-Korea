@@ -1,4 +1,4 @@
-"""Build static place search shards from a matching national OSM extraction index."""
+"""Build static OSM search shards and merge named POIs into a shared search index."""
 
 import argparse
 import gzip
@@ -12,9 +12,12 @@ from hashlib import sha256
 from io import BytesIO
 from pathlib import Path
 
+from lib.public_metro import OSM_SHA256
+from lib.public_search import (BUILDING_TYPES, CATALOG_LIMIT, SEARCH_INDEX, SHARD_LIMIT, decode_shard,
+                               read_search_file, validate_catalog, validate_records)
 
 SEARCH_DIR = "search"
-SHARD_LIMIT = 4 * 1024 * 1024
+POI_LIMIT = 32 * 1024 * 1024
 
 
 def json_bytes(value):
@@ -44,6 +47,26 @@ def write_atomic(path, data):
             temporary.replace(path)
         finally:
             temporary.unlink(missing_ok=True)
+
+
+def record_keys(name):
+    words = tokens(name)
+    whole = "".join(words)
+    return {bucket(word) for word in [*words, whole]
+            if len(word) >= 2 and (not word.isdecimal() or word == whole)}
+
+
+def pack_records(key, raw):
+    if len(raw) > SHARD_LIMIT:
+        raise ValueError(f"Search shard {key} exceeds {SHARD_LIMIT} bytes")
+    output = BytesIO()
+    with gzip.GzipFile(filename="", fileobj=output, mode="wb", mtime=0) as compressed:
+        compressed.write(raw)
+    packed = output.getvalue()
+    digest = sha256(packed).hexdigest()
+    entry = dict(url=f"{SEARCH_DIR}/{key}-{digest[:16]}.json.gz", byteLength=len(raw),
+                 compressedByteLength=len(packed), sha256=digest, uncompressedSha256=sha256(raw).hexdigest())
+    return entry, packed
 
 
 def read_records(db):
@@ -92,10 +115,7 @@ def export_search(index, datasets):
             if hashes != [source] or not (root / "manifest.json").is_file():
                 raise ValueError(f"Dataset does not match the extraction index: {root}")
         for record in read_records(db):
-            words = tokens(record[2])
-            whole = "".join(words)
-            keys = {bucket(word) for word in [*words, whole]
-                    if len(word) >= 2 and (not word.isdecimal() or word == whole)}
+            keys = record_keys(record[2])
             if not keys:
                 continue
             count[record[0]] += 1
@@ -114,28 +134,70 @@ def export_search(index, datasets):
         directory.mkdir(exist_ok=True)
     for key, data in sorted(shards.items()):
         data.append(ord("]"))
-        output = BytesIO()
-        with gzip.GzipFile(filename="", fileobj=output, mode="wb", mtime=0) as compressed:
-            compressed.write(data)
-        packed = output.getvalue()
-        digest = sha256(packed).hexdigest()
-        filename = f"{key}-{digest[:16]}.json.gz"
-        catalog["shards"][key] = dict(url=f"{SEARCH_DIR}/{filename}", byteLength=len(data),
-                                       compressedByteLength=len(packed), sha256=digest,
-                                       uncompressedSha256=sha256(data).hexdigest())
+        entry, packed = pack_records(key, data)
+        catalog["shards"][key] = entry
         for directory in directories:
-            write_atomic(directory / filename, packed)
+            write_atomic(directory / Path(entry["url"]).name, packed)
     for directory in directories:
         write_atomic(directory / "index.json", json_bytes(catalog) + b"\n")
         print(f"{directory}: {count['building']:,} named buildings, {count['address']:,} addresses, {len(shards)} shards")
 
 
+def merge_poi_search(base_search, poi_path, output):
+    source, output = base_search.resolve(strict=True), output.resolve()
+    if output == source or output.is_relative_to(source):
+        raise ValueError("Choose a separate output directory for the shared search index")
+    catalog = validate_catalog(read_search_file(source, SEARCH_INDEX, CATALOG_LIMIT), OSM_SHA256)
+    with poi_path.open("rb") as stream:
+        raw = stream.read(POI_LIMIT + 1)
+    if len(raw) > POI_LIMIT:
+        raise ValueError("POI export exceeds its size limit")
+    poi = json.loads(raw.decode("utf-8"))
+    if (not isinstance(poi, dict) or poi.keys() != {"version", "sourceSha256", "records"}
+            or poi["version"] != 1 or poi["sourceSha256"] != OSM_SHA256):
+        raise ValueError("Invalid POI export or OSM snapshot")
+    records = validate_records(poi["records"], ("poi",))
+    if not records or len({record[1] for record in records}) != len(records):
+        raise ValueError("POI export is empty or has duplicate OSM objects")
+    additions = {}
+    for record in records:
+        category = record[5].split(" · ", 1)[0]
+        for key in record_keys(record[2]) | record_keys(category):
+            additions.setdefault(key, []).append(record)
+
+    (output / SEARCH_DIR).mkdir(parents=True, exist_ok=True)
+    shards = catalog["shards"]
+    for key in sorted(shards.keys() | additions.keys()):
+        existing = []
+        if key in shards:
+            entry = shards[key]
+            packed = read_search_file(source, entry["url"], entry["compressedByteLength"])
+            existing = decode_shard(packed, entry, BUILDING_TYPES)
+        if key in additions:
+            entry, packed = pack_records(key, json_bytes([*existing, *additions[key]]))
+        shards[key] = entry
+        write_atomic(output / entry["url"], packed)
+    write_atomic(output / SEARCH_INDEX, json_bytes(catalog) + b"\n")
+    print(f"{output / SEARCH_DIR}: {len(records):,} OSM POIs merged into {len(shards)} search shards")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--index", type=Path, required=True, help="V2 extraction index.sqlite")
-    parser.add_argument("--dataset", type=Path, action="append", required=True, help="Matching dataset root")
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--index", type=Path, help="V2 extraction index.sqlite")
+    mode.add_argument("--base-search", type=Path, help="Dataset root containing an existing search index")
+    parser.add_argument("--dataset", type=Path, action="append", help="Matching dataset root for --index")
+    parser.add_argument("--poi", type=Path, help="POI JSON from the korea-poi command")
+    parser.add_argument("--out", type=Path, help="Separate output directory for --base-search")
     args = parser.parse_args()
-    export_search(args.index, args.dataset)
+    if args.index:
+        if not args.dataset or args.poi or args.out:
+            parser.error("--index requires --dataset")
+        export_search(args.index, args.dataset)
+    else:
+        if not args.poi or not args.out or args.dataset:
+            parser.error("--base-search requires --poi and --out")
+        merge_poi_search(args.base_search, args.poi, args.out)
 
 
 if __name__ == "__main__":

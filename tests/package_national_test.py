@@ -14,7 +14,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from lib import public_metro
+from lib import public_metro, public_search
 
 spec = importlib.util.spec_from_file_location("package_national", Path(__file__).resolve().parents[1]
                                              / "scripts/package-national.py")
@@ -24,6 +24,10 @@ export_spec = importlib.util.spec_from_file_location("export_apartment_ids", Pat
                                                     / "scripts/export-apartment-ids.py")
 exporter = importlib.util.module_from_spec(export_spec)
 export_spec.loader.exec_module(exporter)
+search_spec = importlib.util.spec_from_file_location("export_place_search", Path(__file__).resolve().parents[1]
+                                                   / "scripts/export-place-search.py")
+search_export = importlib.util.module_from_spec(search_spec)
+search_spec.loader.exec_module(search_export)
 
 
 class NationalPackageTest(unittest.TestCase):
@@ -481,6 +485,83 @@ class NationalPackageTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Invalid public search record"):
             self.package()
         self.assertTrue((bundled / url).is_file())
+
+    def test_shared_search_merges_pois_and_packages_one_catalog_for_both_releases(self):
+        self.write_dataset(self.lite_source, package.LITE_DATASET)
+        self.write_building_provenance(public_metro.OSM_SHA256)
+        self.write_dataset(self.full_source, package.FULL_DATASET, quality=True)
+        (self.full_source / "sources.json").write_bytes((self.lite_source / "sources.json").read_bytes())
+        search = self.lite_source / "search"
+        search.mkdir()
+        building = ["building", "way/1", "박물관 본관", 127, 37, "서울"]
+        address = ["address", "way/1", "서빙고로 137", 127, 37, "서울"]
+        poi = ["poi", "node/2", "국립중앙박물관", 127, 37, "박물관 · 서울"]
+        category_key = search_export.bucket("박물관")
+        name_key = search_export.bucket("국립중앙박물관")
+        untouched_key = search_export.bucket("서빙고로")
+        base_shards = {}
+        for key, row in ((category_key, building), (untouched_key, address)):
+            entry, packed = search_export.pack_records(key, search_export.json_bytes([row]))
+            (self.lite_source / entry["url"]).write_bytes(packed)
+            base_shards[key] = entry
+        base_index = search / "index.json"
+        base_index.write_text(json.dumps(dict(version=1, sourceSha256=public_metro.OSM_SHA256, shards=base_shards)))
+        original = base_index.read_bytes()
+        poi_path = self.root / "pois.json"
+        poi_path.write_text(json.dumps(dict(version=1, sourceSha256=public_metro.OSM_SHA256, records=[poi])))
+        shared = self.root / "shared-search"
+        search_export.merge_poi_search(self.lite_source, poi_path, shared)
+        combined = (shared / public_search.SEARCH_INDEX).read_bytes()
+        self.assertEqual(base_index.read_bytes(), original)
+        catalog = public_search.validate_catalog(combined, public_metro.OSM_SHA256)["shards"]
+        self.assertEqual(catalog[untouched_key], base_shards[untouched_key])
+        for key, expected in ((category_key, [building, poi]), (name_key, [poi]), (untouched_key, [address])):
+            entry = catalog[key]
+            rows = public_search.decode_shard((shared / entry["url"]).read_bytes(), entry, public_search.PUBLIC_TYPES)
+            self.assertEqual(rows, expected)
+
+        out = self.root / "out"
+        site_indexes = out / public_search.SHARED_SEARCH_PATH / public_search.SEARCH_INDEX
+        config = f'deployment.searchBase = "../{public_search.SHARED_SEARCH_PATH}/";'
+        self.package("--search-source", str(shared))
+        self.assertEqual(site_indexes.read_bytes(), combined)
+        self.assertIn(config, self.config.read_text())
+        notice = (out / public_search.SHARED_SEARCH_PATH / "DATA-LICENSE.txt").read_text()
+        for value in (public_metro.OSM_COPYRIGHT, public_metro.ODBL_URL, public_metro.OSM_SHA256, public_search.SEARCH_INDEX):
+            self.assertIn(value, notice)
+        lite = out / "data/korea" / package.LITE_DATASET
+        self.assertFalse((lite / public_search.SEARCH_INDEX).exists())
+        self.assertNotIn("searchIndexUrl", json.loads((lite / "manifest.json").read_bytes()))
+
+        self.package("--full", "--data-base", self.data_base, "--search-source", str(shared))
+        self.assertEqual(site_indexes.read_bytes(), combined)
+        self.assertIn(config, self.config.read_text())
+        self.assertFalse((self.root / "release-data" / package.FULL_DATASET / public_search.SEARCH_INDEX).exists())
+
+        # A corrupt shared shard must leave the previous published site intact.
+        with (shared / catalog[name_key]["url"]).open("ab") as stream:
+            stream.write(b"\x00")
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr), self.assertRaises(SystemExit):
+            self.package("--full", "--data-base", self.data_base, "--search-source", str(shared))
+        self.assertIn("exceeds its size limit", stderr.getvalue())
+        self.assertEqual(site_indexes.read_bytes(), combined)
+
+    def test_routing_requires_a_public_https_directory_and_defaults_off(self):
+        common = ("--site-only", "--data-base", self.data_base)
+        self.package(*common)
+        self.assertIn("deployment.routingUrl = null;", self.config.read_text())
+        self.package(*common, "--routing-url", "https://route.example.org:8443/osrm/")
+        previous = self.config.read_text()
+        self.assertIn('deployment.routingUrl = "https://route.example.org:8443/osrm/";', previous)
+        for url in ("http://route.example.org/", "https://name:pass@route.example.org/", "https://route.example.org/osrm",
+                    "https://route.example.org/?", "https://route.example.org/#section", "https://route.example.org:bad/"):
+            with self.subTest(url=url):
+                stderr = io.StringIO()
+                with contextlib.redirect_stderr(stderr), self.assertRaises(SystemExit):
+                    self.package(*common, "--routing-url", url)
+                self.assertIn("--routing-url requires an HTTPS directory URL", stderr.getvalue())
+                self.assertEqual(self.config.read_text(), previous)
 
     def test_apartment_ids_export_matches_snapshot_and_is_deterministic(self):
         self.write_dataset(self.lite_source, package.LITE_DATASET)
