@@ -120,18 +120,25 @@ export function connectDirections({map, panel, toggle, shape, base, signal, getP
     sync();
     status.textContent = route ? routeSummary() : pending ? '자동차 경로를 찾는 중' : '';
   }
+  function cancelRequest() {
+    const controller = pending;
+    pending = null;
+    controller?.abort();
+    return Boolean(controller);
+  }
   function setPoint(point) {
     if (!picking || !point || !inMapBounds(point.lng, point.lat)) return;
     points[picking] = {lng: point.lng, lat: point.lat, name: point.name};
     cancelPick();
-    pending?.abort();
-    pending = null; route = null;
+    cancelRequest();
+    route = null;
     status.textContent = '';
     sync(); draw();
   }
   for (const button of panel.querySelectorAll('[data-route-pick]')) {
     listen(button, 'click', () => {
       if (picking === button.dataset.routePick) {cancelPick(); return;}
+      cancelRequest();
       picking = button.dataset.routePick;
       onPickMode(event => setPoint(event.lngLat));
       sync();
@@ -142,8 +149,8 @@ export function connectDirections({map, panel, toggle, shape, base, signal, getP
   listen(fromPin, 'click', () => setPoint(getPin()));
   listen(clear, 'click', () => {
     cancelPick();
-    pending?.abort();
-    pending = null; route = null;
+    cancelRequest();
+    route = null;
     points.start = points.end = null;
     status.textContent = '';
     sync(); draw();
@@ -176,8 +183,13 @@ export function connectDirections({map, panel, toggle, shape, base, signal, getP
     }
   });
   listen(panel, 'beforetoggle', event => {
-    if (event.newState === 'closed') cancelPick();
-    else sync();
+    if (event.newState === 'closed') {
+      cancelPick();
+      if (cancelRequest()) {
+        status.textContent = '';
+        sync();
+      }
+    } else sync();
     toggle.setAttribute('aria-expanded', String(event.newState === 'open'));
   });
   listen(find('close'), 'click', () => toggle.focus({preventScroll: true}));
@@ -189,7 +201,7 @@ export function connectDirections({map, panel, toggle, shape, base, signal, getP
     for (const event of redrawEvents) map.off(event, redraw);
     map.off('sourcedata', terrainChanged);
     if (frame) cancelAnimationFrame(frame);
-    pending?.abort();
+    cancelRequest();
   }, {once: true});
   toggle.hidden = false;
   sync();
