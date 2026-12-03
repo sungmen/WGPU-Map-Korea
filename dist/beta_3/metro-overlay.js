@@ -358,13 +358,18 @@ export function installMetroOverlay({map, maplibre, picker, trigger, attribution
     error.hidden = retry.hidden = true;
     try {
       const data = selected.size ? network.display(selected) : emptyRail;
+      const stations = data.features.filter(feature => feature.geometry.type === 'Point');
+      // An old marker can remain on screen while MapLibre's worker swaps data.
+      // Only allow its click if it belongs to the new selection and use new routes.
+      activeStations = new Map(stations.map(station => [station.properties.stationId, station]));
       await rail.setData(data);
       if (signal.aborted || selectionRevision !== revision) return;
-      const stations = data.features.filter(feature => feature.geometry.type === 'Point');
-      activeStations = new Map(stations.map(station => [station.properties.stationId, station]));
       stationLabels.setStations(stations);
     } catch {
-      if (!signal.aborted && selectionRevision === revision) reportFailure();
+      if (!signal.aborted && selectionRevision === revision) {
+        activeStations.clear();
+        reportFailure();
+      }
     }
   }
 
