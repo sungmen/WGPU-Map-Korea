@@ -270,7 +270,8 @@ def https_directory(value):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, fromfile_prefix_chars="@",
+                                     epilog="Reuse release options with @OPTIONS_FILE (one argument per line).")
     parser.add_argument("--source", type=Path, help="Directory containing a supported dataset manifest")
     parser.add_argument("--full", action="store_true", help="Use the nationwide detailed dataset")
     parser.add_argument("--data-base", help="HTTPS parent directory for versioned datasets on a separate host")

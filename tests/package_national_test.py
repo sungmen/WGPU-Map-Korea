@@ -533,19 +533,38 @@ class NationalPackageTest(unittest.TestCase):
         self.assertFalse((lite / public_search.SEARCH_INDEX).exists())
         self.assertNotIn("searchIndexUrl", json.loads((lite / "manifest.json").read_bytes()))
 
-        self.package("--full", "--data-base", self.data_base, "--search-source", str(shared))
+        metro = self.write_metro_input(self.metro_geojson())
+        routing_url = "https://route.example.org/"
+        release_options = self.root / "release options.args"
+        release_options.write_text("\n".join((
+            "--full", "--data-base", self.data_base, "--metro", str(metro),
+            "--search-source", str(shared), "--routing-url", routing_url,
+        )) + "\n", encoding="utf-8")
+        self.package(f"@{release_options}")
         self.assertEqual(site_indexes.read_bytes(), combined)
         self.assertIn(config, self.config.read_text())
-        self.assertFalse((self.root / "release-data" / package.FULL_DATASET / public_search.SEARCH_INDEX).exists())
+        self.assertIn(f"deployment.routingUrl = {json.dumps(routing_url)};", self.config.read_text())
+        external = self.root / "release-data" / package.FULL_DATASET
+        self.assertFalse((external / public_search.SEARCH_INDEX).exists())
+
+        previous_config = self.config.read_bytes()
+        previous_manifest = (external / "manifest.json").read_bytes()
+        (self.full_source / "manifest.json").unlink()
+        self.package(f"@{release_options}", "--site-only")
+        self.assertEqual(self.config.read_bytes(), previous_config)
+        self.assertEqual((external / "manifest.json").read_bytes(), previous_manifest)
+        self.assertEqual(site_indexes.read_bytes(), combined)
+        self.assertEqual((out / public_metro.METRO_DIRECTORY / "network.geojson").read_bytes(), metro.read_bytes())
 
         # A corrupt shared shard must leave the previous published site intact.
         with (shared / catalog[name_key]["url"]).open("ab") as stream:
             stream.write(b"\x00")
         stderr = io.StringIO()
         with contextlib.redirect_stderr(stderr), self.assertRaises(SystemExit):
-            self.package("--full", "--data-base", self.data_base, "--search-source", str(shared))
+            self.package(f"@{release_options}", "--site-only")
         self.assertIn("exceeds its size limit", stderr.getvalue())
         self.assertEqual(site_indexes.read_bytes(), combined)
+        self.assertEqual(self.config.read_bytes(), previous_config)
 
     def test_routing_requires_a_public_https_directory_and_defaults_off(self):
         common = ("--site-only", "--data-base", self.data_base)
