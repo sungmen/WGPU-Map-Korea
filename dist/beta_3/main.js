@@ -3,18 +3,18 @@ import * as maplibre from '../vendor/maplibre-gl.mjs';
 import {skyAt} from '../sky.js';
 import {QUALITY_PRESETS,qualityDimensions} from '../quality.js';
 import {createRendererLifecycle} from '../renderer-lifecycle.js';
-import {createNationalStream,DEFAULT_TERRAIN_OPACITY} from './stream.js?v=review-fixes';
+import {createNationalStream,DEFAULT_TERRAIN_OPACITY} from './stream.js?v=shared-terrain';
 import {fetchPage,loadApartmentIds} from './resources.js?v=stream-validation';
 import {createNationalMetrics} from './performance.js';
 import {createFrameCamera} from './camera-frame.js';
 import {connectNationalStartup,createReadyFrameHandler,disposeNationalDataset,prepareNationalDataset} from './startup.js?v=stream-validation';
 import {createMapControlSync,mapLayerIds,syncTerrainLegends} from './control-sync.js?v=terrain-elevation';
-import {connectPlaceSearch,createPlaceSearch} from './place-search.js?v=map-tools';
+import {connectPlaceSearch,createPlaceSearch} from './place-search.js?v=search-dedup';
 import {MAP_VIEW_LIMITS,createMapClickMode,inMapBounds,makeViewLink,readViewLink} from './map-view-link.js';
 import {buildingDetails,createDetailList} from './feature-details.js';
 import {connectMeasurement} from './measurement.js?v=urban-terrain';
 import {createMetroNetworkLoader} from './metro-network.js';
-import {connectDirections,routingBase} from './directions.js';
+import {connectDirections,routingBase} from './directions.js?v=cancel-stale';
 import {connectFavorites} from './favorites.js';
 import {installMetroOverlay} from './metro-overlay.js?v=map-tools';
 const $=s=>document.querySelector(s),scope=new AbortController(),listen=(target,type,fn)=>target.addEventListener(type,fn,{signal:scope.signal});
@@ -55,6 +55,7 @@ const viewTrace=[];
 const camera=createFrameCamera();
 const reduced=matchMedia('(prefers-reduced-motion: reduce)').matches;
 const osmCredit='© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a>';
+const noTerrainTiles=Object.freeze([]);
 const sources={
   normal:{type:'raster',tiles:['https://tile.openstreetmap.org/{z}/{x}/{y}.png'],tileSize:256,maxzoom:19,attribution:osmCredit}
 };
@@ -77,9 +78,9 @@ function syncTerrainDrape(){
   if(closed||!mapReady)return;
   const enabled=Boolean(layerVisibility.ground&&manifest);
   if(terrainDrape){
-    terrainDrape.setEnabled(enabled);
+    terrainDrape.setEnabled(enabled,lifecycle.state==='failed'?null:stream?.terrainTiles??noTerrainTiles);
   }else if(enabled&&!terrainDrapeLoad){
-    terrainDrapeLoad=import('./terrain-drape.js?v=urban-terrain').then(({createTerrainDrape})=>{
+    terrainDrapeLoad=import('./terrain-drape.js?v=shared-terrain').then(({createTerrainDrape})=>{
       if(closed)return;
       terrainDrape=createTerrainDrape({map,maplibre,base,dataset,getManifest:()=>manifest,signal:scope.signal});
       syncTerrainDrape();
@@ -124,7 +125,7 @@ function captureCamera(){
   const nw=module.mercator_from_lng_lat(bounds.getWest(),bounds.getNorth()),se=module.mercator_from_lng_lat(bounds.getEast(),bounds.getSouth());
   camera.capture({bounds:[nw[0],nw[1],se[0],se[1]],zoom:map.getZoom(),matrix,width,height});
 }
-function updateStreams(){clearTimeout(streamTimer);streamTimer=null;if(closed||!ready()||!stream)return;const current=view();if(current){viewTrace.push(current);if(viewTrace.length>32)viewTrace.shift();stream.update(current);camera.markPlanned(current.cameraRevision);}updateStatus();map.triggerRepaint();}
+function updateStreams(){clearTimeout(streamTimer);streamTimer=null;if(closed||!ready()||!stream)return;const current=view();if(current){viewTrace.push(current);if(viewTrace.length>32)viewTrace.shift();stream.update(current);camera.markPlanned(current.cameraRevision);}syncTerrainDrape();updateStatus();map.triggerRepaint();}
 function scheduleStreams(){if(closed||streamTimer!=null)return;if(!camera.current()){map.triggerRepaint();return;}streamTimer=setTimeout(updateStreams,100);}
 function onStreamError(error,request){
   if(closed||error?.name==='AbortError')return;
@@ -152,7 +153,7 @@ async function loadData(restart=false){
     const prepared=prepareNationalDataset({module,manifest:next,dataset,base,renderer,allowSubway:deployment.subway,
       createStream:(runtime,atlas)=>createNationalStream({module,runtime,atlas,base,metrics,
         footprints:next.buildingRepresentation==='footprint-v3',isApartment,
-        onChange:()=>{if(!closed){updateStatus();map.triggerRepaint();}},onError:onStreamError})});
+        onChange:()=>{if(!closed){syncTerrainDrape();updateStatus();map.triggerRepaint();}},onError:onStreamError})});
     const previous={stream,runtime,atlas};
     ({stream,runtime,atlas}=prepared);
     manifest=next;
@@ -172,7 +173,7 @@ const lifecycle=createRendererLifecycle({
   async create(){if(!navigator.gpu)throw new Error('이 브라우저에서 WebGPU를 사용할 수 없습니다.');await ensureWasm();resize();return module.MapRenderer.create(canvas);},
   install(next){renderer=next;next.set_sample_count(QUALITY_PRESETS[quality].samples);resize();stream?.install(next);},
   dispose(old){stream?.forget(old);try{old.dispose();}finally{if(renderer===old)renderer=null;old.free();}},
-  onState(state,error){if(closed)return;canvas.hidden=state!=='ready';$('#restart').disabled=state==='recovering';if(state==='ready'){renderMisses=0;map.triggerRepaint();scheduleStreams();}if(state==='failed'){notice('3D 표시를 초기화하지 못했습니다. 표시 설정에서 다시 초기화해 주세요.');console.error(error);}updateStatus();}
+  onState(state,error){if(closed)return;canvas.hidden=state!=='ready';$('#restart').disabled=state==='recovering';if(state==='ready'){renderMisses=0;map.triggerRepaint();scheduleStreams();}if(state==='failed'){notice('3D 표시를 초기화하지 못했습니다. 표시 설정에서 다시 초기화해 주세요.');console.error(error);}syncTerrainDrape();updateStatus();}
 });
 function updateStatus(){
   if(closed)return;

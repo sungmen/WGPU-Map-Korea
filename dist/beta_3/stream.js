@@ -3,11 +3,13 @@ import {applyEstimatedBuildingHeights} from './estimated-buildings.js';
 // The native runtime makes coverage, LOD, admission and budget decisions. This
 // bridge owns asynchronous browser requests and the corresponding WASM handles.
 export const DEFAULT_TERRAIN_OPACITY=.78;
+const NO_TERRAIN=Object.freeze([]);
 export function createNationalStream({module,runtime,atlas,base,onChange=()=>{},onError=()=>{},metrics,footprints=false,isApartment,
   transport={fetchPageBytes,fetchCompressed,decodePayload}}) {
   const resources=new Map(),pending=new Map(),decoder=createSerialDecoder();
   const nextId={terrain:100,overview:1000000,detail:2000000,subway:3000000};
   let renderer=null,closed=false,view=null,lastPlan=null,lastAdmission=null,admissionSignature=null,pumping=false,again=false;
+  let terrainTiles=NO_TERRAIN;
   let ioUpdateQueued=false,ioChangePending=false;
   const ownsRequest=item=>!closed&&pending.get(item.request.key)===item;
   const selected=()=>new Set(JSON.parse(runtime.selection_json()));
@@ -109,7 +111,7 @@ export function createNationalStream({module,runtime,atlas,base,onChange=()=>{},
         }
         let metadataText=decoded.metadata?new TextDecoder('utf-8',{fatal:true}).decode(decoded.metadata):null;
         const metadata=metadataText?JSON.parse(metadataText):null;
-        let groundBytes=0;
+        let groundBytes=0,terrain;
         const footprint=request.kind==='overview'&&!!decoded.mesh;
         if(request.kind==='overview') {
           const bytes=decoded.instances;
@@ -129,9 +131,11 @@ export function createNationalStream({module,runtime,atlas,base,onChange=()=>{},
             groundBytes=atlas.insert(request.key,values,decoded.validity,request.origin[0],request.origin[2],request.bounds[2]-request.bounds[0]);
             groundInserted=true;
             if(footprints)runtime.register_ground(request.key,request.origin,request.bounds,values,decoded.validity);
+            terrain={key:request.key,bounds:request.bounds,heights:values,validity:decoded.validity};
+            groundBytes+=values.byteLength+decoded.validity.byteLength;
           }else owner=importMesh(module,bytes,decoded.indices,metadata,{byteLength:bytes.byteLength,vertexCount});
         }
-        const resource={key:request.key,kind:request.kind,gpuId:nextId[request.kind]++,origin:request.origin,bounds:request.bounds,owner,metadata,footprint,compact:null,
+        const resource={key:request.key,kind:request.kind,gpuId:nextId[request.kind]++,origin:request.origin,bounds:request.bounds,owner,metadata,terrain,footprint,compact:null,
           // Native candidate strings/catalogs are charged separately by Rust.
           cpuBytes:owner.cpu_bytes()+groundBytes+(decoded.metadata?.byteLength??0)*2,
           gpuBytes:request.gpuBytes,work:request.work,maxInstanceBytes:decoded.instances?.byteLength??0,
@@ -161,7 +165,9 @@ export function createNationalStream({module,runtime,atlas,base,onChange=()=>{},
     const keys=new Set(plan.renderResources);
     const terrainEnabled=currentView.ground??true;
     atlas.set_terrain_enabled(terrainEnabled);
-    atlas.set_active(plan.renderResources.filter(key=>resources.get(key)?.kind==='terrain'));
+    const visibleTerrain=terrainEnabled?plan.renderResources.flatMap(key=>resources.get(key)?.terrain??[]):NO_TERRAIN;
+    atlas.set_active(visibleTerrain.map(tile=>tile.key));
+    if(visibleTerrain.length!==terrainTiles.length||visibleTerrain.some((tile,i)=>tile!==terrainTiles[i]))terrainTiles=visibleTerrain;
     // Download/decode callbacks can change request state without changing the
     // actual frame. Reuse the native admission until projection or submitted
     // resource coverage or selection changes. Opacity alone reuses admission.
@@ -297,11 +303,12 @@ export function createNationalStream({module,runtime,atlas,base,onChange=()=>{},
       hits.sort((a,b)=>a.depth-b.depth);return [...new Map(hits.map(h=>[h.building.globalId,h.building])).values()];
     },
     get hasPlan(){return lastPlan!==null;},
+    get terrainTiles(){return terrainTiles;},
     get stats(){return {plan:lastPlan,admission:lastAdmission,pending:pending.size,resourceCount:resources.size,
       footprintCpuOwnedBytes:Array.from(resources.values()).reduce((n,r)=>n+(r.footprint?r.owner.cpu_bytes()+(r.compact?.cpu_bytes()??0):0),0),
       overviewCount:Array.from(resources.values()).reduce((n,r)=>n+(lastPlan?.renderResources.includes(r.key)?r.footprint?r.roofCount:r.visibleCount:0),0),
       detailCount:Array.from(new Set(lastPlan?.renderResources.flatMap(key=>resources.get(key)?.kind==='detail'?resources.get(key).metadata.buildings.map(b=>b.globalId):[])??[])).length+
         Array.from(resources.values()).reduce((n,r)=>n+(lastPlan?.renderResources.includes(r.key)&&r.footprint?r.visibleCount-r.roofCount:0),0)};},
-    dispose(){if(closed)return;closed=true;decoder.close();for(const item of pending.values()){item.controller.abort();item.compressed=null;}pending.clear();for(const resource of resources.values())try{release(resource);}catch{}resources.clear();renderer=null;}
+    dispose(){if(closed)return;closed=true;decoder.close();for(const item of pending.values()){item.controller.abort();item.compressed=null;}pending.clear();for(const resource of resources.values())try{release(resource);}catch{}resources.clear();terrainTiles=NO_TERRAIN;renderer=null;}
   };
 }

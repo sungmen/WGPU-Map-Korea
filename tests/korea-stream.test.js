@@ -238,9 +238,14 @@ test('national stream submits indexed terrain and removes terrain depth when dis
   assert.ok(terrain);assert.equal(terrain[2],129*129,'the full sampled grid is indexed by six submitted indices in this fixture');
   const styles=h.renderer.events.filter(e=>e[0]==='surface');assert.ok(styles.length);
   assert.ok(styles.every(e=>e[2]===6),'surface shader limits must use index_count, not vertex_count');
+  const terrainTiles=h.stream.terrainTiles;
+  assert.deepEqual(terrainTiles.map(tile=>tile.key),[h.data.terrainKey]);
+  h.stream.update({...h.data.view,groundOpacity:.5});
+  assert.equal(h.stream.terrainTiles,terrainTiles,'opacity changes keep the same drape tiles');
   const overviewUploads=h.renderer.events.filter(e=>e[0]==='instances').length;
   assert.equal(h.renderer.events.filter(e=>e[0]==='occluder'&&e[1]===terrain[1]).at(-1)[2],true);
   h.stream.update({...h.data.view,ground:false,slope:true});
+  assert.deepEqual(h.stream.terrainTiles,[]);
   assert.equal(h.renderer.events.filter(e=>e[0]==='occluder'&&e[1]===terrain[1]).at(-1)[2],false);
   assert.equal(h.renderer.layers.get(terrain[1]).visible,false);
   assert.ok(h.renderer.events.some(e=>e[0]==='surface'&&e[1]===terrain[1]&&e[2]===6&&e[3]===true));
