@@ -9,12 +9,14 @@ import {createNationalMetrics} from './performance.js';
 import {createFrameCamera} from './camera-frame.js';
 import {connectNationalStartup,createReadyFrameHandler,disposeNationalDataset,prepareNationalDataset} from './startup.js?v=stream-validation';
 import {createMapControlSync,mapLayerIds,syncTerrainLegends} from './control-sync.js?v=terrain-elevation';
-import {connectPlaceSearch,createPlaceSearch} from './place-search.js?v=metro-static';
+import {connectPlaceSearch,createPlaceSearch} from './place-search.js?v=map-tools';
 import {MAP_VIEW_LIMITS,createMapClickMode,inMapBounds,makeViewLink,readViewLink} from './map-view-link.js';
 import {buildingDetails,createDetailList} from './feature-details.js';
 import {connectMeasurement} from './measurement.js?v=urban-terrain';
 import {createMetroNetworkLoader} from './metro-network.js';
-import {installMetroOverlay} from './metro-overlay.js';
+import {connectDirections,routingBase} from './directions.js';
+import {connectFavorites} from './favorites.js';
+import {installMetroOverlay} from './metro-overlay.js?v=map-tools';
 const $=s=>document.querySelector(s),scope=new AbortController(),listen=(target,type,fn)=>target.addEventListener(type,fn,{signal:scope.signal});
 const PLACES={
   korea:{center:[127.6,35.95],zoom:7.2,pitch:40,bearing:0},
@@ -263,7 +265,7 @@ for(const [picker,trigger] of [[regionPicker,placeToggle],[layerPanel,layerToggl
 }
 listen(layerPanel,'toggle',event=>{if(event.newState==='open')updateStatus();});
 const pinToggle=$('#pin-toggle'),pinClear=$('#pin-clear'),mapShell=$('#map-shell');
-let pin,pinMarker,pinPlacement=false;
+let pin,pinMarker,pinPlacement=false,directions;
 function setMapPin(result){
   const {name,lng,lat}=result;
   if(!inMapBounds(lng,lat))return false;
@@ -279,6 +281,7 @@ function setMapPin(result){
   dot.title=name;
   pin=result;
   pinClear.hidden=false;
+  directions?.pinChanged();
   return true;
 }
 function placePinAt({lng,lat}){
@@ -307,27 +310,45 @@ if(sharedView.pin)placePinAt(sharedView.pin);
 const measurement=connectMeasurement({map,panel:$('#measure-panel'),toggle:$('#measure-toggle'),
   crosshair:$('#measure-crosshair'),route:$('#measure-route'),base,dataset,getManifest:()=>manifest,
   getModule:async()=>{await ensureWasm();return module;},signal:scope.signal,
-  onStart(handler){setPinPlacement(false);mapClickMode.set(handler);mapShell.classList.add('measurement-active');setSelectionOpen(false);},
+  onStart(handler){directions?.close({restoreFocus:false});setPinPlacement(false);mapClickMode.set(handler);mapShell.classList.add('measurement-active');setSelectionOpen(false);},
   onExit(){mapClickMode.set(null);mapShell.classList.remove('measurement-active');}});
+if(deployment.routingUrl){
+  try{
+    directions=connectDirections({map,panel:$('#route-panel'),toggle:$('#route-toggle'),shape:$('#directions-line'),
+      base:routingBase(deployment.routingUrl,location.href),signal:scope.signal,getPin:()=>pin,reduced,
+      onPickMode(handler){
+        if(handler){measurement.exit();setPinPlacement(false);setSelectionOpen(false);}
+        mapClickMode.set(handler);
+        mapShell.classList.toggle('route-picking',Boolean(handler));
+      }});
+  }catch(error){console.error('Korea routing:',error);}
+}
 listen(pinToggle,'click',()=>{
   if(pinPlacement)cancelPinPlacement();
   else{
+    directions?.close({restoreFocus:false});
     measurement.exit();
     setPinPlacement(true);
     notice('지도에서 핀을 놓을 위치를 누르세요. 핀 버튼이나 Esc로 취소할 수 있습니다.');
   }
 });
 listen(window,'keydown',event=>{
-  if(event.key!=='Escape'||event.defaultPrevented||!mapClickMode.active)return;
+  if(event.key!=='Escape'||event.defaultPrevented)return;
+  if(!mapClickMode.active){
+    if(!document.querySelector(':popover-open:not(#route-panel)')&&directions?.close())event.preventDefault();
+    return;
+  }
   event.preventDefault();
   if(measurement.active)measurement.exit(true);
   else if(pinPlacement){cancelPinPlacement();pinToggle.focus({preventScroll:true});}
+  else if(directions?.picking)directions.cancelPick();
 });
 listen(pinClear,'click',()=>{
   setPinPlacement(false);
   pinMarker?.remove();
   pinMarker=pin=null;
   pinClear.hidden=true;
+  directions?.pinChanged();
   pinToggle.focus({preventScroll:true});
   notice('지도 핀을 지웠습니다.');
 });
@@ -362,7 +383,15 @@ if(deployment.metro){
     }
   }catch(error){console.error('Korea metro:',error);}
 }
-const search=createPlaceSearch({base,stationRecords:metroLoader?.stationRecords,
+const searchBase=deployment.searchBase?new URL(deployment.searchBase,import.meta.url):base;
+if(deployment.searchBase){
+  for(const [id,file] of [['search-index','search/index.json'],['search-license','DATA-LICENSE.txt']]){
+    const link=$('#'+id);
+    link.href=new URL(file,searchBase);
+    link.hidden=false;
+  }
+}
+const search=createPlaceSearch({base:searchBase,stationRecords:metroLoader?.stationRecords,
   presets:placeButtons.map(button=>{
     const id=button.dataset.place,[lng,lat]=PLACES[id].center;
     return {type:'place',id,name:button.textContent.trim(),lng,lat,detail:button.dataset.region??''};
@@ -370,6 +399,8 @@ const search=createPlaceSearch({base,stationRecords:metroLoader?.stationRecords,
 connectPlaceSearch({panel:regionPicker,input:$('#place-search'),results:$('#place-search-results'),
   status:$('#place-search-status'),search,getCenter:()=>map.getCenter(),onSelect:showPlaceSearchResult,
   onDismiss:()=>placeToggle.focus({preventScroll:true}),signal:scope.signal});
+connectFavorites({panel:regionPicker,getPin:()=>pin,getCenter:()=>map.getCenter(),
+  onSelect:showPlaceSearchResult,signal:scope.signal});
 function syncCameraControls(){const pitch=Math.round(map.getPitch());$('#pitch').value=String(pitch);$('#pitch-value').value=pitch+'°';for(const [id,active]of[['flat',pitch<1],['tilt',pitch>=1]]){$('#'+id).classList.toggle('active',active);$('#'+id).setAttribute('aria-pressed',String(active));}}
 syncCameraControls();
 map.on('move',()=>{if(closed)return;camera.invalidate();syncCameraControls();scheduleStreams();});

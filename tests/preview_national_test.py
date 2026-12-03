@@ -160,7 +160,7 @@ class PreviewMetroTest(unittest.TestCase):
 
         status, _, script = get("/beta_3/main.js")
         self.assertEqual(status, 200)
-        self.assertIn(b"from './metro-overlay.js'", script)
+        self.assertRegex(script, rb"from '\./metro-overlay\.js(?:\?[^']+)?'")
         self.assertNotIn(b"const metroRoutes=", script)
         self.assertEqual(get("/beta_3/metro.css")[:2], (200, "text/css"))
         configuration = get("/beta_3/deployment.js")[2].decode()

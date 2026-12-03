@@ -11,6 +11,8 @@ from pathlib import Path, PurePosixPath
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from lib.national_coverage import COVERAGE_PATH, local_coverage
+from lib.public_metro import METRO_DIRECTORY
+from lib.public_search import SEARCH_INDEX, SHARED_SEARCH_PATH
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 DATA_PATH = "/data/korea/"
@@ -165,7 +167,7 @@ def metro_display_data(rail, route_id=None):
     return MetroData(rail).display(None if route_id is None else {route_id})
 
 
-def preview_files(out, dataset, metro):
+def preview_files(out, dataset, metro, routing_url=None):
     manifest = json.loads((dataset / "manifest.json").read_bytes())
     if manifest.get("buildingRepresentation") != "footprint-v3" or manifest["datasetId"] != dataset.name:
         raise ValueError("Expected the versioned nationwide footprint dataset")
@@ -183,6 +185,14 @@ def preview_files(out, dataset, metro):
             print(f"Local coverage index unavailable: {error}", flush=True)
     config = {"dataBase": "../data/korea/", "defaultDataset": dataset.name, "subway": False, "satellite": None,
               "metro": {"path": ".." + METRO_NETWORK_PATH, "byteLength": len(metro.raw), "sha256": sha256(metro.raw).hexdigest()}}
+    if (out / SHARED_SEARCH_PATH / SEARCH_INDEX).is_file():
+        config["searchBase"] = f"../{SHARED_SEARCH_PATH}/"
+    if routing_url is not None:
+        config["routingUrl"] = routing_url
+    bundled_metro = out / METRO_DIRECTORY / "network.geojson"
+    if bundled_metro.is_file() and bundled_metro.stat().st_size == len(metro.raw) and bundled_metro.read_bytes() == metro.raw:
+        config["metro"].update(path=f"../{METRO_DIRECTORY}/network.geojson",
+                               licensePath=f"../{METRO_DIRECTORY}/DATA-LICENSE.txt")
 
     app = out / "beta_3"
     html = (app / "index.html").read_text(encoding="utf-8")
@@ -270,11 +280,18 @@ def main():
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--dataset", type=Path, required=True)
     parser.add_argument("--metro", type=Path, required=True, help="Path to the local OSM metro GeoJSON")
+    parser.add_argument("--routing-url", help="Base URL for the local OSRM server")
     parser.add_argument("--port", type=int, default=8099)
     args = parser.parse_args()
+    if args.routing_url:
+        route = urlsplit(args.routing_url)
+        if (route.scheme not in ("http", "https") or route.hostname not in ("127.0.0.1", "localhost", "::1")
+                or route.username or route.password or route.query or route.fragment):
+            parser.error("--routing-url must be a loopback URL without credentials, query or fragment")
     out, dataset = args.out.resolve(strict=True), args.dataset.resolve(strict=True)
     metro = MetroData(args.metro.resolve(strict=True))
-    handler = partial(PreviewHandler, out=out, dataset=dataset, responses=preview_files(out, dataset, metro), metro=metro)
+    handler = partial(PreviewHandler, out=out, dataset=dataset,
+                      responses=preview_files(out, dataset, metro, args.routing_url), metro=metro)
     with ThreadingHTTPServer(("127.0.0.1", args.port), handler) as server:
         print(f"http://127.0.0.1:{args.port}/beta_3/", flush=True)
         server.serve_forever()

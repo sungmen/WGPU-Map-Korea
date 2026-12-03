@@ -1,8 +1,8 @@
 import {decodePayload, fetchCompressed, fetchPage, validateDescriptor} from './resources.js?v=stream-validation';
 
 const indexPath = 'search/index.json';
-const publicTypes = new Set(['building', 'address']);
-const labels = {place: '지역', building: '건물', address: 'OSM 주소', station: '역'};
+const publicTypes = new Set(['building', 'address', 'poi']);
+const labels = {place: '지역', building: '건물', address: 'OSM 주소', station: '역', poi: '장소'};
 const collator = new Intl.Collator('ko', {numeric: true});
 const decoder = new TextDecoder('utf-8', {fatal: true});
 

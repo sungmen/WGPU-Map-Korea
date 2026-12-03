@@ -27,7 +27,7 @@ WebGPU 지원 브라우저에서 [전국 지도](http://127.0.0.1:8091/beta_3/)�
 
 ### 지도 검색
 
-상단 **지역 이동**에서 이름이 있는 건물과 OSM에 등록된 도로명 주소를 검색할 수 있다. 결과를 선택하면 해당 위치로 이동하고 표시점을 놓는다. 로컬 도시철도 미리보기에서는 역 이름도 검색된다. 검색 자료는 검색할 때 불러오며, 지역 바로가기는 검색 자료가 없어도 동작한다.
+상단 **위치 검색**에서 건물 이름, 도로명 주소와 공원·병원·박물관 등 OSM에 등록된 장소를 찾을 수 있다. 도시철도가 포함된 배포에서는 역 이름도 검색된다. 결과를 선택하면 해당 위치로 이동하고 핀을 놓는다. **즐겨찾기**에는 핀 또는 지도 중심을 저장할 수 있다. 저장한 위치는 같은 브라우저와 사이트에서 다시 열 수 있다.
 
 검색 인덱스는 경량판과 전국 상세판이 공유하는 OSM 스냅샷의 건물 이름과 주소 태그로 만든다. 주소 검색은 이 스냅샷에 등록된 범위만 제공한다. 경량판에서 일부 검색 위치는 입체 건물 없이 배경지도와 표시점으로 보인다. 각 데이터 폴더에 인덱스를 생성하려면 다음 명령의 `--dataset`에 해당 폴더를 지정한다. 필요한 경우 `--dataset`을 반복해서 지정할 수 있다.
 
@@ -43,6 +43,20 @@ python3 scripts/export-place-search.py \
 
 **공유**를 누르면 현재 지도 중심, 확대, 방향, 기울기, 지형·건물·경사 표시와 핀을 담은 링크를 복사한다. 브라우저에서 자동 복사가 안 되면 링크를 선택할 수 있는 창이 열린다. 내 위치 표시와 정확도는 링크에 포함되지 않는다. 내 위치로 이동한 화면을 복사하면 현재 지도 중심은 포함된다. localhost에서 만든 링크는 해당 미리보기 서버에서 열리며, 다른 사람과 공유하려면 공개 배포 주소에서 링크를 만든다.
 
+### 자동차 길찾기
+
+길찾기 서버가 연결되면 상단 **길찾기**에서 출발지와 도착지를 지정할 수 있다. 위치는 지도 클릭, 지도 중심, 핀 중에서 고른다. 서버가 반환한 도로 경로와 예상 거리·시간을 표시한다.
+
+로컬 미리보기는 Docker로 같은 OSM 스냅샷에서 자동차용 OSRM 그래프를 만든다. 준비가 끝나면 `127.0.0.1:15000`에서만 서비스를 실행한다. [OSRM 경로 API](https://github.com/Project-OSRM/osrm-backend/blob/master/docs/http.md)
+
+```sh
+bash scripts/run-local-routing.sh prepare
+bash scripts/run-local-routing.sh serve
+bash scripts/run-local-routing.sh status
+```
+
+로컬 지도 실행 명령에 `--routing-url http://127.0.0.1:15000/`을 추가한다. 공개판에서는 HTTPS 자동차 경로 서버의 기본 URL을 `python3 scripts/package-national.py --routing-url <HTTPS-주소>/`로 설정한다. 브라우저가 경로 요청을 보내려면 서버가 지도 출처에 CORS GET을 허용해야 한다.
+
 ### 전국 도시철도 미리보기
 
 `out/`을 만든 뒤 전국 상세 건물 데이터와 로컬 도시철도 GeoJSON을 지정한다. GeoJSON의 선로·역에는 `properties.routes` 배열이 필요하다. 각 항목은 호선 ID, 이름, OSM 색상을 담는 `id`, `name`, `color`를 사용한다.
@@ -54,7 +68,8 @@ cargo run --release --locked --manifest-path tools/data-prep/Cargo.toml -- \
 
 python3 scripts/preview-national.py --out out \
   --dataset ../data/south-korea/derived/beta_3/korea-261009-footprint-v3 \
-  --metro .local-data/korea-261009-osm-v1/network.geojson
+  --metro .local-data/korea-261009-osm-v1/network.geojson \
+  --routing-url http://127.0.0.1:15000/
 ```
 
 [로컬 도시철도 미리보기](http://127.0.0.1:8099/beta_3/)의 기본 화면은 전체 호선을 표시한다. 상단의 **호선**을 열면 권역을 골라 호선을 개별로 켜거나 끌 수 있고, **단독**을 누르면 해당 호선만 표시된다. 선택은 지도 주소에 저장된다. 여러 호선이 공유하는 선로는 색이 나란히 표시되며, 역을 누르면 표시 중인 호선을 볼 수 있다. 이 화면은 선로와 역의 평면 위치를 사용한다.
@@ -80,14 +95,29 @@ python3 scripts/export-apartment-ids.py --index <V2-index.sqlite> --dataset <데
 공개 패키지는 역 심도 기반 서울 지하철 파일을 제외한다. OSM 평면 도시철도는 `--metro`로 추가한다. 이 경우 지도에서 36개 호선을 기본 표시하며 출처 메뉴에서 GeoJSON 원본과 ODbL 고지를 열 수 있다. 자료는 2026-10-09 OSM 스냅샷 기준이며 운행 정보와 역 표기는 수록 범위에 따른다. [OpenStreetMap 이용 조건](https://www.openstreetmap.org/copyright) · [ODbL 1.0](https://opendatacommons.org/licenses/odbl/1-0/)
 
 ```sh
-python3 scripts/package-national.py --metro .local-data/korea-261009-osm-v1/network.geojson
+python3 scripts/package-national.py --metro .local-data/korea-261009-osm-v1/network.geojson \
+  --search-source .local-data/korea-261009-poi-search-v1
 ```
 
-전국 상세판을 같은 서버에서 운영할 때는 `python3 scripts/package-national.py --full`을 사용한다. 상세 자료는 약 7.12GB다. GitHub Pages의 게시 한도는 1GB이므로 전국 상세판을 Pages에서 사용할 때는 데이터를 분리한다. 아래 URL은 운영 데이터 서버의 HTTPS 주소로 바꾼다. [GitHub Pages 용량 한도](https://docs.github.com/en/pages/getting-started-with-github-pages/github-pages-limits)
+장소 검색을 추가하려면 같은 OSM 원본의 장소 목록을 만든 뒤 기존 건물·주소 인덱스와 합친다. 경량판과 전국 상세판은 같은 검색 인덱스를 사용한다.
+
+```sh
+cargo run --release --locked --manifest-path tools/data-prep/Cargo.toml -- \
+  korea-poi --pbf ../data/south-korea/raw/osm/south-korea-261009.osm.pbf \
+  --out .local-data/korea-261009-poi-raw-v1/pois.json
+
+python3 scripts/export-place-search.py \
+  --base-search ../data/south-korea/derived/beta_3/korea-261009-footprint-v3 \
+  --poi .local-data/korea-261009-poi-raw-v1/pois.json \
+  --out .local-data/korea-261009-poi-search-v1
+```
+
+전국 상세판을 같은 서버에서 운영할 때는 `python3 scripts/package-national.py --full`을 사용한다. 상세 자료는 약 7.13GB다. GitHub Pages의 게시 한도는 1GB이므로 전국 상세판을 Pages에서 사용할 때는 데이터를 분리한다. 아래 URL은 운영 데이터 서버의 HTTPS 주소로 바꾼다. [GitHub Pages 용량 한도](https://docs.github.com/en/pages/getting-started-with-github-pages/github-pages-limits)
 
 ```sh
 python3 scripts/package-national.py --full --data-base https://maps.example.org/data/korea/ \
-  --metro .local-data/korea-261009-osm-v1/network.geojson
+  --metro .local-data/korea-261009-osm-v1/network.geojson \
+  --search-source .local-data/korea-261009-poi-search-v1
 ```
 
 이 모드에서는 `out/`를 Pages에, `release-data/`의 **내용**을 지정한 HTTPS 디렉터리에 업로드한다. 데이터 호스트는 지도 사이트 출처의 CORS GET을 허용하고, 목록과 타일 요청에 지정된 URL에서 직접 응답해야 한다. `.gz`는 HTTP `Content-Encoding: gzip` 없이 원본 압축 바이트를 보내야 한다. 앱 호스트는 `.wasm`을 `application/wasm`으로 보낸다. 배포 후 지도 출처 메뉴에서 전체 파일 목록과 데이터 이용 조건을 열 수 있다. `files.json`의 각 `url`은 그 파일 목록 기준 상대 주소다.

@@ -5,12 +5,13 @@
   <meta name="theme-color" content="#fdfdfc">
   <title>대한민국 입체지도</title>
   <link rel="stylesheet" href="../vendor/maplibre-gl.css">
-  <link rel="stylesheet" href="./style.css?v=urban-terrain">
+  <link rel="stylesheet" href="./style.css?v=map-tools">
   <link rel="stylesheet" href="./metro.css?v=metro-static">
 </head>
 <body>
   <main id="map-shell" aria-label="대한민국 입체지도">
     <div id="basemap"></div><canvas id="overlays" aria-hidden="true"></canvas>
+    <svg id="directions-line" aria-hidden="true" hidden><path class="directions-outline"></path><path class="directions-stroke"></path><g></g></svg>
     <svg id="measure-route" aria-hidden="true" hidden><path class="measure-route-outline"></path><path class="measure-route-line"></path><g></g></svg>
     <span id="measure-crosshair" aria-hidden="true" hidden></span>
   </main>
@@ -26,6 +27,7 @@
         <button id="pin-toggle" type="button" aria-label="지도에 핀 놓기" aria-pressed="false">핀</button>
         <button id="pin-clear" type="button" aria-label="지도 핀 지우기" title="핀 지우기" hidden>×</button>
         <button id="share-toggle" type="button" aria-label="현재 지도 공유" aria-expanded="false" aria-controls="share-panel">공유</button>
+        <button id="route-toggle" type="button" aria-expanded="false" aria-controls="route-panel" popovertarget="route-panel" hidden>길찾기</button>
         <button id="measure-toggle" type="button" aria-pressed="false" aria-controls="measure-panel">측정</button>
       </div>
       <div class="segmented" role="group" aria-label="지도 시점"><button id="flat" type="button" aria-pressed="false">2D</button><button id="tilt" type="button" class="active" aria-pressed="true">3D</button></div>
@@ -39,6 +41,17 @@
       <p id="place-search-status" role="status"></p>
       <ul id="place-search-results" aria-label="지도 검색 결과" role="list"></ul>
     </div>
+    <section class="place-favorites" aria-labelledby="favorites-title">
+      <div class="favorites-heading">
+        <h3 id="favorites-title">즐겨찾기</h3>
+        <div class="favorites-actions">
+          <button id="favorite-save-pin" type="button" disabled>핀 저장</button>
+          <button id="favorite-save-center" type="button">중심 저장</button>
+        </div>
+      </div>
+      <p id="favorite-status" role="status"></p>
+      <ul id="favorite-list" aria-label="저장한 지도 위치" role="list"></ul>
+    </section>
     <div class="region-options">
       <button data-place="korea" class="active" aria-pressed="true">전국</button>
       <button data-place="seoul">서울</button>
@@ -119,6 +132,20 @@
     <p id="share-help">아래 링크를 선택해 복사하세요.</p>
     <input id="share-link" type="url" readonly aria-label="현재 지도 링크" aria-describedby="share-help">
   </section>
+  <section id="route-panel" class="panel route-panel" aria-labelledby="route-title" popover="manual">
+    <div class="panel-heading"><h2 id="route-title">자동차 길찾기</h2><button id="route-close" class="panel-close" type="button" aria-label="길찾기 닫기" popovertarget="route-panel" popovertargetaction="hide">×</button></div>
+    <div class="route-endpoint"><div><label for="route-start">출발지</label><output id="route-start">선택 전</output></div>
+      <button type="button" data-route-pick="start" aria-label="출발지 지도에서 선택" aria-pressed="false">지도 선택</button></div>
+    <div class="route-endpoint"><div><label for="route-end">도착지</label><output id="route-end">선택 전</output></div>
+      <button type="button" data-route-pick="end" aria-label="도착지 지도에서 선택" aria-pressed="false">지도 선택</button></div>
+    <div id="route-pick-actions" class="route-actions" hidden>
+      <button id="route-center" type="button">지도 중심 사용</button><button id="route-pin" type="button">핀 사용</button>
+    </div>
+    <div class="route-actions">
+      <button id="route-calculate" type="button" disabled>경로 찾기</button><button id="route-clear" type="button" disabled>초기화</button>
+    </div>
+    <p id="route-status" role="status"></p>
+  </section>
   <div class="map-tools panel" role="group" aria-label="지도 조작">
     <button id="zoom-in" aria-label="확대">+</button>
     <button id="zoom-out" aria-label="축소">−</button>
@@ -168,10 +195,11 @@
     <div class="source-links">
       <a href="./DATA-LICENSE.txt">데이터 이용 조건과 면책문</a><a id="data-files" hidden>배포 데이터 파일 목록</a>
       <a id="metro-data" hidden>전체 도시철도 GeoJSON</a><a id="metro-license" hidden>도시철도 데이터 이용 조건</a>
+      <a id="search-index" hidden>장소 검색 데이터 목록</a><a id="search-license" hidden>장소 검색 데이터 이용 조건</a>
       <a href="../vendor/THIRD_PARTY_NOTICES.txt">WASM 오픈소스 고지</a><a href="../vendor/RUST-LIBRARY-COPYRIGHT.html">Rust 표준 라이브러리</a><a href="../vendor/MAPLIBRE-LICENSE.txt">MapLibre 라이선스</a>
     </div>
   </details>
   <div id="message" role="status" hidden></div>
-  <script type="module" src="./main.js?v=metro-static"></script>
+  <script type="module" src="./main.js?v=map-tools"></script>
 </body>
 </html>
