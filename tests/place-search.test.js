@@ -19,6 +19,16 @@ test('matches a missing 역 suffix and keeps exact labels and duplicate stations
   assert.deepEqual(rankPlaceResults(records, searchWords('부산 시청역'), center).map(row => row.id), ['node/2']);
 });
 
+test('keeps the best search match for a shared OSM object and keeps its address', () => {
+  const building = {type: 'building', id: 'way/42', name: '시청 본관', detail: '', ...center};
+  const poi = {type: 'poi', id: 'way/42', name: '시청', detail: '', ...center};
+  const address = {type: 'address', id: 'way/42', name: '시청로 110', detail: '', ...center};
+  const other = {type: 'poi', id: 'node/42', name: '시청 별관', detail: '', ...center};
+  const records = [building, poi, address, other];
+  assert.deepEqual(rankPlaceResults(records, searchWords('시청'), center), [poi, other, address]);
+  assert.deepEqual(rankPlaceResults(records, searchWords('시청 본관'), center), [building]);
+});
+
 test('fetches a verified address shard only when searched and reuses it on Pages subpaths', async t => {
   const base = 'https://example.test/project/data/korea/test/';
   const key = searchBucket('세종대로');

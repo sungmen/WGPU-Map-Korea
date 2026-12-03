@@ -59,21 +59,24 @@ function rank(result, words, phrase, compact) {
   return Infinity;
 }
 
+function compareHits(a, b) {
+  return a.score - b.score || a.distance - b.distance || collator.compare(a.record.name, b.record.name);
+}
+
 export function rankPlaceResults(records, words, center) {
   const phrase = words.join(' '), compact = words.join('');
-  const seen = new Set(), hits = [];
+  const hits = new Map();
   for (const record of records) {
-    const id = `${record.type}/${record.id}`;
-    if (seen.has(id)) continue;
-    seen.add(id);
     const score = rank(record, words, phrase, compact);
-    if (Number.isFinite(score)) {
-      const distance = (record.lng - center.lng) ** 2 + (record.lat - center.lat) ** 2;
-      hits.push({record, score, distance});
-    }
+    if (!Number.isFinite(score)) continue;
+    const type = record.type === 'building' || record.type === 'poi' ? 'osm' : record.type;
+    const key = `${type}/${record.id}`;
+    const distance = (record.lng - center.lng) ** 2 + (record.lat - center.lat) ** 2;
+    const hit = {record, score, distance};
+    const previous = hits.get(key);
+    if (!previous || compareHits(hit, previous) < 0) hits.set(key, hit);
   }
-  return hits.sort((a, b) => a.score - b.score || a.distance - b.distance || collator.compare(a.record.name, b.record.name))
-    .slice(0, 14).map(hit => hit.record);
+  return [...hits.values()].sort(compareHits).slice(0, 14).map(hit => hit.record);
 }
 
 export function createPlaceSearch({base, presets, stationRecords = () => []}) {
