@@ -13,6 +13,7 @@ const MIB: u64 = 1024 * 1024;
 const PAGE_LIMIT: usize = 4 * 1024 * 1024;
 const INSTANCE_STRIDE: usize = 56;
 const PAGE_RESERVATION: u64 = 64 * 1024;
+const TERRAIN_OWNER_OVERHEAD: u64 = 1024;
 const DETAIL_ZOOM: f64 = 14.3;
 const DETAIL_EXIT_ZOOM: f64 = 14.1;
 const VIEW_GUARD_BAND: f64 = 0.2;
@@ -529,7 +530,9 @@ impl KoreaRuntime {
         Ok(())
     }
 
-    pub fn register_node_json(&mut self, json: &str) -> Result<(), String> {
+    /// Install a verified page. `false` means the planner will retry it with
+    /// a larger reservation after reclaiming memory.
+    pub fn register_node_json(&mut self, json: &str) -> Result<bool, String> {
         check_json_size(json)?;
         let node: NodePage = serde_json::from_str(json).map_err(json_error)?;
         validate_node(&node)?;
@@ -547,7 +550,7 @@ impl KoreaRuntime {
             return Err("Node page origin/bounds differ from its declared stub".into());
         }
         if self.nodes.contains_key(&node.key) {
-            return Ok(());
+            return Ok(true);
         }
         let specs = node_specs(&node);
         for spec in &specs {
@@ -569,7 +572,7 @@ impl KoreaRuntime {
         }
         // Account retained catalog structures, rather than treating file size as
         // a cap for the process or WASM reserved linear memory.
-        let bytes = node_bytes(&node)
+        let bytes = node_bytes(&node, &specs)
             + specs.iter().map(spec_bytes).sum::<u64>()
             + node
                 .children
@@ -577,14 +580,28 @@ impl KoreaRuntime {
                 .filter(|c| !self.stubs.contains_key(&c.key))
                 .map(stub_bytes)
                 .sum::<u64>();
-        let old_page_cpu = self
-            .resources
-            .get(&page_key(&node.key))
-            .filter(|r| r.state == State::Ready)
-            .map_or(0, |r| r.spec.cpu);
-        self.check_owned_addition(bytes.saturating_sub(old_page_cpu))?;
-        if let Some(page) = self.resources.remove(&page_key(&node.key)) {
-            self.catalog_bytes = self.catalog_bytes.saturating_sub(spec_bytes(&page.spec));
+        let key = page_key(&node.key);
+        let page = self.resources.get(&key);
+        let descriptor_bytes = page.map_or(0, |page| spec_bytes(&page.spec));
+        let resident_bytes = bytes.saturating_sub(descriptor_bytes);
+        let reserved_bytes = page
+            .filter(|page| page.state.reserved())
+            .map_or(0, |page| page.spec.cpu);
+        if let Err(error) = self.check_owned_addition(resident_bytes.saturating_sub(reserved_bytes))
+        {
+            if let Some(page) = self.resources.get_mut(&key)
+                && page.state.reserved()
+            {
+                // Keep the measured estimate for the next request, without
+                // retaining the parsed page or overcommitting while it waits.
+                page.spec.cpu = resident_bytes;
+                page.state = State::Dormant;
+                return Ok(false);
+            }
+            return Err(error);
+        }
+        if self.resources.remove(&key).is_some() {
+            self.catalog_bytes = self.catalog_bytes.saturating_sub(descriptor_bytes);
         }
         self.catalog_bytes += bytes;
         self.node_catalog_bytes.insert(node.key.clone(), bytes);
@@ -599,7 +616,7 @@ impl KoreaRuntime {
             });
         }
         self.nodes.insert(node.key.clone(), node);
-        Ok(())
+        Ok(true)
     }
 
     /// Packed 56-byte records are read here only to retain the small priority
@@ -1675,46 +1692,82 @@ impl KoreaRuntime {
                 .all(|k| self.resource_ready(k) && self.rendering.contains(k))
     }
 
-    fn ensure_page(&mut self, key: &str) -> Result<String, String> {
-        let page_key = page_key(key);
-        if !self.resources.contains_key(&page_key) {
-            let stub = self.stubs.get(key).ok_or("Missing quadtree node stub")?;
-            let page_bytes = if stub.page_bytes == 0 {
-                PAGE_RESERVATION
-            } else {
-                stub.page_bytes
-            };
-            if page_bytes > PAGE_LIMIT as u64 {
-                return Err("National node page exceeds page limit".into());
+    fn page_spec(&self, key: &str, page: &str) -> Result<ResourceSpec, String> {
+        let stub = self.stubs.get(key).ok_or("Missing quadtree node stub")?;
+        let page_bytes = if stub.page_bytes == 0 {
+            PAGE_RESERVATION
+        } else {
+            stub.page_bytes
+        };
+        Ok(ResourceSpec {
+            key: page.to_owned(),
+            kind: Kind::Page,
+            node: key.to_owned(),
+            origin: stub.origin,
+            bounds: stub.bounds,
+            payloads: vec![RequestedPayload {
+                role: "page".into(),
+                payload: Payload {
+                    url: stub.url.clone(),
+                    byte_length: page_bytes,
+                    compressed_byte_length: page_bytes,
+                    sha256: stub.page_sha256.clone(),
+                    uncompressed_sha256: String::new(),
+                },
+            }],
+            terrain_keys: Vec::new(),
+            // Parsed node and cloned resource/child descriptors outlive the
+            // transfer. Replace this estimate with measured ownership.
+            cpu: page_bytes.saturating_mul(4).saturating_add(4096),
+            gpu: 0,
+            // JS raw+UTF16 text, WASM UTF8 handoff and parsing temporary.
+            transient: page_bytes.saturating_mul(6),
+            work: 0,
+        })
+    }
+
+    fn reserve_pages(
+        &mut self,
+        nodes: &[&str],
+        branch: &str,
+        wanted: &mut BTreeSet<String>,
+    ) -> Result<(), String> {
+        let pages = nodes.iter().map(|key| page_key(key)).collect::<Vec<_>>();
+        wanted.extend(pages.iter().cloned());
+        if self.blocked.contains_key(branch) {
+            return Ok(());
+        }
+        let mut cpu = 0u64;
+        let mut additions = Vec::new();
+        for (node, page) in nodes.iter().zip(&pages) {
+            match self.resources.get(page) {
+                Some(resource) if resource.state == State::Failed => {
+                    self.blocked
+                        .insert(branch.to_owned(), "failed:dependency".into());
+                    return Ok(());
+                }
+                Some(resource) if resource.state == State::Dormant => {
+                    cpu = cpu.saturating_add(resource.spec.cpu);
+                }
+                Some(_) => {}
+                None => {
+                    let spec = self.page_spec(node, page)?;
+                    let bytes = spec_bytes(&spec);
+                    cpu = cpu.saturating_add(spec.cpu).saturating_add(bytes);
+                    additions.push((spec, bytes));
+                }
             }
-            let spec = ResourceSpec {
-                key: page_key.clone(),
-                kind: Kind::Page,
-                node: key.to_owned(),
-                origin: stub.origin,
-                bounds: stub.bounds,
-                payloads: vec![RequestedPayload {
-                    role: "page".into(),
-                    payload: Payload {
-                        url: stub.url.clone(),
-                        byte_length: page_bytes,
-                        compressed_byte_length: page_bytes,
-                        sha256: stub.page_sha256.clone(),
-                        uncompressed_sha256: String::new(),
-                    },
-                }],
-                terrain_keys: Vec::new(),
-                cpu: 0,
-                gpu: 0,
-                // JS raw+UTF16 text, WASM UTF8 handoff and parsing temporary.
-                transient: page_bytes.saturating_mul(6),
-                work: 0,
-            };
-            let bytes = spec_bytes(&spec);
-            self.check_owned_addition(bytes)?;
+        }
+        // Reserve both the temporary page descriptors and their resulting
+        // catalog together, so an unaffordable sibling cannot partially grow it.
+        if self.check_owned_addition(cpu).is_err() {
+            self.block_budget(branch, cpu, 0);
+            return Ok(());
+        }
+        for (spec, bytes) in additions {
             self.catalog_bytes += bytes;
             self.resources.insert(
-                page_key.clone(),
+                spec.key.clone(),
                 Resource {
                     spec,
                     state: State::Dormant,
@@ -1722,7 +1775,8 @@ impl KoreaRuntime {
                 },
             );
         }
-        Ok(page_key)
+        self.reserve_group(&pages, branch);
+        Ok(())
     }
 
     fn collect_footprint_resources(
@@ -1876,9 +1930,7 @@ impl KoreaRuntime {
         wanted: &mut BTreeSet<String>,
     ) -> Result<(), String> {
         if !self.nodes.contains_key(key) {
-            let page = self.ensure_page(key)?;
-            self.reserve_group(std::slice::from_ref(&page), key);
-            wanted.insert(page);
+            self.reserve_pages(&[key], key, wanted)?;
             return Ok(());
         }
         let node = self.nodes.get(key).unwrap();
@@ -1905,9 +1957,10 @@ impl KoreaRuntime {
             }
             if view.ground && !activated {
                 let bytes = key.len() as u64 + 96;
-                self.check_owned_addition(bytes)?;
-                self.catalog_bytes += bytes;
-                self.refined_nodes.insert(key.to_owned());
+                if self.check_owned_addition(bytes).is_ok() {
+                    self.catalog_bytes += bytes;
+                    self.refined_nodes.insert(key.to_owned());
+                }
             }
             children.sort_by(|a, b| {
                 bounds_screen_distance(a.bounds, view)
@@ -1948,15 +2001,13 @@ impl KoreaRuntime {
             render.insert(key.to_owned());
             return Ok(());
         }
-        let mut pages = Vec::new();
-        for child in &children {
-            if !self.nodes.contains_key(&child.key) {
-                pages.push(self.ensure_page(&child.key)?);
-            }
-        }
+        let pages = children
+            .iter()
+            .filter(|child| !self.nodes.contains_key(&child.key))
+            .map(|child| child.key.as_str())
+            .collect::<Vec<_>>();
         if !pages.is_empty() {
-            self.reserve_group(&pages, key);
-            wanted.extend(pages);
+            self.reserve_pages(&pages, key, wanted)?;
         } else {
             let mut keys = Vec::new();
             for child in &children {
@@ -2009,9 +2060,7 @@ impl KoreaRuntime {
                 .saturating_add(gpu)
                 > self.limits.gpu_bytes
         {
-            self.blocked.insert(branch.to_owned(), "budget".into());
-            self.budget_needs
-                .insert(branch.to_owned(), BudgetNeed { cpu, gpu });
+            self.block_budget(branch, cpu, gpu);
             return false;
         }
         self.budget_needs.remove(branch);
@@ -2025,6 +2074,12 @@ impl KoreaRuntime {
             }
         }
         true
+    }
+
+    fn block_budget(&mut self, branch: &str, cpu: u64, gpu: u64) {
+        self.blocked.insert(branch.to_owned(), "budget".into());
+        self.budget_needs
+            .insert(branch.to_owned(), BudgetNeed { cpu, gpu });
     }
 
     fn start_requests(&mut self, wanted: &BTreeSet<String>) -> Vec<Request> {
@@ -2598,6 +2653,21 @@ fn subway_spec(subway: &SubwayPage) -> ResourceSpec {
 fn node_specs(node: &NodePage) -> Vec<ResourceSpec> {
     let mut result = Vec::new();
     if let Some(t) = &node.terrain {
+        let grid_bytes = t.ground.byte_length.saturating_add(t.validity.byte_length);
+        let grids = if node.building_representation == FOOTPRINT_REPRESENTATION {
+            3
+        } else {
+            2
+        };
+        // Old manifests already account for the atlas and, for footprints,
+        // the native admission grid. The browser now retains one grid as well.
+        let terrain_cpu = t.cpu_bytes.saturating_add(grid_bytes).max(
+            t.vertices
+                .byte_length
+                .saturating_add(t.indices.byte_length)
+                .saturating_add(grid_bytes.saturating_mul(grids))
+                .saturating_add(TERRAIN_OWNER_OVERHEAD),
+        );
         result.push(ResourceSpec {
             key: t.key.clone(),
             kind: Kind::Terrain,
@@ -2611,7 +2681,7 @@ fn node_specs(node: &NodePage) -> Vec<ResourceSpec> {
                 payload("validity", &t.validity),
             ],
             terrain_keys: Vec::new(),
-            cpu: t.cpu_bytes,
+            cpu: terrain_cpu,
             gpu: t.gpu_bytes,
             transient: t.transient_bytes,
             work: t.work,
@@ -2746,8 +2816,7 @@ fn spec_bytes(spec: &ResourceSpec) -> u64 {
             })
             .sum::<u64>()
 }
-fn node_bytes(node: &NodePage) -> u64 {
-    let specs = node_specs(node);
+fn node_bytes(node: &NodePage, specs: &[ResourceSpec]) -> u64 {
     std::mem::size_of::<NodePage>() as u64
         + node.key.capacity() as u64
         + node.dataset_id.capacity() as u64
@@ -3226,6 +3295,85 @@ mod tests {
         assert!(runtime.nodes.is_empty());
         assert_eq!(runtime.stubs.len(), 70);
         assert!(runtime.usage().catalog_bytes < 100_000);
+    }
+
+    #[test]
+    fn child_page_group_reserves_catalog_space_without_partially_allocating() {
+        let (mut runtime, parent, v) = setup(true, 0);
+        ready_node(&mut runtime, "7/112/50");
+        let child = parent["children"][0]["key"].as_str().unwrap();
+        let descriptor = runtime.page_spec(child, &page_key(child)).unwrap();
+        let one_page_bytes = descriptor.cpu + spec_bytes(&descriptor);
+        let before = runtime.usage();
+        runtime.limits.cpu_bytes = before.cpu_bytes + one_page_bytes * 2;
+
+        let blocked = plan(&mut runtime, &v);
+        assert_eq!(blocked["blocked"]["7/112/50"], "budget");
+        assert_eq!(blocked["renderNodes"], json!(["7/112/50"]));
+        assert!(blocked["requests"].as_array().unwrap().is_empty());
+        assert_eq!(runtime.usage().catalog_bytes, before.catalog_bytes);
+        assert_eq!(runtime.usage().reserved_cpu_bytes, 0);
+
+        runtime.limits.cpu_bytes = before.cpu_bytes + one_page_bytes * 4;
+        let funded = plan(&mut runtime, &v);
+        assert_eq!(funded["requests"].as_array().unwrap().len(), 4);
+        assert_eq!(runtime.usage().reserved_cpu_bytes, descriptor.cpu * 4);
+        assert_eq!(
+            runtime.usage().catalog_bytes,
+            before.catalog_bytes + spec_bytes(&descriptor) * 4
+        );
+    }
+
+    #[test]
+    fn page_that_exceeds_its_estimate_retries_after_cache_eviction() {
+        let old_stub = stub(7, 112, 50);
+        let next_stub = stub(7, 90, 50);
+        let old_node = node(7, 112, 50, false, 0);
+        let next_node = node(7, 90, 50, true, 1);
+        let mut runtime = KoreaRuntime::new();
+        runtime
+            .register_manifest_json(&manifest(vec![old_stub.clone(), next_stub.clone()]))
+            .unwrap();
+        assert!(runtime.register_node_json(&old_node.to_string()).unwrap());
+        let old_terrain = "terrain:7/112/50";
+        assert!(runtime.reserve_group(&[old_terrain.to_owned()], "7/112/50"));
+        runtime
+            .mark_resource_ready(old_terrain, 64_000., 108.)
+            .unwrap();
+        plan(&mut runtime, &view(old_stub["bounds"].clone(), 7.));
+
+        let next_view = view(next_stub["bounds"].clone(), 7.);
+        let requested = plan(&mut runtime, &next_view);
+        assert_eq!(requested["requests"][0]["key"], "page:7/90/50");
+        let page_key = "page:7/90/50";
+        // Deliberately underestimate the first reservation to exercise a
+        // measured retry, without using a mismatched page size or checksum.
+        runtime.resources.get_mut(page_key).unwrap().spec.cpu = 32;
+        runtime.mark_downloaded(page_key).unwrap();
+        assert!(runtime.begin_decode(page_key).unwrap());
+        let usage = runtime.usage();
+        runtime.limits.cpu_bytes = usage.cpu_bytes + usage.reserved_cpu_bytes;
+
+        assert!(!runtime.register_node_json(&next_node.to_string()).unwrap());
+        assert_eq!(runtime.resources[page_key].state, State::Dormant);
+        assert!(runtime.resources[page_key].spec.cpu > 32);
+        assert!(!runtime.nodes.contains_key("7/90/50"));
+        assert_eq!(runtime.usage().reserved_cpu_bytes, 0);
+
+        let reclaim = plan(&mut runtime, &next_view);
+        assert_eq!(reclaim["blocked"]["7/90/50"], "budget");
+        assert_eq!(reclaim["evictions"], json!([old_terrain]));
+        assert!(reclaim["requests"].as_array().unwrap().is_empty());
+        runtime.evict_resource(old_terrain).unwrap();
+
+        let retried = plan(&mut runtime, &next_view);
+        assert_eq!(retried["requests"][0]["key"], page_key);
+        runtime.mark_downloaded(page_key).unwrap();
+        assert!(runtime.begin_decode(page_key).unwrap());
+        assert!(runtime.register_node_json(&next_node.to_string()).unwrap());
+        assert!(runtime.nodes.contains_key("7/90/50"));
+        assert_eq!(runtime.usage().reserved_cpu_bytes, 0);
+        assert!(runtime.usage().cpu_bytes <= runtime.limits.cpu_bytes);
     }
 
     #[test]
@@ -4223,6 +4371,66 @@ mod tests {
         runtime.rendering.clear();
         runtime.evict_resource("terrain:7/112/50").unwrap();
         assert_eq!(runtime.usage().ground_bytes, 0);
+    }
+
+    #[test]
+    fn existing_manifest_terrain_reserves_the_browser_grid_before_decode() {
+        let sample_count = 129 * 129;
+        let grid_bytes = sample_count * 5;
+        let vertices = 494_620;
+        let indices = 405_504;
+        let mesh_bytes = vertices + indices;
+        let terrain_key = "terrain:7/112/50";
+        let s = stub(7, 112, 50);
+        let v = view(s["bounds"].clone(), 7.);
+        for footprint in [false, true] {
+            let mut runtime = KoreaRuntime::new();
+            let mut m: Value = serde_json::from_str(&manifest(vec![s.clone()])).unwrap();
+            let mut n = node(7, 112, 50, false, 0);
+            if footprint {
+                m["buildingRepresentation"] = json!(FOOTPRINT_REPRESENTATION);
+                n["buildingRepresentation"] = json!(FOOTPRINT_REPRESENTATION);
+            }
+            let old_cpu = mesh_bytes
+                + grid_bytes * (1 + u64::from(footprint))
+                + if footprint { 512 } else { 0 };
+            n["terrain"] = json!({
+                "key": terrain_key, "vertices": payload_value("/vertices", vertices),
+                "indices": payload_value("/indices", indices),
+                "ground": payload_value("/ground", sample_count * 4),
+                "validity": payload_value("/validity", sample_count),
+                "cpuBytes": old_cpu, "gpuBytes": mesh_bytes,
+                "transientBytes": (mesh_bytes + grid_bytes) * 4, "work": indices / 4
+            });
+            runtime.register_manifest_json(&m.to_string()).unwrap();
+            runtime.register_node_json(&n.to_string()).unwrap();
+            let p = plan(&mut runtime, &v);
+            let reservation = p["requests"][0]["cpuBytes"].as_u64().unwrap();
+            assert!(reservation >= old_cpu + grid_bytes);
+            let usage = runtime.usage();
+            runtime.limits.cpu_bytes = usage.cpu_bytes + usage.reserved_cpu_bytes;
+            runtime.mark_downloaded(terrain_key).unwrap();
+            assert!(runtime.begin_decode(terrain_key).unwrap());
+            if footprint {
+                let origin = runtime.nodes["7/112/50"].origin;
+                let bounds = runtime.nodes["7/112/50"].bounds;
+                runtime
+                    .register_ground(
+                        terrain_key,
+                        &origin,
+                        &bounds,
+                        vec![1e-6; sample_count as usize],
+                        vec![1; sample_count as usize],
+                    )
+                    .unwrap();
+            }
+            let browser_and_atlas = mesh_bytes + grid_bytes * 2 + 480;
+            runtime
+                .mark_resource_ready(terrain_key, browser_and_atlas as f64, mesh_bytes as f64)
+                .unwrap();
+            assert_eq!(runtime.usage().reserved_cpu_bytes, 0);
+            assert!(runtime.usage().cpu_bytes <= runtime.limits.cpu_bytes);
+        }
     }
 
     #[test]

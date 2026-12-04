@@ -101,6 +101,7 @@ export function createNationalStream({module,runtime,atlas,base,onChange=()=>{},
       if(!runtime.begin_decode(request.key))return;
       if(request.kind==='page') {
         const text=new TextDecoder('utf-8',{fatal:true}).decode(item.compressed.page);
+        // A deferred page drops this buffer and lets the planner retry after eviction.
         runtime.register_node_json(text);
       } else {
         const decoded={};
@@ -132,6 +133,7 @@ export function createNationalStream({module,runtime,atlas,base,onChange=()=>{},
             groundInserted=true;
             if(footprints)runtime.register_ground(request.key,request.origin,request.bounds,values,decoded.validity);
             terrain={key:request.key,bounds:request.bounds,heights:values,validity:decoded.validity};
+            // The runtime reserves this browser-owned grid from the payload lengths.
             groundBytes+=values.byteLength+decoded.validity.byteLength;
           }else owner=importMesh(module,bytes,decoded.indices,metadata,{byteLength:bytes.byteLength,vertexCount});
         }

@@ -802,15 +802,19 @@ export class KoreaRuntime {
         }
     }
     /**
+     * Install a verified page. `false` means the planner will retry it with
+     * a larger reservation after reclaiming memory.
      * @param {string} json
+     * @returns {boolean}
      */
     register_node_json(json) {
         const ptr0 = passStringToWasm0(json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
         const len0 = WASM_VECTOR_LEN;
         const ret = wasm.korearuntime_register_node_json(this.__wbg_ptr, ptr0, len0);
-        if (ret[1]) {
-            throw takeFromExternrefTable0(ret[0]);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
         }
+        return ret[0] !== 0;
     }
     retry_failed() {
         wasm.korearuntime_retry_failed(this.__wbg_ptr);

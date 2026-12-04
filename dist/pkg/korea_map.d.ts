@@ -138,7 +138,11 @@ export class KoreaRuntime {
     register_candidates_json(json: string, packed: Uint8Array): number;
     register_ground(key: string, origin: Float64Array, bounds: Float64Array, values: Float32Array, validity: Uint8Array): void;
     register_manifest_json(json: string): void;
-    register_node_json(json: string): void;
+    /**
+     * Install a verified page. `false` means the planner will retry it with
+     * a larger reservation after reclaiming memory.
+     */
+    register_node_json(json: string): boolean;
     retry_failed(): void;
     /**
      * Samples only the surfaces submitted in the current render plan. Invalid
@@ -312,7 +316,7 @@ export interface InitOutput {
     readonly korearuntime_register_candidates_json: (a: number, b: number, c: number, d: number, e: number) => [number, number, number];
     readonly korearuntime_register_ground: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number) => [number, number];
     readonly korearuntime_register_manifest_json: (a: number, b: number, c: number) => [number, number];
-    readonly korearuntime_register_node_json: (a: number, b: number, c: number) => [number, number];
+    readonly korearuntime_register_node_json: (a: number, b: number, c: number) => [number, number, number];
     readonly korearuntime_retry_failed: (a: number) => void;
     readonly korearuntime_sample_ground_json: (a: number, b: number, c: number) => [number, number, number, number];
     readonly korearuntime_selection_json: (a: number) => [number, number, number, number];

@@ -9,7 +9,7 @@ import {decodePayload,validateDescriptor} from '../dist/beta_3/resources.js';
 
 globalThis.crypto??=webcrypto;
 await init({module_or_path:readFileSync(new URL('../dist/pkg/korea_map_bg.wasm',import.meta.url))});
-const MIB=1048576,hash=bytes=>createHash('sha256').update(bytes).digest('hex');
+const hash=bytes=>createHash('sha256').update(bytes).digest('hex');
 const flush=()=>new Promise(resolve=>setImmediate(resolve));
 function deferred(){let resolve,reject;const promise=new Promise((a,b)=>{resolve=a;reject=b;});return {promise,resolve,reject};}
 
@@ -38,7 +38,9 @@ function fixture({detail=false,subwayCount=0}={}) {
   const validity=payload('terrain/validity.gz',new Uint8Array(129*129).fill(1));
   const peak=items=>items.reduce((sum,d)=>sum+d.byteLength*4+d.compressedByteLength*2,0);
   const terrain={key:terrainKey,origin,bounds,vertices:terrainVertices,indices:terrainIndices,ground,validity,
-    gridSize:129,cpuBytes:MIB,gpuBytes:129*129*28+24,transientBytes:peak([terrainVertices,terrainIndices,ground,validity]),work:6};
+    // Legacy descriptors account for the mesh and its native ground atlas.
+    gridSize:129,cpuBytes:terrainVertices.byteLength+terrainIndices.byteLength+ground.byteLength+validity.byteLength,
+    gpuBytes:129*129*28+24,transientBytes:peak([terrainVertices,terrainIndices,ground,validity]),work:6};
   const building={id:1,globalId:'way/12345',name:'Fixture building',minHeight:0,renderHeight:25,source:'osm_height',
     sourceSlot:1,sourceKey:detailKey,detailPieceKeys:detail?[detailKey]:[],terrainKeys:[terrainKey]};
   const instanceBytes=new Uint8Array(56),instance=new DataView(instanceBytes.buffer);
@@ -229,6 +231,26 @@ test('dispose before a queued I/O update never replans on the freed runtime',asy
   const calls=h.runtimeCalls.map(([name])=>name);
   assert.equal(calls.at(-1),'mark_downloaded');
   assert.equal(h.stream.stats.pending,0);
+  assert.equal(h.errors.length,0);
+});
+
+test('streaming reserves the catalog and browser grid before downloading an existing-format node',async t=>{
+  const pageGate=deferred(),gridGate=deferred();
+  t.after(()=>{pageGate.resolve();gridGate.resolve();});
+  const h=harness(t,{
+    pageDownload:async({bytes})=>{await pageGate.promise;return bytes;},
+    payloadDownload:async({bytes})=>{await gridGate.promise;return bytes;},
+  });
+  h.stream.update({...h.data.view,buildings:false});
+  await h.until(()=>h.downloads.some(({kind})=>kind==='page'),'catalog request');
+  assert.ok(h.stream.stats.plan.usage.reservedCpuBytes>0,'a requested page reserves retained catalog bytes');
+  pageGate.resolve();
+  await h.until(()=>h.downloads.some(({kind})=>kind==='payload'),'terrain request');
+  const {cpuBytes,ground,validity}=h.data.page.terrain;
+  assert.ok(h.stream.stats.plan.usage.reservedCpuBytes>=cpuBytes+ground.byteLength+validity.byteLength,
+    'the terrain reservation accounts for both the original and browser grid copies');
+  gridGate.resolve();
+  await h.until(()=>h.stream.stats.pending===0&&h.stream.terrainTiles.length===1,'terrain ready');
   assert.equal(h.errors.length,0);
 });
 
