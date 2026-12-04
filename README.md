@@ -164,3 +164,10 @@ node tests/korea-realdata-smoke.js
 ```
 
 마지막 명령은 실제 전국 파일과 WASM으로 타일 검증·스트리밍을 실행한다. 물리 GPU 픽셀 검사는 Metal이 지원되는 환경에서 `cargo test --locked`로 실행한다.
+
+전국 상세판과 경량판을 각각 로컬에서 실행한 뒤 아래 명령으로 서울 이동 경로를 재현할 수 있다. 검사는 지형을 켠 상태와 끈 상태에서 타일 로딩 실패와 이동 후 표시 상태를 확인한다. Chrome과 별도로 설치한 `playwright-core`를 사용하며 OSM 배경 타일은 테스트 이미지로 대체한다.
+
+```sh
+BENCH_HEADLESS=1 node scripts/check-national-terrain-motion.mjs \
+  http://127.0.0.1:8099/beta_3/ http://127.0.0.1:8094/beta_3/
+```

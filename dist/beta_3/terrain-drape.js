@@ -1,13 +1,10 @@
 import {decodePayload,fetchCompressed} from './resources.js?v=stream-validation';
-import {GRID_SIZE,readGround,readNode,tileCoordinates} from './terrain-data.js?v=urban-terrain';
+import {readGround,readNode,tileCoordinates} from './terrain-data.js?v=urban-terrain';
+import {DEM_SIZE,terrainRgb,terrainSources} from './terrain-raster.js?v=incremental-dem';
 
-const CELLS = GRID_SIZE - 1;
-// Oversample the native 128-cell grid before MapLibre's bilinear filter.
-export const DEM_SIZE = 512;
-// Terrain-RGB encodes zero metres as 100,000.
-const FLAT_PIXEL = new Uint32Array(Uint8Array.of(1, 134, 160, 255).buffer)[0];
+export {DEM_SIZE,terrainRgb};
+
 const NO_TERRAIN = Object.freeze([]);
-const CIRCUMFERENCE = 2 * Math.PI * 6_371_008.8;
 const SOURCE = 'national-dem';
 const PROTOCOL = 'wgpu-dem';
 
@@ -27,66 +24,113 @@ function cached(cache, key, limit, load) {
   return entry;
 }
 
-function triangleHeight({heights, validity}, a, b, c, aWeight, bWeight, cWeight) {
-  // GroundAtlas accepts the triangle only when all three vertices are valid.
-  if (validity[a] !== 1 || validity[b] !== 1 || validity[c] !== 1) return undefined;
-  return heights[a] * aWeight + heights[b] * bWeight + heights[c] * cWeight;
-}
+// Keep at most one clone of source grids in the worker queue. Moving out of
+// view can cancel the remaining requests before their pixels are generated.
+function createRasterizer() {
+  const waiting = [];
+  let worker, current, sequence = 0, unavailable = false;
 
-function elevationAt(grid, x, y) {
-  const column = Math.min(CELLS - 1, Math.floor(x));
-  const row = Math.min(CELLS - 1, Math.floor(y));
-  const dx = x - column, dy = y - row;
-  const nw = row * GRID_SIZE + column, ne = nw + 1, sw = nw + GRID_SIZE, se = sw + 1;
-  return dx + dy <= 1
-    ? triangleHeight(grid, nw, sw, ne, 1 - dx - dy, dy, dx)
-    : triangleHeight(grid, ne, sw, se, 1 - dy, 1 - dx, dx + dy - 1);
-}
-
-export function terrainRgb(tiles, [level, x, y]) {
-  const size = DEM_SIZE;
-  const side = 2 ** -level;
-  const pixel = side / size;
-  const west = x * side, north = y * side;
-  const east = west + side, south = north + side;
-  const rgba = new Uint8ClampedArray(new Uint32Array(size * size).fill(FLAT_PIXEL).buffer);
-  const sources = tiles.filter(({bounds: [w, n, e, s]}) => w < east && e > west && n < south && s > north)
-    .sort((a, b) => (b.bounds[2] - b.bounds[0]) - (a.bounds[2] - a.bounds[0]));
-  if (!sources.length) return rgba;
-  const metresPerRow = Array.from({length: size}, (_, row) =>
-    CIRCUMFERENCE / Math.cosh(Math.PI * (1 - 2 * (north + (row + .5) * pixel))));
-  // A fine valid triangle replaces the parent there, just as in GroundAtlas.
-  for (const grid of sources) {
-    const [w, n, e, s] = grid.bounds;
-    const scale = CELLS / (e - w);
-    const firstX = Math.max(0, Math.ceil((w - west) / pixel - .5));
-    const firstY = Math.max(0, Math.ceil((n - north) / pixel - .5));
-    const endX = Math.min(size, Math.ceil((e - west) / pixel - .5));
-    const endY = Math.min(size, Math.ceil((s - north) / pixel - .5));
-    for (let row = firstY; row < endY; row++) {
-      const sampleY = (north + (row + .5) * pixel - n) * scale;
-      for (let column = firstX; column < endX; column++) {
-        const height = elevationAt(grid, (west + (column + .5) * pixel - w) * scale, sampleY);
-        if (height === undefined) continue;
-        const encoded = Math.max(0, Math.min(0xffffff, Math.round((height * metresPerRow[row] + 10_000) * 10)));
-        const offset = (row * size + column) * 4;
-        rgba[offset] = encoded >>> 16;
-        rgba[offset + 1] = encoded >>> 8 & 255;
-        rgba[offset + 2] = encoded & 255;
-      }
-    }
+  function stop(reason = new DOMException('지형 요청이 취소되었습니다.', 'AbortError')) {
+    worker?.terminate();
+    worker = null;
+    if (current) current.finish(null, reason);
+    current = null;
+    for (const job of waiting.splice(0)) job.finish(null, reason);
   }
-  return rgba;
+
+  function fail() {
+    unavailable = true;
+    stop(new Error('지형 타일 워커를 사용할 수 없습니다.'));
+  }
+
+  function next() {
+    if (current || !worker || !waiting.length) return;
+    current = waiting.shift();
+    const {id, key, tiles, coords} = current;
+    try {worker.postMessage({id, key, tiles, coords});}
+    catch {fail();}
+  }
+
+  function start() {
+    if (worker || unavailable || typeof Worker !== 'function') return;
+    try {
+      worker = new Worker(new URL('./terrain-raster-worker.js?v=incremental-dem', import.meta.url), {type:'module'});
+      worker.onmessage = ({data:{id, image, error}}) => {
+        if (id !== current?.id) {image?.close(); return;}
+        if (error) {fail(); return;}
+        const job = current;
+        current = null;
+        job.finish(image);
+        next();
+      };
+      worker.onerror = fail;
+      worker.onmessageerror = fail;
+    } catch {fail();}
+  }
+
+  return {
+    stop,
+    async draw(tiles, coords, key, signal) {
+      signal.throwIfAborted();
+      start();
+      if (worker) {
+        try {
+          return await new Promise((resolve, reject) => {
+            const job = {id:++sequence, key, tiles, coords, finish(image, error) {
+              signal.removeEventListener('abort', abort);
+              if (signal.aborted) {image?.close(); reject(signal.reason);}
+              else if (error) reject(error);
+              else resolve(image);
+            }};
+            const abort = () => {
+              const index = waiting.indexOf(job);
+              if (index >= 0) waiting.splice(index, 1);
+              job.finish(null, signal.reason);
+            };
+            waiting.push(job);
+            signal.addEventListener('abort', abort, {once:true});
+            next();
+          });
+        } catch (error) {
+          signal.throwIfAborted();
+          if (!unavailable) throw error;
+        }
+      }
+      return createImageBitmap(new ImageData(terrainRgb(tiles, coords), DEM_SIZE, DEM_SIZE), {colorSpaceConversion:'none'});
+    },
+  };
 }
+
+const TILE_PATH = /^wgpu-dem:\/\/tiles\/(7|8|9|10|11|12|13)\/(\d{1,4})\/(\d{1,4})$/;
+const TILE_URL = `${PROTOCOL}://tiles/{z}/{x}/{y}`;
+const TRACKED_TILES_LIMIT = 2048;
+const REFRESH_INTERVAL = 100;
 
 export function createTerrainDrape({map, maplibre, base, dataset, getManifest, signal}) {
-  const pages = new Map(), grids = new Map();
-  const path = new RegExp(`^${PROTOCOL}://tiles/(7|8|9|10|11|12|13)/(\\d{1,4})/(\\d{1,4})/(\\d+)$`);
-  const empty = {data: new ArrayBuffer()};
-  let wanted = false;
-  let active = null;
-  let coverage = NO_TERRAIN, publishedCoverage = NO_TERRAIN, revision = 0, published = -1, refresh = 0;
-  const tileUrl = () => `${PROTOCOL}://tiles/{z}/{x}/{y}/${published}`;
+  const pages = new Map(), grids = new Map(), records = new Map(), gridIds = new WeakMap();
+  const rasterizer = createRasterizer();
+  const empty = {data:null};
+  let wanted = false, active = null, coverage = NO_TERRAIN, publishedCoverage = NO_TERRAIN;
+  let gridSequence = 0, revision = 0, refresh = 0, finalRefresh = 0;
+
+  function gridId(grid) {
+    if (!gridIds.has(grid)) gridIds.set(grid, ++gridSequence);
+    return gridIds.get(grid);
+  }
+
+  function tileContent(coords) {
+    if (publishedCoverage === null) return {tiles:null, signature:'fallback'};
+    const tiles = terrainSources(publishedCoverage, coords);
+    return {tiles, signature:tiles.map(gridId).join(',')};
+  }
+
+  function signatureFor(record) {
+    if (record.coverageRevision !== revision) {
+      record.coverageRevision = revision;
+      record.desired = tileContent(record.coords).signature;
+    }
+    return record.desired;
+  }
 
   async function fallbackTiles(zoom, x, y, controller) {
     const request = active;
@@ -117,76 +161,147 @@ export function createTerrainDrape({map, maplibre, base, dataset, getManifest, s
   }
 
   async function loadTile({url}, controller) {
-    const match = path.exec(url);
+    const match = TILE_PATH.exec(url);
     if (!match || !wanted || !active) return empty;
-    const [zoom, x, y, version] = match.slice(1).map(Number);
-    if (x >= 2 ** zoom || y >= 2 ** zoom) return empty;
-    if (version !== published) throw new DOMException('지형 범위가 변경되었습니다.', 'AbortError');
-    const tiles = publishedCoverage ?? await fallbackTiles(zoom, x, y, controller);
-    controller.signal.throwIfAborted();
-    if (version !== published) throw new DOMException('지형 범위가 변경되었습니다.', 'AbortError');
-    const pixels = new ImageData(terrainRgb(tiles, [zoom, x, y]), DEM_SIZE, DEM_SIZE);
-    const data = await createImageBitmap(pixels, {colorSpaceConversion: 'none'});
-    if (controller.signal.aborted || !wanted || version !== published) {
-      data.close();
-      throw new DOMException('지형 범위가 변경되었습니다.', 'AbortError');
+    const coords = match.slice(1).map(Number);
+    const [z, x, y] = coords;
+    if (x >= 2 ** z || y >= 2 ** z) return empty;
+    const key = coords.join('/');
+    const content = tileContent(coords);
+    const record = records.get(key) ?? {coords, id:{z, x, y}};
+    const request = {};
+    record.request = request;
+    record.coverageRevision = revision;
+    record.desired = content.signature;
+    records.set(key, record);
+    const requestSignal = AbortSignal.any([controller.signal, active.signal]);
+    try {
+      const tiles = content.tiles ?? await fallbackTiles(z, x, y, controller);
+      const cacheKey = tiles.length ? key + '/' + content.signature : 'flat';
+      const image = await rasterizer.draw(tiles, coords, cacheKey, requestSignal);
+      if (requestSignal.aborted) {
+        image.close();
+        requestSignal.throwIfAborted();
+      }
+      // Wait for MapLibre to finish decoding this image before refreshing the
+      // tile again, even if the active grids changed while the worker ran.
+      request.signature = content.signature;
+      return {data:image};
+    } catch (error) {
+      if (record.request === request) record.request = null;
+      throw error;
     }
-    return {data};
+  }
+
+  function tileLoaded({sourceId,coord}) {
+    if (sourceId !== SOURCE || !coord) return;
+    const {z, x, y} = coord.canonical;
+    const record = records.get(`${z}/${x}/${y}`);
+    if (record?.request?.signature === undefined) return;
+    record.signature = record.request.signature;
+    record.request = null;
+    record.retryAt = 0;
+    if (record.signature !== signatureFor(record)) schedule();
+  }
+
+  function tileAborted({sourceId,coord}) {
+    if (sourceId !== SOURCE || !coord) return;
+    const {z, x, y} = coord.canonical;
+    const record = records.get(`${z}/${x}/${y}`);
+    if (record) record.request = null;
   }
 
   function apply() {
-    const enabled = wanted && getManifest();
+    if (refresh) cancelAnimationFrame(refresh);
+    refresh = 0;
+    const manifest = wanted && getManifest();
     const current = map.getTerrain();
-    if (!enabled) {
-      published = -1;
+    const source = map.getSource(SOURCE);
+    if (!manifest) {
       publishedCoverage = NO_TERRAIN;
       if (current?.source === SOURCE) map.setTerrain(null);
+      if (source) map.removeSource(SOURCE);
       return;
     }
-    const source = map.getSource(SOURCE);
     if (!source && coverage?.length === 0) return;
-    const previous = published;
-    published = revision;
-    publishedCoverage = coverage;
+    if (publishedCoverage !== coverage) {
+      publishedCoverage = coverage;
+      revision++;
+    }
     if (!source) {
       // MapLibre uses the parent DEM for each rendered terrain tile. A
       // 128px source tile keeps that parent close to the WebGPU grid level.
-      map.addSource(SOURCE, {type: 'raster-dem', tiles: [tileUrl()],
-        encoding: 'mapbox', tileSize: 128, minzoom: 7, maxzoom: 13, bounds: enabled.geographicBounds});
-    } else if (previous !== published) source.setTiles([tileUrl()]);
-    if (current?.source !== SOURCE) map.setTerrain({source: SOURCE, exaggeration: 1});
+      map.addSource(SOURCE, {type:'raster-dem', tiles:[TILE_URL],
+        encoding:'mapbox', tileSize:128, minzoom:7, maxzoom:13, bounds:manifest.geographicBounds});
+    } else if (records.size > TRACKED_TILES_LIMIT && map.isSourceLoaded(SOURCE)) {
+      // A long browsing session can accumulate old coordinates. Clear both
+      // the bookkeeping and MapLibre's cached tiles together.
+      records.clear();
+      map.refreshTiles(SOURCE);
+    } else {
+      const changed = [], now = performance.now();
+      for (const record of records.values()) {
+        if (record.request || (record.retryAt ?? 0) > now ||
+            record.signature === signatureFor(record)) continue;
+        record.retryAt = now + REFRESH_INTERVAL;
+        changed.push(record.id);
+      }
+      if (changed.length) map.refreshTiles(SOURCE, changed);
+    }
+    if (current?.source !== SOURCE) map.setTerrain({source:SOURCE, exaggeration:1});
+  }
+
+  function schedule() {
+    if (wanted && !refresh) refresh = requestAnimationFrame(apply);
+  }
+
+  function settle() {
+    schedule();
+    // refreshTiles only looks at in-view tiles. Recheck after the last move
+    // once MapLibre has brought cached tiles back into view and retries are due.
+    clearTimeout(finalRefresh);
+    if (wanted) finalRefresh = setTimeout(schedule, REFRESH_INTERVAL);
+  }
+
+  function reset() {
+    clearTimeout(finalRefresh);
+    active?.abort();
+    active = null;
+    rasterizer.stop();
+    pages.clear();
+    grids.clear();
+    records.clear();
   }
 
   maplibre.addProtocol(PROTOCOL, loadTile);
+  map.on('move', schedule);
+  map.on('moveend', settle);
+  map.on('sourcedata', tileLoaded);
+  map.on('sourcedataabort', tileAborted);
   signal.addEventListener('abort', () => {
     if (refresh) cancelAnimationFrame(refresh);
-    active?.abort();
+    reset();
+    map.off('move', schedule);
+    map.off('moveend', settle);
+    map.off('sourcedata', tileLoaded);
+    map.off('sourcedataabort', tileAborted);
     maplibre.removeProtocol(PROTOCOL);
   }, {once:true});
   return {
     setEnabled(enabled, tiles) {
       const next = enabled ? tiles : NO_TERRAIN;
-      if (coverage !== next) {
-        coverage = next;
-        revision++;
-      }
-      if (wanted !== enabled) {
-        wanted = enabled;
-        if (enabled) active = new AbortController();
-        else {
-          active?.abort();
-          active = null;
-          // A rapidly re-enabled source must be able to retry canceled tiles.
-          pages.clear();
-          grids.clear();
-        }
-      }
-      if (!enabled || map.getTerrain()?.source !== SOURCE || !map.getSource(SOURCE)) {
-        if (refresh) cancelAnimationFrame(refresh);
-        refresh = 0;
+      const source = enabled && map.getSource(SOURCE);
+      if (wanted === enabled && coverage === next && (!enabled || source)) return;
+      coverage = next;
+      wanted = enabled;
+      if (enabled) {
+        if (!source && records.size) reset();
+        active ??= new AbortController();
+        if (source) schedule();
+        else apply();
+      } else {
+        reset();
         apply();
-      } else if (published !== revision && !refresh) {
-        refresh = requestAnimationFrame(() => {refresh = 0; apply();});
       }
     },
   };

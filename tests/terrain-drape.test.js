@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import test from 'node:test';
 import {tileCoordinates} from '../dist/beta_3/terrain-data.js';
-import {DEM_SIZE, terrainRgb} from '../dist/beta_3/terrain-drape.js';
+import {createTerrainDrape, DEM_SIZE, terrainRgb} from '../dist/beta_3/terrain-drape.js';
 import init, {GroundAtlas, lng_lat_from_mercator} from '../dist/pkg/korea_map.js';
 
 await init({module_or_path: readFileSync(new URL('../dist/pkg/korea_map_bg.wasm', import.meta.url))});
@@ -65,4 +65,93 @@ test('a child DEM tile covers the correct parent quadrant and leaves missing gro
   assert.ok(Math.abs(rgbHeight(rgb, DEM_SIZE - 1, DEM_SIZE - 1) - (456 - halfPixelHeight)) < .051);
   parent.validity.fill(0);
   assert.equal(rgbHeight(terrainRgb([parent], target), DEM_SIZE - 1, DEM_SIZE - 1), 0);
+});
+
+function drapeHarness(t, createBitmap = async () => ({close() {}})) {
+  const listeners = new Map(), frames = new Map(), refreshes = [];
+  const visible = new Set();
+  const scope = new AbortController();
+  t.after(() => scope.abort());
+  let clock = 0, frame = 0, terrain, source, handler;
+  t.mock.method(performance, 'now', () => clock);
+  for (const [key, value] of Object.entries({
+    requestAnimationFrame(callback) {frames.set(++frame, callback); return frame;},
+    cancelAnimationFrame(id) {frames.delete(id);},
+    ImageData: class {}, createImageBitmap: createBitmap,
+  })) {
+    const original = Object.getOwnPropertyDescriptor(globalThis, key);
+    Object.defineProperty(globalThis, key, {value, configurable:true});
+    t.after(() => original ? Object.defineProperty(globalThis, key, original) : delete globalThis[key]);
+  }
+  const map = {
+    on(event, fn) {listeners.set(event, fn);},
+    off(event) {listeners.delete(event);},
+    getTerrain: () => terrain,
+    setTerrain(value) {terrain = value;},
+    getSource: () => source,
+    addSource(_id, value) {source = value;},
+    removeSource() {source = undefined;},
+    refreshTiles(_id, tiles) {
+      refreshes.push(tiles.filter(({z,x,y}) => visible.has(`${z}/${x}/${y}`)));
+    },
+  };
+  const drape = createTerrainDrape({map, maplibre:{addProtocol(_name, fn) {handler = fn;}, removeProtocol() {}},
+    getManifest:() => ({geographicBounds:[120, 33, 133, 40]}), signal:scope.signal});
+  return {
+    drape, refreshes, visible, map,
+    protocol: (coords) => handler({url:'wgpu-dem://tiles/' + coords}, new AbortController()),
+    complete(z, x, y) {listeners.get('sourcedata')({sourceId:'national-dem', coord:{canonical:{z,x,y}}});},
+    move() {listeners.get('move')();},
+    frame() {
+      clock += 101;
+      const callbacks = [...frames.values()];
+      frames.clear();
+      for (const callback of callbacks) callback();
+    },
+  };
+}
+
+test('drape refreshes only changed DEM coordinates and retries an offscreen tile on return', async t => {
+  const h = drapeHarness(t);
+  const left = grid('12/3492/1588', () => 200), right = grid('12/3493/1588', () => 300);
+  const coords = ['12/3492/1588', '12/3493/1588'];
+  h.drape.setEnabled(true, [left, right]);
+  const source = h.map.getSource();
+  for (const [i, coord] of coords.entries()) {
+    h.visible.add(coord);
+    await h.protocol(coord);
+    h.complete(12, 3492 + i, 1588);
+  }
+  h.visible.delete(coords[0]);
+  h.drape.setEnabled(true, [right]);
+  h.frame();
+  assert.deepEqual(h.refreshes, [[]]);
+  h.visible.add(coords[0]);
+  h.move();
+  h.frame();
+  assert.deepEqual(h.refreshes.at(-1), [{z:12, x:3492, y:1588}]);
+  await h.protocol(coords[0]);
+  h.complete(12, 3492, 1588);
+  h.move();
+  h.frame();
+  assert.equal(h.refreshes.length, 2);
+  assert.equal(h.map.getSource(), source);
+});
+
+test('drape discards results across disable and restores the source after a style change', async t => {
+  let resolveBitmap, closed = 0;
+  const h = drapeHarness(t, () => new Promise(resolve => {resolveBitmap = resolve;}));
+  const tiles = [grid('12/3492/1588', () => 200)];
+  h.drape.setEnabled(true, tiles);
+  const pending = h.protocol('12/3492/1588');
+  h.drape.setEnabled(false);
+  h.drape.setEnabled(true, tiles);
+  resolveBitmap({close() {closed++;}});
+  await assert.rejects(pending, {name:'AbortError'});
+  assert.equal(closed, 1);
+  h.map.setTerrain(null);
+  h.map.removeSource();
+  h.drape.setEnabled(true, tiles);
+  assert.equal(h.map.getTerrain().source, 'national-dem');
+  assert.equal(h.map.getSource().tiles[0], 'wgpu-dem://tiles/{z}/{x}/{y}');
 });
