@@ -166,6 +166,10 @@ export class MapRenderer {
     [Symbol.dispose](): void;
     static create(canvas: HTMLCanvasElement): Promise<MapRenderer>;
     dispose(): void;
+    /**
+     * True when the last presented frame submitted a drawable layer.
+     */
+    has_submitted_work(): boolean;
     is_device_lost(): boolean;
     max_texture_dimension(): number;
     pick_cpu(mesh: CpuMesh, x: number, y: number, width: number, height: number): Float64Array;
@@ -328,6 +332,7 @@ export interface InitOutput {
     readonly local_coordinates: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly maprenderer_create: (a: any) => any;
     readonly maprenderer_dispose: (a: number) => void;
+    readonly maprenderer_has_submitted_work: (a: number) => number;
     readonly maprenderer_is_device_lost: (a: number) => number;
     readonly maprenderer_max_texture_dimension: (a: number) => number;
     readonly maprenderer_pick_cpu: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number];
@@ -363,8 +368,8 @@ export interface InitOutput {
     readonly wasm_memory_bytes: () => number;
     readonly wasm_bindgen__convert__closures_____invoke__h0c2763978005ce60: (a: number, b: number, c: any, d: any) => void;
     readonly wasm_bindgen__convert__closures_____invoke__h42ce7dfe5b11e720: (a: number, b: number, c: any) => [number, number];
-    readonly wasm_bindgen__convert__closures_____invoke__h42ce7dfe5b11e720_109: (a: number, b: number, c: any) => [number, number];
     readonly wasm_bindgen__convert__closures_____invoke__h42ce7dfe5b11e720_110: (a: number, b: number, c: any) => [number, number];
+    readonly wasm_bindgen__convert__closures_____invoke__h42ce7dfe5b11e720_111: (a: number, b: number, c: any) => [number, number];
     readonly wasm_bindgen__convert__closures_____invoke__hd23dfb0583d52efd: (a: number, b: number, c: any) => [number, number];
     readonly wasm_bindgen__convert__closures_____invoke__h00ade1c8e5931b54: (a: number, b: number, c: any) => void;
     readonly __wbindgen_malloc: (a: number, b: number) => number;

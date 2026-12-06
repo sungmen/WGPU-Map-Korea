@@ -5,7 +5,7 @@
 //! ready; failed or over-budget refinements retain that parent without retrying.
 use crate::korea_ground::meter_scale;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 #[cfg(target_arch = "wasm32")]
 use wasm_bindgen::prelude::*;
 
@@ -935,26 +935,21 @@ impl KoreaRuntime {
         let mut hierarchy_view = view.clone();
         hierarchy_view.bounds = padded_bounds(view.bounds, VIEW_GUARD_BAND);
         self.discard_inactive_budget_blocks(&hierarchy_view);
-        let mut roots = if view.ground || view.buildings {
-            self.roots.clone()
-        } else {
-            Vec::new()
-        };
-        roots.sort_by(|a, b| {
-            bounds_screen_distance(self.stubs[a].bounds, &view)
-                .total_cmp(&bounds_screen_distance(self.stubs[b].bounds, &view))
-                .then_with(|| a.cmp(b))
+        let mut roots = Vec::new();
+        if view.ground || view.buildings {
+            roots.extend(self.roots.iter().filter_map(|key| {
+                let bounds = self.stubs.get(key)?.bounds;
+                intersects(&bounds, &hierarchy_view.bounds)
+                    .then(|| (bounds_screen_distance(bounds, &view), key.clone()))
+            }));
+        }
+        roots.sort_unstable_by(|(a_distance, a), (b_distance, b)| {
+            a_distance.total_cmp(b_distance).then_with(|| a.cmp(b))
         });
         let mut render = BTreeSet::new();
         let mut wanted = BTreeSet::new();
-        for key in roots {
-            if self
-                .stubs
-                .get(&key)
-                .is_some_and(|s| intersects(&s.bounds, &hierarchy_view.bounds))
-            {
-                self.collect_node(&key, target, &hierarchy_view, &mut render, &mut wanted)?;
-            }
+        for (_, key) in roots {
+            self.collect_node(&key, target, &hierarchy_view, &mut render, &mut wanted)?;
         }
         let mut subway_work = 0u64;
         let mut subway_resources = BTreeSet::new();
@@ -989,8 +984,15 @@ impl KoreaRuntime {
             self.balance_neighbors(&mut render);
             self.bound_terrain_work(&mut render, view.other_work.saturating_add(subway_work));
         }
-        let mut render_resources = BTreeSet::new();
-        render_resources.extend(subway_resources);
+        let mut protected_nodes = render.clone();
+        for key in &render {
+            if let Some(node) = self.nodes.get(key) {
+                for parent_z in 7..node.z {
+                    protected_nodes.insert(ancestor_key(node.z, node.x, node.y, parent_z));
+                }
+            }
+        }
+        let mut render_resources = subway_resources;
         let mut base_work = view.other_work.saturating_add(subway_work);
         for key in &render {
             if let Some(node) = self.nodes.get(key) {
@@ -1012,13 +1014,14 @@ impl KoreaRuntime {
         if view.buildings && self.building_representation == FOOTPRINT_REPRESENTATION {
             self.collect_footprint_resources(
                 &render,
+                &protected_nodes,
                 &hierarchy_view,
                 &mut render_resources,
                 &mut wanted,
             );
         }
         // Legacy details have terrain height baked into their vertices.
-        if view.ground && self.details_active {
+        if view.ground && self.details_active && self.building_representation.is_empty() {
             let selected_pieces = if self.selected.is_empty() {
                 BTreeSet::new()
             } else {
@@ -1083,21 +1086,15 @@ impl KoreaRuntime {
             }
         }
         self.rendering = render_resources.clone();
-        self.protected_nodes = render.clone();
         for key in &wanted {
             if let Some(resource) = self.resources.get(key)
+                && !protected_nodes.contains(&resource.spec.node)
                 && parse_key(&resource.spec.node).is_ok()
             {
-                self.protected_nodes.insert(resource.spec.node.clone());
+                protected_nodes.insert(resource.spec.node.clone());
             }
         }
-        for key in &render {
-            if let Ok((z, x, y)) = parse_key(key) {
-                for parent_z in 7..z {
-                    self.protected_nodes.insert(ancestor_key(z, x, y, parent_z));
-                }
-            }
-        }
+        self.protected_nodes = protected_nodes;
         for key in &render_resources {
             if let Some(r) = self.resources.get_mut(key) {
                 r.used_at = self.tick;
@@ -1796,133 +1793,144 @@ impl KoreaRuntime {
     fn collect_footprint_resources(
         &mut self,
         render_nodes: &BTreeSet<String>,
+        render_ancestry: &BTreeSet<String>,
         view: &View,
         render_resources: &mut BTreeSet<String>,
         wanted: &mut BTreeSet<String>,
     ) {
-        // Terrain coverage is independent of optional polygon chunks. A dense
-        // city leaf must not require all siblings' building geometry before a
-        // finer ground surface can replace its parent.
-        let mut nodes = render_nodes.clone();
-        for key in render_nodes {
-            if let Ok((z, x, y)) = parse_key(key) {
-                for ancestor_z in 7..z {
-                    nodes.insert(ancestor_key(z, x, y, ancestor_z));
-                }
-            }
-        }
-        let mut keys = Vec::new();
-        for node_key in nodes {
-            let Some(node) = self.nodes.get(&node_key) else {
+        let mut visible = BTreeMap::new();
+        for node_key in render_ancestry {
+            let Some(node) = self.nodes.get(node_key) else {
                 continue;
             };
+            let rendering = render_nodes.contains(node_key);
             for overview in &node.overview {
                 let resource = &self.resources[&overview.key];
-                if !resource.spec.detail_visible_at(view.zoom)
-                    || !intersects(&overview.bounds, &view.bounds)
-                {
-                    continue;
-                }
-                let state = resource.state;
                 // Ready ancestors retain actual polygon fallback during
-                // independent child downloads; no envelope box is submitted.
-                // Do not start loading unused intermediate ancestors anew.
-                if render_nodes.contains(&node_key)
-                    || matches!(state, State::Ready | State::CachedCpu | State::Reupload)
+                // independent child downloads. Do not start loading unused
+                // intermediate ancestors anew.
+                if resource.spec.detail_visible_at(view.zoom)
+                    && intersects(&overview.bounds, &view.bounds)
+                    && (rendering
+                        || matches!(
+                            resource.state,
+                            State::Ready | State::CachedCpu | State::Reupload
+                        ))
                 {
-                    keys.push(overview.key.clone());
+                    visible.insert(resource.spec.key.as_str(), resource);
                 }
             }
         }
         // Ground LOD can coarsen under the work budget or a pitched camera.
-        // A ready finer polygon is still complete geometry: reanchor it to the
-        // newly active ground rather than tying its lifetime to that ground's
-        // z level. Pending chunks in the same area may also finish normally.
+        // Keep finer polygons whose ground can be reanchored to a rendered node;
+        // pending chunks in the same area may also finish normally.
+        let terrain_bounds = render_nodes
+            .iter()
+            .filter_map(|key| self.nodes.get(key).map(|node| &node.bounds))
+            .collect::<Vec<_>>();
+        let mut pending = 0;
         for resource in self.resources.values() {
-            if !is_footprint_spec(&resource.spec)
-                || !resource.spec.detail_visible_at(view.zoom)
-                || matches!(resource.state, State::Dormant | State::Failed)
-                || !intersects(&resource.spec.bounds, &view.bounds)
-                || !render_nodes.iter().any(|key| {
-                    self.nodes
-                        .get(key)
-                        .is_some_and(|node| intersects(&node.bounds, &resource.spec.bounds))
-                })
-                || keys.contains(&resource.spec.key)
-            {
+            if resource.spec.kind != Kind::Overview {
                 continue;
             }
-            keys.push(resource.spec.key.clone());
+            pending += usize::from(resource.state.reserved());
+            if !matches!(resource.state, State::Dormant | State::Failed)
+                && resource.spec.detail_visible_at(view.zoom)
+                && intersects(&resource.spec.bounds, &view.bounds)
+                && !visible.contains_key(resource.spec.key.as_str())
+                && terrain_bounds
+                    .iter()
+                    .any(|bounds| intersects(bounds, &resource.spec.bounds))
+            {
+                visible.insert(resource.spec.key.as_str(), resource);
+            }
         }
-        let has_selection = !self.selected.is_empty();
-        keys.sort_by(|a, b| {
-            let selected = |key: &String| {
-                has_selection
-                    && self.candidates.get(key).is_some_and(|chunk| {
-                        chunk
-                            .candidates
-                            .iter()
-                            .any(|candidate| self.selected.contains(&candidate.meta.global_id))
-                    })
-            };
-            selected(b)
-                .cmp(&selected(a))
-                .then_with(|| self.rendering.contains(b).cmp(&self.rendering.contains(a)))
-                .then_with(|| self.resource_ready(b).cmp(&self.resource_ready(a)))
-                .then_with(|| {
-                    bounds_screen_distance(self.resources[a].spec.bounds, view)
-                        .total_cmp(&bounds_screen_distance(self.resources[b].spec.bounds, view))
-                })
-                .then_with(|| a.cmp(b))
-        });
-        // Release an ancestor only when every canonical object in its chunk
-        // already has a complete ready finer chunk. Partial child downloads
-        // cannot erase the remaining original-footprint fallback.
-        let redundant = {
-            let mut finest: BTreeMap<&str, u32> = BTreeMap::new();
-            for key in &keys {
-                if !self.resource_ready(key) {
-                    continue;
-                }
-                let z = self.resources[key].spec.footprint_zoom();
-                if let Some(chunk) = self.candidates.get(key) {
-                    for candidate in &chunk.candidates {
-                        finest
-                            .entry(candidate.meta.global_id.as_str())
-                            .and_modify(|old| *old = (*old).max(z))
-                            .or_insert(z);
+
+        struct Chunk<'a> {
+            resource: &'a Resource,
+            zoom: u32,
+            candidates: &'a [Candidate],
+        }
+        let chunks = visible
+            .into_iter()
+            .map(|(key, resource)| Chunk {
+                resource,
+                zoom: resource.spec.footprint_zoom(),
+                candidates: self
+                    .candidates
+                    .get(key)
+                    .map_or(&[][..], |chunk| chunk.candidates.as_slice()),
+            })
+            .collect::<Vec<_>>();
+        // Only IDs owned by a coarser chunk can affect fallback retention.
+        // For a single visible LOD, there is no per-building work here.
+        let finest_ready = chunks
+            .iter()
+            .filter(|chunk| chunk.resource.state == State::Ready && !chunk.candidates.is_empty())
+            .map(|chunk| chunk.zoom)
+            .max()
+            .unwrap_or(0);
+        let mut coverage = HashMap::new();
+        for chunk in chunks.iter().filter(|chunk| chunk.zoom < finest_ready) {
+            for candidate in chunk.candidates {
+                coverage.insert(candidate.meta.global_id.as_str(), 0);
+            }
+        }
+        if !coverage.is_empty() {
+            for chunk in chunks
+                .iter()
+                .filter(|chunk| chunk.resource.state == State::Ready)
+            {
+                for candidate in chunk.candidates {
+                    if let Some(zoom) = coverage.get_mut(candidate.meta.global_id.as_str()) {
+                        *zoom = (*zoom).max(chunk.zoom);
                     }
                 }
             }
-            keys.iter()
-                .filter(|key| {
-                    let z = self.resources[*key].spec.footprint_zoom();
-                    self.candidates.get(*key).is_some_and(|chunk| {
-                        !chunk.candidates.is_empty()
-                            && chunk.candidates.iter().all(|c| {
-                                finest
-                                    .get(c.meta.global_id.as_str())
-                                    .is_some_and(|fine| *fine > z)
-                            })
+        }
+        let has_selection = !self.selected.is_empty();
+        let mut chunks = chunks
+            .into_iter()
+            .filter(|chunk| {
+                chunk.zoom >= finest_ready
+                    || chunk.candidates.is_empty()
+                    || chunk.candidates.iter().any(|candidate| {
+                        coverage
+                            .get(candidate.meta.global_id.as_str())
+                            .is_none_or(|&zoom| zoom <= chunk.zoom)
                     })
-                })
-                .cloned()
-                .collect::<BTreeSet<_>>()
-        };
+            })
+            .map(|chunk| {
+                let key = &chunk.resource.spec.key;
+                let priority = (
+                    has_selection
+                        && chunk
+                            .candidates
+                            .iter()
+                            .any(|c| self.selected.contains(&c.meta.global_id)),
+                    self.rendering.contains(key),
+                    chunk.resource.state == State::Ready,
+                );
+                (
+                    priority,
+                    bounds_screen_distance(chunk.resource.spec.bounds, view),
+                    key.clone(),
+                )
+            })
+            .collect::<Vec<_>>();
+        chunks.sort_unstable_by(|(a_rank, a_distance, a), (b_rank, b_distance, b)| {
+            b_rank
+                .cmp(a_rank)
+                .then_with(|| a_distance.total_cmp(b_distance))
+                .then_with(|| a.cmp(b))
+        });
+
         let max_pending = self
             .limits
             .network
             .saturating_add(self.limits.decode)
             .max(1);
-        let mut pending = self
-            .resources
-            .values()
-            .filter(|r| is_footprint_spec(&r.spec) && r.state.reserved())
-            .count();
-        for key in keys {
-            if redundant.contains(&key) {
-                continue;
-            }
+        for (_, _, key) in chunks {
             let state = self.resources[&key].state;
             if state == State::Ready {
                 render_resources.insert(key.clone());
@@ -1952,16 +1960,16 @@ impl KoreaRuntime {
             return Ok(());
         }
         let node = self.nodes.get(key).unwrap();
-        let mut children = node.children.clone();
         let z = node.z;
         let activated = view.ground && self.refined_nodes.contains(key);
         // A completed child coverage no longer depends on its parent's large
         // overview owner. Check it before parent readiness, otherwise evicting
         // an unused parent restarts the entire refinement/download sequence.
         if z < target
-            && !children.is_empty()
+            && !node.children.is_empty()
             && (activated
-                || children
+                || node
+                    .children
                     .iter()
                     .all(|child| self.coverage_ready(&child.key, target, view.ground)))
         {
@@ -1973,6 +1981,17 @@ impl KoreaRuntime {
             {
                 wanted.insert(terrain.key.clone());
             }
+            let mut visible_children = node
+                .children
+                .iter()
+                .filter(|child| intersects(&child.bounds, &view.bounds))
+                .map(|child| {
+                    (
+                        bounds_screen_distance(child.bounds, view),
+                        child.key.clone(),
+                    )
+                })
+                .collect::<Vec<_>>();
             if view.ground && !activated {
                 let bytes = key.len() as u64 + 96;
                 if self.check_owned_addition(bytes).is_ok() {
@@ -1980,19 +1999,13 @@ impl KoreaRuntime {
                     self.refined_nodes.insert(key.to_owned());
                 }
             }
-            children.sort_by(|a, b| {
-                bounds_screen_distance(a.bounds, view)
-                    .total_cmp(&bounds_screen_distance(b.bounds, view))
-                    .then_with(|| a.key.cmp(&b.key))
+            visible_children.sort_unstable_by(|(a_distance, a), (b_distance, b)| {
+                a_distance.total_cmp(b_distance).then_with(|| a.cmp(b))
             });
-            for child in children {
-                if intersects(&child.bounds, &view.bounds) {
-                    // After the first complete four-child switch, a widened
-                    // camera footprint may include an evicted sibling again.
-                    // Restore that sibling locally; never replace already
-                    // displayed nearby descendants with the entire ancestor.
-                    self.collect_node(&child.key, target, view, render, wanted)?;
-                }
+            for (_, child) in visible_children {
+                // After the first complete four-child switch, restore an
+                // evicted sibling locally when the camera includes it again.
+                self.collect_node(&child, target, view, render, wanted)?;
             }
             return Ok(());
         }
@@ -2010,7 +2023,7 @@ impl KoreaRuntime {
         let parent_resources = node_resources(node, view.ground).cloned();
         wanted.extend(parent_resources);
         if z >= target
-            || children.is_empty()
+            || node.children.is_empty()
             || self
                 .blocked
                 .get(key)
@@ -2019,16 +2032,18 @@ impl KoreaRuntime {
             render.insert(key.to_owned());
             return Ok(());
         }
-        let pages = children
+        let pages = node
+            .children
             .iter()
             .filter(|child| !self.nodes.contains_key(&child.key))
-            .map(|child| child.key.as_str())
+            .map(|child| child.key.clone())
             .collect::<Vec<_>>();
         if !pages.is_empty() {
+            let pages = pages.iter().map(String::as_str).collect::<Vec<_>>();
             self.reserve_pages(&pages, key, wanted)?;
         } else {
             let mut keys = Vec::new();
-            for child in &children {
+            for child in &node.children {
                 if self.coverage_ready(&child.key, target, view.ground) {
                     self.retain_coverage(&child.key, target, view.ground, wanted);
                 } else {
@@ -2108,15 +2123,18 @@ impl KoreaRuntime {
         }
         let mut transient = usage.transient_bytes;
         let mut requests = Vec::new();
-        for r in self
-            .resources
-            .values_mut()
-            .filter(|r| r.state == State::Reserved && wanted.contains(&r.spec.key))
-        {
+        // Both collections are ordered by key, so scanning wanted keys
+        // preserves request order without walking every dormant descriptor.
+        for key in wanted {
             if requests.len() >= count {
                 break;
             }
-            if transient.saturating_add(r.spec.transient) > self.limits.transient_bytes {
+            let Some(r) = self.resources.get_mut(key) else {
+                continue;
+            };
+            if r.state != State::Reserved
+                || transient.saturating_add(r.spec.transient) > self.limits.transient_bytes
+            {
                 continue;
             }
             transient += r.spec.transient;
@@ -2175,13 +2193,12 @@ impl KoreaRuntime {
             .resources
             .iter()
             .filter(|(key, r)| {
-                !wanted.contains(*key)
+                (r.state.reserved()
+                    || ((pressure || budget_pressure)
+                        && (r.state == State::Ready
+                            || (r.state == State::CachedCpu && !self.cached_cpu_needed(r, view)))))
+                    && !wanted.contains(*key)
                     && !render.contains(*key)
-                    && (r.state.reserved()
-                        || ((pressure || budget_pressure) && r.state == State::Ready)
-                        || ((pressure || budget_pressure)
-                            && r.state == State::CachedCpu
-                            && !self.cached_cpu_needed(r, view)))
             })
             .map(|(key, r)| (r.used_at, key.clone()))
             .collect::<Vec<_>>();
@@ -2318,9 +2335,9 @@ impl KoreaRuntime {
                                     .get(&page_key(&c.key))
                                     .is_none_or(|r| !r.state.reserved())
                         })
-                        && node_specs(node).iter().all(|s| {
+                        && node_resource_keys(node).all(|key| {
                             self.resources
-                                .get(&s.key)
+                                .get(key)
                                 .is_none_or(|r| matches!(r.state, State::Dormant | State::Failed))
                         })
                 })
@@ -2334,10 +2351,10 @@ impl KoreaRuntime {
             }
             self.budget_needs.remove(&key);
             self.blocked.remove(&key);
-            for spec in node_specs(&node) {
-                self.resources.remove(&spec.key);
-                self.candidates.remove(&spec.key);
-                self.grounds.remove(&spec.key);
+            for key in node_resource_keys(&node) {
+                self.resources.remove(key);
+                self.candidates.remove(key);
+                self.grounds.remove(key);
             }
             for child in &node.children {
                 self.stubs.remove(&child.key);
@@ -2543,15 +2560,15 @@ fn intersects(a: &[f64; 4], b: &[f64; 4]) -> bool {
     a[0] <= b[2] && a[2] >= b[0] && a[1] <= b[3] && a[3] >= b[1]
 }
 fn parse_key(key: &str) -> Result<(u32, u32, u32), String> {
-    let p = key
-        .split('/')
-        .map(str::parse::<u32>)
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|_| "Invalid quadtree node key")?;
-    if p.len() != 3 || !(7..=13).contains(&p[0]) || p[1] >= 1 << p[0] || p[2] >= 1 << p[0] {
+    let mut parts = key.split('/');
+    let mut coordinate = || parts.next().and_then(|part| part.parse::<u32>().ok());
+    let (Some(z), Some(x), Some(y)) = (coordinate(), coordinate(), coordinate()) else {
+        return Err("Invalid quadtree node key".into());
+    };
+    if parts.next().is_some() || !(7..=13).contains(&z) || x >= 1 << z || y >= 1 << z {
         return Err("Invalid quadtree node key".into());
     }
-    Ok((p[0], p[1], p[2]))
+    Ok((z, x, y))
 }
 fn validate_stub(stub: &NodeStub) -> Result<(), String> {
     let (z, x, y) = parse_key(&stub.key)?;
@@ -2779,6 +2796,13 @@ fn validate_spec(spec: &ResourceSpec, limits: &RuntimeLimits) -> Result<(), Stri
         return Err("Invalid resource sizes or peak transient reservation".into());
     }
     Ok(())
+}
+fn node_resource_keys(node: &NodePage) -> impl Iterator<Item = &String> {
+    node.terrain
+        .iter()
+        .map(|terrain| &terrain.key)
+        .chain(node.overview.iter().map(|overview| &overview.key))
+        .chain(node.details.iter().map(|detail| &detail.key))
 }
 fn node_resources(node: &NodePage, terrain: bool) -> impl Iterator<Item = &String> {
     node.terrain

@@ -1,10 +1,16 @@
 //! Original polygon ownership. Bounds are for admission only, never geometry.
 //! Each feature's roof is a prefix of its complete, indexed extrusion.
-use crate::{CpuMesh, GroundAtlas, korea_ground::meter_scale, vertex::GpuVertex};
+use crate::{
+    CpuMesh, GroundAtlas,
+    korea_ground::meter_scale,
+    vertex::{GpuVertex, STRIDE},
+};
 use serde::Deserialize;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::HashMap;
 #[cfg(target_arch = "wasm32")]
 use wasm_bindgen::prelude::*;
+
+const FEATURE_SLOTS: usize = 1024;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -15,6 +21,8 @@ struct Feature {
     vertex_range: [usize; 2],
     index_range: [usize; 2],
     roof_index_count: usize,
+    #[serde(skip)]
+    roof_vertex_count: usize,
 }
 #[derive(Deserialize)]
 struct Metadata {
@@ -35,55 +43,34 @@ impl FootprintMesh {
         metadata: &str,
         max_bytes: usize,
     ) -> Result<Self, String> {
-        let metadata: Metadata = serde_json::from_str(metadata).map_err(|e| e.to_string())?;
-        if metadata.buildings.is_empty() || metadata.buildings.len() > 1023 {
+        let mut metadata: Metadata = serde_json::from_str(metadata).map_err(|e| e.to_string())?;
+        if metadata.buildings.is_empty() || metadata.buildings.len() >= FEATURE_SLOTS {
             return Err("Invalid footprint feature count".into());
         }
         let size = bytes.len();
         if size == 0
-            || !size.is_multiple_of(28)
+            || !size.is_multiple_of(STRIDE)
             || indices.is_empty()
             || !indices.len().is_multiple_of(3)
             || size
                 .checked_add(indices.len().saturating_mul(4))
                 .is_none_or(|n| n > max_bytes)
-            || indices.iter().any(|i| *i as usize >= size / 28)
         {
             return Err("Invalid bounded indexed footprint geometry".into());
         }
-        let mut vertices = Vec::with_capacity(size / 28);
-        for raw in bytes.chunks_exact(28) {
-            let value = |i: usize| f32::from_le_bytes(raw[i * 4..i * 4 + 4].try_into().unwrap());
-            let position: [f32; 3] = std::array::from_fn(value);
-            let color: [f32; 3] = std::array::from_fn(|i| value(i + 3));
-            let id = u32::from_le_bytes(raw[24..28].try_into().unwrap());
-            if position.iter().any(|v| !v.is_finite())
-                || color
-                    .iter()
-                    .any(|v| !v.is_finite() || !(0. ..=1.).contains(v))
-                || id == 0
-                || id >= 1024
-            {
-                return Err("Invalid footprint vertex attributes".into());
-            }
-            vertices.push(GpuVertex {
-                position,
-                normal: [0; 4],
-                color: [
-                    (color[0] * 255.).round() as u8,
-                    (color[1] * 255.).round() as u8,
-                    (color[2] * 255.).round() as u8,
-                    255,
-                ],
-                feature_id: id as f32,
-            });
-        }
+        let vertex_count = size / STRIDE;
+        let mut vertices = Vec::with_capacity(vertex_count);
         let (mut vertex_end, mut index_end) = (0, 0);
-        let mut seen = BTreeSet::new();
-        for f in &metadata.buildings {
+        let mut seen = [false; FEATURE_SLOTS];
+        let mut previous_color = None;
+        let mut color = [0, 0, 0, 255];
+        for f in &mut metadata.buildings {
+            let id = f.id as usize;
             let [first, count] = f.vertex_range;
             let [start, work] = f.index_range;
-            if !seen.insert(f.id)
+            if id == 0
+                || id >= seen.len()
+                || std::mem::replace(&mut seen[id], true)
                 || !f.min_height.is_finite()
                 || f.min_height < 0.
                 || first != vertex_end
@@ -94,24 +81,61 @@ impl FootprintMesh {
                 || f.roof_index_count < 3
                 || !f.roof_index_count.is_multiple_of(3)
                 || f.roof_index_count > work
-                || first.checked_add(count).is_none_or(|n| n > vertices.len())
+                || first.checked_add(count).is_none_or(|n| n > vertex_count)
                 || start.checked_add(work).is_none_or(|n| n > indices.len())
             {
                 return Err("Invalid complete footprint ranges".into());
             }
             vertex_end = first + count;
             index_end = start + work;
-            if vertices[first..vertex_end]
+            let (roof, walls) = indices[start..index_end].split_at(f.roof_index_count);
+            let mut last_roof_vertex = first;
+            for &index in roof {
+                let index = index as usize;
+                if index < first || index >= vertex_end {
+                    return Err("Footprint ranges cross canonical features".into());
+                }
+                last_roof_vertex = last_roof_vertex.max(index);
+            }
+            if walls
                 .iter()
-                .any(|v| v.feature_id != f.id as f32)
-                || indices[start..index_end]
-                    .iter()
-                    .any(|i| (*i as usize) < first || *i as usize >= vertex_end)
+                .any(|&index| (index as usize) < first || index as usize >= vertex_end)
             {
                 return Err("Footprint ranges cross canonical features".into());
             }
+            // The roof can reference a sparse prefix. Keep its span to bound
+            // future admission reserves without scanning roof indices again.
+            f.roof_vertex_count = last_roof_vertex + 1 - first;
+            for raw in bytes[first * STRIDE..vertex_end * STRIDE].chunks_exact(STRIDE) {
+                let value =
+                    |i: usize| f32::from_le_bytes(raw[i * 4..i * 4 + 4].try_into().unwrap());
+                let position: [f32; 3] = std::array::from_fn(value);
+                let vertex_id = u32::from_le_bytes(raw[24..28].try_into().unwrap());
+                if position.iter().any(|v| !v.is_finite()) || vertex_id != f.id {
+                    return Err("Invalid footprint vertex attributes or feature range".into());
+                }
+                // Consecutive vertices usually share one colour. A raw-byte
+                // comparison preserves exact validation for novel colours.
+                let rgb: [u8; 12] = raw[12..24].try_into().unwrap();
+                if previous_color != Some(rgb) {
+                    for (channel, output) in color[..3].iter_mut().enumerate() {
+                        let component = value(channel + 3);
+                        if !(0. ..=1.).contains(&component) {
+                            return Err("Invalid footprint vertex attributes".into());
+                        }
+                        *output = (component * 255.).round() as u8;
+                    }
+                    previous_color = Some(rgb);
+                }
+                vertices.push(GpuVertex {
+                    position,
+                    normal: [0; 4],
+                    color,
+                    feature_id: f.id as f32,
+                });
+            }
         }
-        if vertex_end != vertices.len() || index_end != indices.len() {
+        if vertex_end != vertex_count || index_end != indices.len() {
             return Err("Footprint ranges do not cover geometry".into());
         }
         Ok(Self {
@@ -121,13 +145,13 @@ impl FootprintMesh {
         })
     }
     pub fn cpu_bytes(&self) -> usize {
-        self.vertices.capacity() * 28
+        self.vertices.capacity() * STRIDE
             + self.indices.capacity() * 4
             + self.features.capacity() * std::mem::size_of::<Feature>()
             + std::mem::size_of::<Self>()
     }
     pub fn byte_length(&self) -> usize {
-        self.vertices.len() * 28 + self.indices.len() * 4
+        self.vertices.len() * STRIDE + self.indices.len() * 4
     }
     pub fn count(&self) -> usize {
         self.features.len()
@@ -148,52 +172,41 @@ impl FootprintMesh {
         {
             return Err("Invalid footprint admission".into());
         }
-        let mut seen = BTreeSet::new();
+        let mut seen = [false; FEATURE_SLOTS];
         let mut vertex_capacity = 0usize;
         let mut index_capacity = 0usize;
-        for (candidate, roof) in admitted.iter().zip(&roof_only) {
+        for (&candidate, &roof) in admitted.iter().zip(&roof_only) {
+            let index = candidate as usize;
             let f = self
                 .features
-                .get(*candidate as usize)
+                .get(index)
                 .ok_or("Footprint admission index outside catalog")?;
-            if !seen.insert(*candidate) {
+            if std::mem::replace(&mut seen[index], true) {
                 return Err("Duplicate footprint admission".into());
             }
-            // Roof indices address the existing roof vertex prefix. Reserving
-            // every unused wall vertex here kept roof CPU caches nearly as
-            // large as full extrusion caches despite their smaller GPU mesh.
-            vertex_capacity += if *roof == 1 {
-                self.indices[f.index_range[0]..f.index_range[0] + f.roof_index_count]
-                    .iter()
-                    .copied()
-                    .max()
-                    .unwrap() as usize
-                    + 1
-                    - f.vertex_range[0]
+            if roof == 1 {
+                vertex_capacity += f.roof_vertex_count;
+                index_capacity += f.roof_index_count;
             } else {
-                f.vertex_range[1]
-            };
-            index_capacity += if *roof == 1 {
-                f.roof_index_count
-            } else {
-                f.index_range[1]
-            };
+                vertex_capacity += f.vertex_range[1];
+                index_capacity += f.index_range[1];
+            }
         }
         let mut vertices = Vec::with_capacity(vertex_capacity);
         let mut indices = Vec::with_capacity(index_capacity);
-        let mut ids = Vec::new();
+        let mut ids = Vec::with_capacity(admitted.len());
+        // Scratch belongs to this admission call, so features reuse storage
+        // without retaining it in the resident footprint or anchored mesh.
+        let mut remap = Vec::new();
+        let mut grounded_heights = Vec::new();
+        let mut samples = HashMap::new();
         for (candidate, roof) in admitted.into_iter().zip(roof_only) {
-            let f = self
-                .features
-                .get(candidate as usize)
-                .ok_or("Footprint admission index outside catalog")?;
+            let f = &self.features[candidate as usize];
             let [first, count] = f.vertex_range;
             let source = &self.vertices[first..first + count];
-            let mut anchored = Vec::new();
-            let positioned = if let Some(atlas) = atlas {
-                // Reuse samples at shared roof, base and wall positions.
-                let mut samples = HashMap::new();
-                anchored.reserve_exact(count);
+            if let Some(atlas) = atlas {
+                samples.clear();
+                grounded_heights.clear();
                 for original in source {
                     let [x, y, z] = original.position;
                     let key = (x.to_bits(), z.to_bits());
@@ -201,34 +214,33 @@ impl FootprintMesh {
                         atlas.sample_mercator(origin[0] + f64::from(x), origin[1] + f64::from(z))
                     });
                     let Some(ground) = ground else { break };
-                    let mut vertex = *original;
-                    vertex.position[1] = (ground + f64::from(y)) as f32;
-                    if !vertex.position[1].is_finite() {
+                    let height = (ground + f64::from(y)) as f32;
+                    if !height.is_finite() {
                         return Err("Anchored footprint exceeds Float32".into());
                     }
-                    anchored.push(vertex);
+                    grounded_heights.push(height);
                 }
                 // A feature is atomic, including multipart shells and courtyard.
-                if anchored.len() != count {
+                if grounded_heights.len() != count {
                     continue;
                 }
-                &anchored[..]
+            }
+            let (span, work) = if roof == 1 {
+                (f.roof_vertex_count, f.roof_index_count)
             } else {
-                source
+                (count, f.index_range[1])
             };
-            let work = if roof == 1 {
-                f.roof_index_count
-            } else {
-                f.index_range[1]
-            };
-            let mut remap = vec![u32::MAX; count];
-            for source in &self.indices[f.index_range[0]..f.index_range[0] + work] {
-                let local = *source as usize - first;
+            remap.clear();
+            remap.resize(span, u32::MAX);
+            for index in &self.indices[f.index_range[0]..f.index_range[0] + work] {
+                let local = *index as usize - first;
                 if remap[local] == u32::MAX {
                     remap[local] =
                         u32::try_from(vertices.len()).map_err(|_| "Footprint index overflow")?;
-                    let mut vertex = positioned[local];
-                    if atlas.is_none() && f.min_height > 0. {
+                    let mut vertex = source[local];
+                    if atlas.is_some() {
+                        vertex.position[1] = grounded_heights[local];
+                    } else if f.min_height > 0. {
                         // The source stores heights above terrain. Remove the
                         // floor offset from roof and walls by the same amount.
                         let scale = meter_scale(origin[1] + f64::from(vertex.position[2]));

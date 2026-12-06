@@ -92,6 +92,7 @@ pub struct MapRenderer {
     vertex_allocations: u64,
     reused_writes: u64,
     last_passes: u32,
+    last_submitted_work: bool,
     last_culled: u32,
     last_uniform_bytes: u32,
     last_camera: Option<[f32; 20]>,
@@ -363,6 +364,7 @@ impl MapRenderer {
             vertex_allocations: 0,
             reused_writes: 0,
             last_passes: 0,
+            last_submitted_work: false,
             last_culled: 0,
             last_uniform_bytes: 0,
             last_camera: None,
@@ -921,9 +923,11 @@ impl MapRenderer {
             .iter_mut()
             .find(|layer| layer.id == id)
             .ok_or_else(|| error("Unknown layer"))?;
-        layer.depth_group = group;
-        self.layers
-            .sort_by_key(|layer| (layer.depth_group, layer.id));
+        if layer.depth_group != group {
+            layer.depth_group = group;
+            self.layers
+                .sort_by_key(|layer| (layer.depth_group, layer.id));
+        }
         Ok(())
     }
 
@@ -1045,6 +1049,11 @@ impl MapRenderer {
         // Invalidate immediately; the browser's device.lost promise resolves later.
         self.device_lost.store(true, Ordering::Release);
         self.device.destroy();
+    }
+
+    /// True when the last presented frame submitted a drawable layer.
+    pub fn has_submitted_work(&self) -> bool {
+        self.last_submitted_work
     }
 
     pub fn stats(&self) -> Vec<u32> {
@@ -1230,15 +1239,16 @@ impl MapRenderer {
             self.last_uniform_bytes += CAMERA_BYTES as u32;
         }
         for layer in &mut self.layers {
+            if !layer.has_draw_content() {
+                layer.in_view = false;
+                continue;
+            }
             layer.frame_camera = if let Some(world) = world {
                 tile_camera(world, layer.origin.unwrap_or([0., 0.])).map_err(error)?
             } else {
                 matrix
             };
             layer.in_view = layer.bounds.in_frustum(&layer.frame_camera);
-            if !layer.has_draw_content() {
-                continue;
-            }
             if !layer.in_view {
                 self.last_culled += 1;
                 continue;
@@ -1295,20 +1305,29 @@ impl MapRenderer {
                 ..Default::default()
             });
             self.last_passes += 1;
+            let mut current_pipeline = None;
             for layer in scene.layers.iter().filter(|layer| layer.drawable()) {
+                let pipeline = if layer.instances.is_some() {
+                    &self.instance_pipeline
+                } else if layer.v2_instances.is_some() {
+                    &self.instance_v2_pipeline
+                } else {
+                    &self.pipeline
+                };
+                if current_pipeline.is_none_or(|current| !std::ptr::eq(current, pipeline)) {
+                    pass.set_pipeline(pipeline);
+                    current_pipeline = Some(pipeline);
+                }
                 pass.set_bind_group(0, &layer.bind_group, &[]);
                 if let Some(instances) = &layer.instances {
-                    pass.set_pipeline(&self.instance_pipeline);
                     pass.set_vertex_buffer(0, self.cube.as_ref().unwrap().slice(..));
                     pass.set_vertex_buffer(1, layer.vertices.slice(..));
                     pass.draw(0..CUBE_VERTEX_COUNT, 0..instances.total());
                 } else if let Some(count) = layer.v2_instances {
-                    pass.set_pipeline(&self.instance_v2_pipeline);
                     pass.set_vertex_buffer(0, self.cube.as_ref().unwrap().slice(..));
                     pass.set_vertex_buffer(1, layer.vertices.slice(..));
                     pass.draw(0..CUBE_VERTEX_COUNT, 0..count);
                 } else {
-                    pass.set_pipeline(&self.pipeline);
                     pass.set_vertex_buffer(0, layer.vertices.slice(..));
                     if let Some(indices) = &layer.indices {
                         pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
@@ -1319,9 +1338,10 @@ impl MapRenderer {
                 }
             }
         }
+        let has_work = self.last_passes != 0;
         // The last drawable group resolves MSAA. An empty frame still clears
         // the previous overlay, with exactly one pass and no depth attachment.
-        if self.last_passes == 0 {
+        if !has_work {
             let policy = PassPolicy::empty(self.sample_count);
             let _pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("Empty map frame"),
@@ -1337,6 +1357,7 @@ impl MapRenderer {
         }
         self.queue.submit([encoder.finish()]);
         self.queue.present(frame);
+        self.last_submitted_work = has_work;
         // Picking follows the overlay actually presented, including when a
         // newer camera frame times out or its surface needs reconfiguration.
         self.last_camera = if world.is_none() {

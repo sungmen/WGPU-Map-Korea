@@ -103,7 +103,7 @@ function fakeRenderer() {
     update_cpu_footprints(id,owner,_opacity,maxVertices,maxIndices){
       events.push(['footprint',id,owner.vertex_count(),owner.index_count(),owner.cpu_bytes()]);
       assert.ok(owner.byte_length()<=maxVertices+maxIndices,'admitted geometry is bounded by its immutable source');
-      if(owner.vertex_count())layers.set(id,{owner});else layers.delete(id);
+      if(owner.vertex_count())layers.set(id,{...layers.get(id),owner});else layers.delete(id);
     },
     update_cpu_instances_v2(){assert.fail('original polygon mode must never render a bounding box');},
     remove_layer(id){events.push(['remove',id]);layers.delete(id);},
@@ -161,7 +161,12 @@ function harness(t,options={}) {
   const update=view=>{renderer.setView(view);stream.update(view);};
   async function load(view=data.view){update(view);await until(()=>stream.stats.pending===0&&
     stream.stats.plan?.renderResources.includes(data.overviewKey)&&stream.stats.overviewCount+stream.stats.detailCount===(options.noData&&view.ground?0:data.buildings.length),'original footprint load');}
-  function recover(){const previous=renderer;stream.forget(previous);renderer=fakeRenderer();renderer.setView(data.view);stream.install(renderer);return renderer;}
+  function recover(configure){
+    stream.forget(renderer);
+    renderer=fakeRenderer();renderer.setView(data.view);
+    configure?.(renderer);
+    stream.install(renderer);return renderer;
+  }
   function assertBudget(){
     const usage=JSON.parse(runtimeOwner.usage_json());
     const actual=[...owners,...compacts].filter(o=>o.freed===0).reduce((bytes,o)=>bytes+o.owner.cpu_bytes(),0)+atlasOwner.cpu_bytes();
@@ -267,9 +272,11 @@ for(const stage of ['anchor','upload','configure'])test(`failed footprint ${stag
     h.renderer.update_cpu_footprints=()=>{throw new Error('Injected footprint upload failure');};
     restore=()=>{h.renderer.update_cpu_footprints=original;};
   }else{
-    const original=h.renderer.set_layer_origin;
-    h.renderer.set_layer_origin=(id,...args)=>{if(id>=1000000)throw new Error('Injected footprint configure failure');return original(id,...args);};
-    restore=()=>{h.renderer.set_layer_origin=original;};
+    h.recover(renderer=>{
+      const original=renderer.set_layer_origin;
+      renderer.set_layer_origin=(id,...args)=>{if(id>=1000000)throw new Error('Injected footprint configure failure');return original(id,...args);};
+      restore=()=>{renderer.set_layer_origin=original;};
+    });
   }
   h.update(orbit);
   assert.match(String(h.errors.at(-1)?.error),new RegExp(`footprint ${stage} failure`));

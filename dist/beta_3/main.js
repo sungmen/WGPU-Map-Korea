@@ -3,10 +3,10 @@ import * as maplibre from '../vendor/maplibre-gl.mjs';
 import {skyAt} from '../sky.js';
 import {QUALITY_PRESETS,qualityDimensions} from '../quality.js';
 import {createRendererLifecycle} from '../renderer-lifecycle.js';
-import {createNationalStream,DEFAULT_TERRAIN_OPACITY} from './stream.js?v=building-estimates';
+import {createNationalStream,DEFAULT_TERRAIN_OPACITY} from './stream.js?v=render-performance';
 import {fetchPage,loadApartmentIds} from './resources.js?v=stream-validation';
 import {createNationalMetrics} from './performance.js';
-import {createFrameCamera} from './camera-frame.js';
+import {createFrameCamera} from './camera-frame.js?v=render-performance';
 import {connectNationalStartup,createReadyFrameHandler,disposeNationalDataset,prepareNationalDataset} from './startup.js?v=stream-validation';
 import {createMapControlSync,mapLayerIds,syncTerrainLegends} from './control-sync.js?v=terrain-elevation';
 import {connectPlaceSearch,createPlaceSearch} from './place-search.js?v=search-dedup';
@@ -51,6 +51,7 @@ syncTerrainLegends($,layerVisibility.ground,slope);
 let coverageModule;
 let terrainDrape,terrainDrapeLoad;
 let selectionReturnFocus;
+const renderSize={width:0,height:0,quality:null,renderer:null};
 const viewTrace=[];
 const camera=createFrameCamera();
 const reduced=matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -105,10 +106,20 @@ listen(coverageControls,'change',()=>{
   });
 });
 function notice(text){if(closed)return;clearTimeout(noticeTimer);$('#message').textContent=text;$('#message').hidden=false;noticeTimer=setTimeout(()=>{$('#message').hidden=true;},8000);}
-function resize(){if(closed)return;const target=map.getCanvas(),size=qualityDimensions(target.width,target.height,QUALITY_PRESETS[quality].scale,renderer?.max_texture_dimension()??8192);if(canvas.width!==size.width||canvas.height!==size.height){canvas.width=size.width;canvas.height=size.height;renderer?.resize(size.width,size.height);}}
+function resize(){
+  if(closed)return;
+  const {width,height}=map.getCanvas();
+  if(renderSize.width===width&&renderSize.height===height&&renderSize.quality===quality&&renderSize.renderer===renderer)return;
+  const size=qualityDimensions(width,height,QUALITY_PRESETS[quality].scale,renderer?.max_texture_dimension()??8192);
+  if(canvas.width!==size.width||canvas.height!==size.height){
+    canvas.width=size.width;canvas.height=size.height;
+    renderer?.resize(size.width,size.height);
+  }
+  Object.assign(renderSize,{width,height,quality,renderer});
+}
 async function ensureWasm(){
-  module??=await import('../pkg/korea_map.js?v=terrain-budget');
-  wasmReady??=module.default({module_or_path:new URL('../pkg/korea_map_bg.wasm?v=terrain-budget',import.meta.url)}).catch(error=>{wasmReady=null;throw error;});
+  module??=await import('../pkg/korea_map.js?v=render-performance');
+  wasmReady??=module.default({module_or_path:new URL('../pkg/korea_map_bg.wasm?v=render-performance',import.meta.url)}).catch(error=>{wasmReady=null;throw error;});
   await wasmReady;scope.signal.throwIfAborted();return module;
 }
 function ready(){if(!renderer||lifecycle.state!=='ready')return false;if(renderer.is_device_lost()){void lifecycle.recover().catch(()=>{});return false;}return true;}
@@ -125,7 +136,22 @@ function captureCamera(){
   const nw=module.mercator_from_lng_lat(bounds.getWest(),bounds.getNorth()),se=module.mercator_from_lng_lat(bounds.getEast(),bounds.getSouth());
   camera.capture({bounds:[nw[0],nw[1],se[0],se[1]],zoom:map.getZoom(),matrix,width,height});
 }
-function updateStreams(){clearTimeout(streamTimer);streamTimer=null;if(closed||!ready()||!stream)return;const current=view();if(current){viewTrace.push(current);if(viewTrace.length>32)viewTrace.shift();stream.update(current);camera.markPlanned(current.cameraRevision);}syncTerrainDrape();updateStatus();map.triggerRepaint();}
+function refreshStreamDisplay(){
+  if(closed)return;
+  syncTerrainDrape();updateStatus();map.triggerRepaint();
+}
+function updateStreams(){
+  clearTimeout(streamTimer);streamTimer=null;
+  if(closed||!ready()||!stream)return;
+  const current=view();
+  if(current){
+    viewTrace.push(current);
+    if(viewTrace.length>32)viewTrace.shift();
+    stream.update(current);
+    camera.markPlanned(current.cameraRevision);
+  }
+  refreshStreamDisplay();
+}
 function scheduleStreams(){if(closed||streamTimer!=null)return;if(!camera.current()){map.triggerRepaint();return;}streamTimer=setTimeout(updateStreams,100);}
 function onStreamError(error,request){
   if(closed||error?.name==='AbortError')return;
@@ -153,7 +179,7 @@ async function loadData(restart=false){
     const prepared=prepareNationalDataset({module,manifest:next,dataset,base,renderer,allowSubway:deployment.subway,
       createStream:(runtime,atlas)=>createNationalStream({module,runtime,atlas,base,metrics,
         footprints:next.buildingRepresentation==='footprint-v3',isApartment,
-        onChange:()=>{if(!closed){syncTerrainDrape();updateStatus();map.triggerRepaint();}},onError:onStreamError})});
+        onChange:refreshStreamDisplay,onError:onStreamError})});
     const previous={stream,runtime,atlas};
     ({stream,runtime,atlas}=prepared);
     manifest=next;
@@ -175,27 +201,46 @@ const lifecycle=createRendererLifecycle({
   dispose(old){stream?.forget(old);try{old.dispose();}finally{if(renderer===old)renderer=null;old.free();}},
   onState(state,error){if(closed)return;canvas.hidden=state!=='ready';$('#restart').disabled=state==='recovering';if(state==='ready'){renderMisses=0;map.triggerRepaint();scheduleStreams();}if(state==='failed'){notice('3D 표시를 초기화하지 못했습니다. 표시 설정에서 다시 초기화해 주세요.');console.error(error);}syncTerrainDrape();updateStatus();}
 });
+const settingsPanel=$('#settings'),diagnostics=$('#diagnostics');
+const statusText=$('#status'),streamState=$('#stream-state'),streamDetail=$('#stream-detail');
+const gpuStats=$('#gpu-stats'),performanceStats=$('#performance-stats'),streamDiagnostics=$('#stream-diagnostics');
+const groundReadout=$('#ground-readout'),groundHeight=$('#ground-height');
+function updateText(element,value){if(element.textContent!==value)element.textContent=value;}
 function updateStatus(){
   if(closed)return;
-  const stats=stream?.stats,plan=stats?.plan,pending=stats?.pending??0,blocked=Object.values(plan?.blocked??{}),failed=blocked.filter(reason=>reason.startsWith('failed')).length;
-  $('#status').textContent=dataError?'전국 자료 연결 확인 필요':lifecycle.state==='failed'?'배경지도 사용 가능 · 3D 복원 필요':manifest?'대한민국 · 지형과 건물 · 화면별 자료 불러오기':'전국 지도 · 3D 준비 중';
-  $('#stream-state').textContent=dataError?'지도 데이터 연결 확인':lifecycle.state==='failed'?'3D 복원 필요':failed?'일부 타일 재시도 필요':pending||!manifest?'지도 데이터 불러오는 중':blocked.some(reason=>reason==='budget')?'넓은 지역의 형상 유지 중':'지도 표시 중';
-  $('#stream-detail').textContent=`타일 ${plan?.renderNodes.length??0}개 · 건물 ${((stats?.overviewCount??0)+(stats?.detailCount??0)).toLocaleString()}개 · 요청 ${pending}개`;
-  if(stats)$('#stream-detail').textContent+=` · 지붕 ${(stats.overviewCount??0).toLocaleString()} / 입체 ${(stats.detailCount??0).toLocaleString()}`;
-  const center=map.getCenter(),showGround=layerVisibility.ground;
-  $('#ground-readout').hidden=!showGround;
-  const height=showGround?atlas?.sample_ground(center.lng,center.lat):null;
-  $('#ground-height').textContent=height==null?'—':Math.round(height)+' m';
-  if(renderer&&lifecycle.state==='ready'&&!$('#settings').hidden&&layerPanel.matches(':popover-open')){
+  const stats=stream?.stats,plan=stats?.plan,pending=stats?.pending??0;
+  const rendererFailed=lifecycle.state==='failed';
+  const roof=stats?.overviewCount??0,detail=stats?.detailCount??0;
+  const blocked=Object.values(plan?.blocked??{});
+  updateText(statusText,dataError?'전국 자료 연결 확인 필요':rendererFailed?'배경지도 사용 가능 · 3D 복원 필요':manifest?'대한민국 · 지형과 건물 · 화면별 자료 불러오기':'전국 지도 · 3D 준비 중');
+  updateText(streamState,dataError?'지도 데이터 연결 확인':rendererFailed?'3D 복원 필요':
+    blocked.some(reason=>reason.startsWith('failed'))?'일부 타일 재시도 필요':pending||!manifest?'지도 데이터 불러오는 중':
+    blocked.includes('budget')?'넓은 지역의 형상 유지 중':'지도 표시 중');
+  const counts=`타일 ${plan?.renderNodes.length??0}개 · 건물 ${(roof+detail).toLocaleString()}개 · 요청 ${pending}개`;
+  updateText(streamDetail,stats?counts+` · 지붕 ${roof.toLocaleString()} / 입체 ${detail.toLocaleString()}`:counts);
+  const hideGround=!layerVisibility.ground;
+  if(groundReadout.hidden!==hideGround)groundReadout.hidden=hideGround;
+  let height;
+  if(!hideGround&&atlas){
+    const center=map.getCenter();
+    height=atlas.sample_ground(center.lng,center.lat);
+  }
+  updateText(groundHeight,height==null?'—':Math.round(height)+' m');
+  if(renderer&&lifecycle.state==='ready'&&!settingsPanel.hidden&&layerPanel.matches(':popover-open')){
     const gpu=renderer.stats(),usage=runtime?JSON.parse(runtime.usage_json()):null;
-    $('#gpu-stats').textContent=`${gpu[5]}× MSAA · ${canvas.width} × ${canvas.height}\n제출 작업 ${gpu[2].toLocaleString()} / 2,000,000\nGPU 형상·인덱스 ${(gpu[0]/1048576).toFixed(1)} MiB\n활성 ${gpu[4]} / 보관 ${gpu[3]}타일\n동시 요청 ${usage?.network??0}/4 · 디코딩 ${usage?.decode??0}/1\n선택·LOD·자원 예산: Rust`;
-    $('#performance-stats').textContent=metrics.describe({gpu,usage,wasm:module.wasm_memory_bytes()});
+    updateText(gpuStats,`${gpu[5]}× MSAA · ${canvas.width} × ${canvas.height}\n제출 작업 ${gpu[2].toLocaleString()} / 2,000,000\nGPU 형상·인덱스 ${(gpu[0]/1048576).toFixed(1)} MiB\n활성 ${gpu[4]} / 보관 ${gpu[3]}타일\n동시 요청 ${usage?.network??0}/4 · 디코딩 ${usage?.decode??0}/1\n선택·LOD·자원 예산: Rust`);
+    updateText(performanceStats,metrics.describe({gpu,usage,wasm:module.wasm_memory_bytes()}));
     // Build diagnostic text only when its controls can be seen.
-    $('#stream-diagnostics').textContent=$('#diagnostics').open?
+    updateText(streamDiagnostics,diagnostics.open?
       JSON.stringify({view:view(),renderNodes:plan?.renderNodes,blocked:plan?.blocked,usage,
         submittedWork:stats?.admission?.submittedWork,footprintCpuOwnedBytes:stats?.footprintCpuOwnedBytes,
-        lodTransitions:stats?.admission?.transitions,lodTransitionCount:stats?.admission?.transitionCount,viewTrace},null,2):'';
+        lodTransitions:stats?.admission?.transitions,lodTransitionCount:stats?.admission?.transitionCount,viewTrace},null,2):'');
   }
+}
+function setPressed(button,active){
+  button.classList.toggle('active',active);
+  const state=active?'true':'false';
+  if(button.getAttribute('aria-pressed')!==state)button.setAttribute('aria-pressed',state);
 }
 function setSelectionOpen(open){
   $('#selection').hidden=!open;
@@ -237,9 +282,10 @@ function showSelection(focusedId){
   if(focusedId!==undefined)(nextFocus??$('#selection-close')).focus({preventScroll:true});
 }
 const renderFrame=createReadyFrameHandler({isClosed:()=>closed,isReady:ready,
-  capture(_gl,args){matrix=Array.from(args.defaultProjectionData.mainMatrix);captureCamera();},
+  // The draw uses MapLibre's projection in the same callback. Camera snapshots copy it for later planning.
+  capture(_gl,args){matrix=args.defaultProjectionData.mainMatrix;captureCamera();},
   draw(){resize();const started=performance.now();if(renderer.render_view(matrix)){
-      metrics.frame(performance.now()-started,renderer.stats()[2]>0,map.isMoving());renderMisses=0;lifecycle.confirmFrame();
+      metrics.frame(performance.now()-started,renderer.has_submitted_work(),map.isMoving());renderMisses=0;lifecycle.confirmFrame();
       if(stream&&(!stream.hasPlan||camera.needsPlan))scheduleStreams();
     }else if(++renderMisses<4)map.triggerRepaint();},
   onError(error){void lifecycle.recover(error).catch(()=>{});}
@@ -254,11 +300,7 @@ const startup=connectNationalStartup({map,isClosed:()=>closed,
   onError(error){notice('입체 지도 레이어를 준비하지 못했습니다. 페이지를 다시 열어 주세요.');console.error('Korea startup:',error);}
 });
 function setActivePlace(place){
-  for(const button of placeButtons){
-    const active=button.dataset.place===place;
-    button.classList.toggle('active',active);
-    button.setAttribute('aria-pressed',String(active));
-  }
+  for(const button of placeButtons)setPressed(button,button.dataset.place===place);
 }
 setActivePlace(sharedView.camera?null:initialPlace);
 for(const [picker,trigger] of [[regionPicker,placeToggle],[layerPanel,layerToggle]]){
@@ -402,7 +444,14 @@ connectPlaceSearch({panel:regionPicker,input:$('#place-search'),results:$('#plac
   onDismiss:()=>placeToggle.focus({preventScroll:true}),signal:scope.signal});
 connectFavorites({panel:regionPicker,getPin:()=>pin,getCenter:()=>map.getCenter(),
   onSelect:showPlaceSearchResult,signal:scope.signal});
-function syncCameraControls(){const pitch=Math.round(map.getPitch());$('#pitch').value=String(pitch);$('#pitch-value').value=pitch+'°';for(const [id,active]of[['flat',pitch<1],['tilt',pitch>=1]]){$('#'+id).classList.toggle('active',active);$('#'+id).setAttribute('aria-pressed',String(active));}}
+const pitchInput=$('#pitch'),pitchValue=$('#pitch-value'),flatButton=$('#flat'),tiltButton=$('#tilt');
+function syncCameraControls(){
+  const pitch=Math.round(map.getPitch()),value=String(pitch),degrees=value+'°';
+  if(pitchInput.value!==value)pitchInput.value=value;
+  if(pitchValue.value!==degrees)pitchValue.value=degrees;
+  setPressed(flatButton,pitch<1);
+  setPressed(tiltButton,pitch>=1);
+}
 syncCameraControls();
 map.on('move',()=>{if(closed)return;camera.invalidate();syncCameraControls();scheduleStreams();});
 map.on('moveend',()=>{metrics.resetMovement();camera.invalidate();scheduleStreams();});map.on('resize',()=>{camera.invalidate();resize();scheduleStreams();});
@@ -442,7 +491,14 @@ function setTransparency(id,value){opacity[id]=1-value/100;$('#'+id+'-opacity-va
 listen($('#slope'),'change',event=>{slope=event.target.checked;syncTerrainLegends($,layerVisibility.ground,slope);updateStreams();});
 function applyBackground(type){
   background=type;
-  for(const id of ['normal','satellite']){const active=id===type;if(mapReady && sources[id])map.setLayoutProperty(id,'visibility',active?'visible':'none');$('#'+id).classList.toggle('active',active);$('#'+id).setAttribute('aria-pressed',String(active));}
+  for(const id of ['normal','satellite']){
+    const active=id===type;
+    if(mapReady&&sources[id]){
+      const visibility=active?'visible':'none';
+      if(map.getLayoutProperty(id,'visibility')!==visibility)map.setLayoutProperty(id,'visibility',visibility);
+    }
+    setPressed($('#'+id),active);
+  }
 }
 for(const type of ['normal','satellite'])listen($('#'+type),'click',()=>applyBackground(type));
 for(const button of placeButtons)listen(button,'click',()=>{
@@ -452,7 +508,7 @@ for(const button of placeButtons)listen(button,'click',()=>{
   setSelectionOpen(false);
   map.easeTo({...PLACES[place],duration:reduced?0:800});
 });
-listen($('#pitch'),'input',event=>map.setPitch(Number(event.target.value)));listen($('#flat'),'click',()=>map.easeTo({pitch:0,bearing:0,duration:reduced?0:400}));listen($('#tilt'),'click',()=>map.easeTo({pitch:60,duration:reduced?0:400}));
+listen(pitchInput,'input',event=>map.setPitch(Number(event.target.value)));listen(flatButton,'click',()=>map.easeTo({pitch:0,bearing:0,duration:reduced?0:400}));listen(tiltButton,'click',()=>map.easeTo({pitch:60,duration:reduced?0:400}));
 listen($('#zoom-in'),'click',()=>map.zoomIn({duration:reduced?0:200}));listen($('#zoom-out'),'click',()=>map.zoomOut({duration:reduced?0:200}));listen($('#north'),'click',()=>map.easeTo({bearing:0,duration:reduced?0:400}));
 const shareToggle=$('#share-toggle'),sharePanel=$('#share-panel'),shareLink=$('#share-link');
 let shareAttempt=0;
@@ -558,8 +614,8 @@ listen($('#selection-open'),'click',()=>{
   $('#selection-close').focus();
 });
 listen($('#clear-selection'),'click',()=>{runtime?.clear_selection();selectedInfo.clear();stream?.syncSelection();showSelection();map.triggerRepaint();});
-listen($('#settings-toggle'),'click',()=>{const hidden=!$('#settings').hidden;$('#settings').hidden=hidden;$('#settings-toggle').setAttribute('aria-expanded',String(!hidden));updateStatus();});
-listen($('#diagnostics'),'toggle',updateStatus);
+listen($('#settings-toggle'),'click',event=>{const hidden=!settingsPanel.hidden;settingsPanel.hidden=hidden;event.currentTarget.setAttribute('aria-expanded',String(!hidden));updateStatus();});
+listen(diagnostics,'toggle',updateStatus);
 function applyQuality(value){
   if(!QUALITY_PRESETS[value])return;
   quality=value;

@@ -41,6 +41,24 @@ test('camera snapshots own their projection and cannot acknowledge a superseded 
   assert.equal(camera.markPlanned(first.cameraRevision),false);assert.equal(camera.needsPlan,true);
 });
 
+test('moveend reuses identical frozen coordinates from a borrowed typed projection',()=>{
+  const camera=createFrameCamera(),input=sample();
+  input.matrix=new Float64Array(input.matrix);
+  const first=camera.capture(input);
+  camera.markPlanned(first.cameraRevision);
+  camera.invalidate();
+  const final=camera.capture(input);
+  assert.equal(final.matrix,first.matrix);
+  assert.equal(final.bounds,first.bounds);
+  assert.ok(final.cameraRevision>first.cameraRevision);
+  assert.equal(camera.needsPlan,true);
+
+  input.matrix[12]=3;
+  assert.equal(final.matrix[12],0);
+  assert.equal(camera.needsCapture(input.matrix,input.width,input.height),true);
+  assert.equal(camera.capture(input).matrix[12],3);
+});
+
 test('viewport or projection changes without a move event still require a fresh plan',()=>{
   const camera=createFrameCamera(),first=camera.capture(sample());camera.markPlanned(first.cameraRevision);
   assert.equal(camera.needsCapture(sample().matrix,800,600),true);

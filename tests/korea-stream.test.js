@@ -292,6 +292,17 @@ test('unchanged projection and submitted coverage reuse admission across request
   assert.equal(h.errors.length,0);
 });
 
+test('an unchanged frame does not reapply cached layer settings or terrain activation',async t=>{
+  const h=harness(t);await h.load();
+  const gpuChanges=h.renderer.events.length,atlasChanges=h.atlasCalls.length;
+  for(let index=0;index<5;index++)h.stream.update({...h.data.view});
+  assert.equal(h.renderer.events.length,gpuChanges);
+  assert.equal(h.atlasCalls.length,atlasChanges);
+  h.stream.update({...h.data.view,groundOpacity:.4});
+  assert.deepEqual(h.renderer.events.slice(gpuChanges),[['opacity',100,.4]]);
+  assert.equal(h.stream.stats.overviewCount,1);
+});
+
 test('GPU recovery reuploads actual cached owners before selection or picking and never downloads again',async t=>{
   const h=harness(t,{detail:true});await h.load();
   h.runtime.toggle_selection('way/12345');h.stream.syncSelection();
@@ -314,7 +325,7 @@ test('a failed frame still starts transfers already reserved by the runtime',asy
   const h=harness(t,{subwayCount:1});await h.load();
   const setOpacity=h.renderer.set_layer_opacity;
   h.renderer.set_layer_opacity=()=>{throw new Error('Injected frame failure');};
-  const nextView={...h.data.view,subway:true};
+  const nextView={...h.data.view,subway:true,groundOpacity:.4};
   h.stream.update(nextView);
   assert.match(String(h.errors.at(-1)?.error),/Injected frame failure/);
   assert.ok(h.downloads.some(request=>request.path==='subway/0.gz'),'native Requested entries must have a matching browser request');

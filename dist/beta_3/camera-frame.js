@@ -26,9 +26,13 @@ export function createFrameCamera() {
       }
       const same=frame&&frame.zoom===zoom&&frame.width===width&&frame.height===height&&
         equal(frame.bounds,bounds)&&equal(frame.matrix,matrix);
-      if(same&&current())return frame;
+      if(same){
+        // A moveend can invalidate an otherwise identical final projection.
+        if(!current())frame=Object.freeze({...frame,cameraRevision:revision});
+        return frame;
+      }
       // Also notice projection changes that arrive without a move event.
-      if(!same&&current())++revision;
+      if(current())++revision;
       frame=Object.freeze({bounds:Object.freeze(Array.from(bounds)),zoom,
         matrix:Object.freeze(Array.from(matrix)),width,height,cameraRevision:revision});
       return frame;
