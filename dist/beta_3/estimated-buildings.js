@@ -1,6 +1,9 @@
 export const DEFAULT_APARTMENT_HEIGHT = 50;
 export const DEFAULT_BUILDING_HEIGHT = 12;
 
+const villaName = /(?:빌라|연립(?:주택)?|다세대(?:주택)?)\s*(?:[\p{L}\p{N}]{1,5}동|[0-9]+차)?$/u;
+const apartmentName = /아파트\s*(?:[\p{L}\p{N}]{1,5}동|[0-9]+차)?$/u;
+
 const VERTEX_BYTES = 28;
 const INSTANCE_BYTES = 56;
 const EARTH_CIRCUMFERENCE = 2 * Math.PI * 6371008.8;
@@ -10,6 +13,14 @@ function adjustHeight(view, offset, floor, ratio) {
   const adjusted = Math.fround(floor + (height - floor) * ratio);
   if (!Number.isFinite(adjusted)) throw new Error('추정 건물 높이 자료가 유효하지 않습니다.');
   view.setFloat32(offset, adjusted, true);
+}
+
+function estimatedHeight(building, isApartment) {
+  const name = typeof building.name === 'string' ? building.name.trim() : '';
+  // Low-rise multifamily buildings can also carry the broad OSM apartments tag.
+  if (villaName.test(name)) return DEFAULT_BUILDING_HEIGHT;
+  return building.building === 'apartments' || apartmentName.test(name) || isApartment(building.globalId)
+    ? DEFAULT_APARTMENT_HEIGHT : DEFAULT_BUILDING_HEIGHT;
 }
 
 // Change only the Y coordinate of the verified footprint and its admission bounds.
@@ -32,8 +43,7 @@ export function applyEstimatedBuildingHeights(metadata, vertices, instances, isA
     const [first, count] = building.vertexRange ?? [];
     const floorHeight = building.minHeight ?? 0;
     const thickness = building.renderHeight - floorHeight;
-    const estimate = building.building === 'apartments' || isApartment(building.globalId)
-      ? DEFAULT_APARTMENT_HEIGHT : DEFAULT_BUILDING_HEIGHT;
+    const estimate = estimatedHeight(building, isApartment);
     const ratio = estimate / thickness;
     const roofHeight = floorHeight + estimate;
     const originY = metadata.origin?.[2];

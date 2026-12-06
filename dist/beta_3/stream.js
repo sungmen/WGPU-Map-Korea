@@ -1,5 +1,5 @@
 import {MIB,fetchPageBytes,fetchCompressed,decodePayload,verifyPageBytes,createSerialDecoder,importMesh} from './resources.js?v=stream-validation';
-import {applyEstimatedBuildingHeights} from './estimated-buildings.js';
+import {applyEstimatedBuildingHeights} from './estimated-buildings.js?v=building-estimates';
 // The native runtime makes coverage, LOD, admission and budget decisions. This
 // bridge owns asynchronous browser requests and the corresponding WASM handles.
 export const DEFAULT_TERRAIN_OPACITY=.78;

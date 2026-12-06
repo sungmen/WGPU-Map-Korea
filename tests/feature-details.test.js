@@ -22,7 +22,8 @@ test('floor-derived height is distinguished and display-only mesh heights stay u
     height: 50, renderHeight: 50, heightMeters: 50, areaMeters2: 204.7});
   assert.equal(unknown.name, '이름 없는 건물');
   assert.deepEqual(values(unknown), {id: 'relation/51', height: '데이터 없음', 'height-source': '데이터 없음',
-    levels: '데이터 없음', area: '204.7 m²'});
+    levels: '데이터 없음', 'actual-size': '데이터 없음', area: '204.7 m²'});
+  assert.equal(unknown.fields.find(({key}) => key === 'area').label, '지도 외곽선 면적');
 });
 
 test('invalid numbers and malformed OSM identifiers cannot become details links', () => {

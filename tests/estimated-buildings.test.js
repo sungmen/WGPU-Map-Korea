@@ -107,3 +107,15 @@ test('leaves known-only chunks unchanged', () => {
   }), false);
   assert.deepEqual({metadata, vertices, instances}, original);
 });
+
+test('uses a low-rise model for a named villa even when the apartment tag is broad', () => {
+  const {metadata, vertices, instances} = pack([
+    building(1, {name: '한울빌라 A동', building: 'apartments'}),
+    building(2, {name: '행복연립주택'}),
+    building(3, {name: '화남아파트'}),
+    building(4, {name: '아파트형 공장'}),
+  ]);
+  assert.equal(applyEstimatedBuildingHeights(metadata, vertices, instances), true);
+  assert.deepEqual(metadata.buildings.map(({renderHeight}) => renderHeight), [12, 12, 50, 12]);
+  assert.ok(metadata.buildings.every(({height, source}) => height === null && source === 'unknown'));
+});

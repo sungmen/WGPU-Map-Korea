@@ -16,14 +16,16 @@ export function buildingDetails(building) {
     ? numberFormat.format(building.height) + ' m' : missing;
   const levels = positiveNumber(building.levels) ? numberFormat.format(building.levels) + '층' : missing;
   const area = positiveNumber(building.areaMeters2) ? numberFormat.format(building.areaMeters2) + ' m²' : missing;
-  return {name: name || '이름 없는 건물', fields: [
+  const fields = [
     {key: 'id', label: 'OSM ID', value: typeof building.globalId === 'string' && building.globalId ? building.globalId : missing,
       href: osmElementHref(building.globalId)},
     {key: 'height', label: '높이', value: height},
     {key: 'height-source', label: '높이 근거', value: height === missing ? missing : heightSource},
-    {key: 'levels', label: '층수', value: levels},
-    {key: 'area', label: '외곽선 면적', value: area}
-  ]};
+    {key: 'levels', label: '층수', value: levels}
+  ];
+  if (building.source === 'unknown') fields.push({key: 'actual-size', label: '실제 크기', value: missing});
+  fields.push({key: 'area', label: '지도 외곽선 면적', value: area});
+  return {name: name || '이름 없는 건물', fields};
 }
 
 export function createDetailList(doc, fields) {

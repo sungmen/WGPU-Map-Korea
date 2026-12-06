@@ -1,9 +1,9 @@
-import {deployment} from './deployment.js?v=metro-static';
+import {deployment} from './deployment.js?v=gunpo-light';
 import * as maplibre from '../vendor/maplibre-gl.mjs';
 import {skyAt} from '../sky.js';
 import {QUALITY_PRESETS,qualityDimensions} from '../quality.js';
 import {createRendererLifecycle} from '../renderer-lifecycle.js';
-import {createNationalStream,DEFAULT_TERRAIN_OPACITY} from './stream.js?v=terrain-budget';
+import {createNationalStream,DEFAULT_TERRAIN_OPACITY} from './stream.js?v=building-estimates';
 import {fetchPage,loadApartmentIds} from './resources.js?v=stream-validation';
 import {createNationalMetrics} from './performance.js';
 import {createFrameCamera} from './camera-frame.js';
@@ -11,7 +11,7 @@ import {connectNationalStartup,createReadyFrameHandler,disposeNationalDataset,pr
 import {createMapControlSync,mapLayerIds,syncTerrainLegends} from './control-sync.js?v=terrain-elevation';
 import {connectPlaceSearch,createPlaceSearch} from './place-search.js?v=search-dedup';
 import {MAP_VIEW_LIMITS,createMapClickMode,inMapBounds,makeViewLink,readViewLink} from './map-view-link.js';
-import {buildingDetails,createDetailList} from './feature-details.js';
+import {buildingDetails,createDetailList} from './feature-details.js?v=building-estimates';
 import {connectMeasurement} from './measurement.js?v=urban-terrain';
 import {createMetroNetworkLoader} from './metro-network.js';
 import {connectDirections,routingBase} from './directions.js?v=cancel-stale';
