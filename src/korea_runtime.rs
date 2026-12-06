@@ -466,6 +466,7 @@ pub struct KoreaRuntime {
     budget_needs: BTreeMap<String, BudgetNeed>,
     terrain_enabled: bool,
     lod_target: Option<u32>,
+    terrain_window: Option<(u32, [f64; 4])>,
     details_active: bool,
     catalog_bytes: u64,
     tick: u64,
@@ -929,11 +930,11 @@ impl KoreaRuntime {
         } else if view.zoom >= DETAIL_ZOOM {
             self.details_active = true;
         }
-        // Camera rotation changes the visible bounds without changing scale.
-        // Keep nearby terrain/detail dependencies ready so a tiny bounds shift
-        // does not replace a complete detailed building with an overview box.
+        // Keep nearby dependencies ready. Terrain planning retains its padded
+        // window for small camera moves, so crossing the prefetch boundary
+        // does not replace already visible terrain.
         let mut hierarchy_view = view.clone();
-        hierarchy_view.bounds = padded_bounds(view.bounds, VIEW_GUARD_BAND);
+        hierarchy_view.bounds = self.hierarchy_bounds(&view, target);
         self.discard_inactive_budget_blocks(&hierarchy_view);
         let mut roots = Vec::new();
         if view.ground || view.buildings {
@@ -949,7 +950,14 @@ impl KoreaRuntime {
         let mut render = BTreeSet::new();
         let mut wanted = BTreeSet::new();
         for (_, key) in roots {
-            self.collect_node(&key, target, &hierarchy_view, &mut render, &mut wanted)?;
+            self.collect_node(
+                &key,
+                target,
+                &hierarchy_view,
+                &view.bounds,
+                &mut render,
+                &mut wanted,
+            )?;
         }
         let mut subway_work = 0u64;
         let mut subway_resources = BTreeSet::new();
@@ -1525,6 +1533,7 @@ impl KoreaRuntime {
             budget_needs: BTreeMap::new(),
             terrain_enabled: true,
             lod_target: None,
+            terrain_window: None,
             details_active: false,
             catalog_bytes: 0,
             tick: 0,
@@ -1689,6 +1698,22 @@ impl KoreaRuntime {
         }
         self.lod_target = Some(target);
         target
+    }
+    fn hierarchy_bounds(&mut self, view: &View, target: u32) -> [f64; 4] {
+        let padded = padded_bounds(view.bounds, VIEW_GUARD_BAND);
+        if !view.ground {
+            self.terrain_window = None;
+            return padded;
+        }
+        if let Some((previous_target, bounds)) = self.terrain_window
+            && previous_target == target
+            && contains_bounds(&bounds, &view.bounds)
+            && contains_bounds(&padded_bounds(padded, VIEW_GUARD_BAND), &bounds)
+        {
+            return bounds;
+        }
+        self.terrain_window = Some((target, padded));
+        padded
     }
     fn detail_complete(&self, meta: &BuildingMetadata) -> bool {
         !meta.detail_piece_keys.is_empty()
@@ -1952,12 +1977,14 @@ impl KoreaRuntime {
         key: &str,
         target: u32,
         view: &View,
+        visible_bounds: &[f64; 4],
         render: &mut BTreeSet<String>,
         wanted: &mut BTreeSet<String>,
-    ) -> Result<(), String> {
+    ) -> Result<bool, String> {
+        let terrain_needed = view.ground && intersects(&self.stubs[key].bounds, visible_bounds);
         if !self.nodes.contains_key(key) {
             self.reserve_pages(&[key], key, wanted)?;
-            return Ok(());
+            return Ok(!terrain_needed);
         }
         let node = self.nodes.get(key).unwrap();
         let z = node.z;
@@ -1975,12 +2002,14 @@ impl KoreaRuntime {
         {
             // Keep the small ancestor terrain for work/neighbor coarsening,
             // while the children replace the ancestor overview allocation.
-            if view.ground
-                && let Some(terrain) = &node.terrain
-                && self.resource_ready(&terrain.key)
-            {
-                wanted.insert(terrain.key.clone());
+            let ready_surface = node
+                .terrain
+                .as_ref()
+                .filter(|t| view.ground && self.resource_ready(&t.key));
+            if let Some(surface) = ready_surface {
+                wanted.insert(surface.key.clone());
             }
+            let can_cover = terrain_needed && ready_surface.is_some();
             let mut visible_children = node
                 .children
                 .iter()
@@ -2002,12 +2031,21 @@ impl KoreaRuntime {
             visible_children.sort_unstable_by(|(a_distance, a), (b_distance, b)| {
                 a_distance.total_cmp(b_distance).then_with(|| a.cmp(b))
             });
+            let mut covered = true;
             for (_, child) in visible_children {
                 // After the first complete four-child switch, restore an
                 // evicted sibling locally when the camera includes it again.
-                self.collect_node(&child, target, view, render, wanted)?;
+                covered &=
+                    self.collect_node(&child, target, view, visible_bounds, render, wanted)?;
             }
-            return Ok(());
+            if !covered && can_cover {
+                // Draw a complete parent while visible child terrain loads.
+                // Keep child requests in flight and leave other branches alone.
+                render.retain(|child| !is_descendant(child, key));
+                render.insert(key.to_owned());
+                covered = true;
+            }
+            return Ok(covered);
         }
         if !self.node_ready(key, view.ground) {
             let keys = node_resources(node, view.ground)
@@ -2015,10 +2053,11 @@ impl KoreaRuntime {
                 .collect::<Vec<_>>();
             self.reserve_group(&keys, key);
             wanted.extend(keys);
-            if !view.ground || self.node_surface_ready(key) {
+            let surface_ready = self.node_surface_ready(key);
+            if !view.ground || surface_ready {
                 render.insert(key.to_owned());
             }
-            return Ok(());
+            return Ok(!terrain_needed || surface_ready);
         }
         let parent_resources = node_resources(node, view.ground).cloned();
         wanted.extend(parent_resources);
@@ -2030,7 +2069,7 @@ impl KoreaRuntime {
                 .is_some_and(|reason| reason != "budget")
         {
             render.insert(key.to_owned());
-            return Ok(());
+            return Ok(true);
         }
         let pages = node
             .children
@@ -2054,7 +2093,7 @@ impl KoreaRuntime {
             wanted.extend(keys);
         }
         render.insert(key.to_owned());
-        Ok(())
+        Ok(true)
     }
 
     fn reserve_group(&mut self, keys: &[String], branch: &str) -> bool {
@@ -2162,59 +2201,57 @@ impl KoreaRuntime {
         view: &View,
     ) -> Vec<String> {
         let usage = self.usage();
-        let pressure = usage.cpu_bytes + usage.reserved_cpu_bytes > self.limits.cpu_bytes * 3 / 4
-            || usage.gpu_bytes + usage.reserved_gpu_bytes > self.limits.gpu_bytes * 3 / 4;
+        let owned_cpu = usage.cpu_bytes.saturating_add(usage.reserved_cpu_bytes);
+        let owned_gpu = usage.gpu_bytes.saturating_add(usage.reserved_gpu_bytes);
+        let soft_cpu = owned_cpu.saturating_sub(self.limits.cpu_bytes * 3 / 4);
+        let soft_gpu = owned_gpu.saturating_sub(self.limits.gpu_bytes * 3 / 4);
         let needed_cpu = self
             .budget_needs
             .values()
             .map(|need| {
-                usage
-                    .cpu_bytes
-                    .saturating_add(usage.reserved_cpu_bytes)
+                owned_cpu
                     .saturating_add(need.cpu)
                     .saturating_sub(self.limits.cpu_bytes)
             })
             .max()
-            .unwrap_or(0);
+            .unwrap_or(0)
+            .max(soft_cpu);
         let needed_gpu = self
             .budget_needs
             .values()
             .map(|need| {
-                usage
-                    .gpu_bytes
-                    .saturating_add(usage.reserved_gpu_bytes)
+                owned_gpu
                     .saturating_add(need.gpu)
                     .saturating_sub(self.limits.gpu_bytes)
             })
             .max()
-            .unwrap_or(0);
-        let budget_pressure = needed_cpu > 0 || needed_gpu > 0;
+            .unwrap_or(0)
+            .max(soft_gpu);
+        let pressure = needed_cpu > 0 || needed_gpu > 0;
         let mut candidates = self
             .resources
             .iter()
             .filter(|(key, r)| {
                 (r.state.reserved()
-                    || ((pressure || budget_pressure)
+                    || (pressure
                         && (r.state == State::Ready
                             || (r.state == State::CachedCpu && !self.cached_cpu_needed(r, view)))))
                     && !wanted.contains(*key)
                     && !render.contains(*key)
             })
-            .map(|(key, r)| (r.used_at, key.clone()))
+            .map(|(key, r)| (!r.state.reserved(), r.used_at, key.clone()))
             .collect::<Vec<_>>();
+        // Canceled transfers already release memory. Count them first so a
+        // pan only drops resident GPU tiles needed to meet the budget.
         candidates.sort();
         let mut released_cpu = 0u64;
         let mut released_gpu = 0u64;
         let mut evictions = Vec::new();
-        for (_, key) in candidates {
-            let resource = &self.resources[&key];
-            if !pressure
-                && !resource.state.reserved()
-                && released_cpu >= needed_cpu
-                && released_gpu >= needed_gpu
-            {
-                continue;
+        for (resident, _, key) in candidates {
+            if resident && released_cpu >= needed_cpu && released_gpu >= needed_gpu {
+                break;
             }
+            let resource = &self.resources[&key];
             let auxiliary_cpu = self.resource_aux_cpu(&key);
             let owned_cpu = if matches!(
                 resource.state,
@@ -2499,6 +2536,9 @@ fn padded_bounds(bounds: [f64; 4], fraction: f64) -> [f64; 4] {
         (bounds[2] + dx).min(1.),
         (bounds[3] + dy).min(1.),
     ]
+}
+fn contains_bounds(outer: &[f64; 4], inner: &[f64; 4]) -> bool {
+    outer[0] <= inner[0] && outer[1] <= inner[1] && outer[2] >= inner[2] && outer[3] >= inner[3]
 }
 fn bounds_screen_distance(bounds: [f64; 4], view: &View) -> f64 {
     let position = [
@@ -4883,6 +4923,95 @@ mod tests {
         let p = plan(&mut runtime, &v);
         assert!(p["renderNodes"].as_array().unwrap().is_empty());
         assert_eq!(p["baseWork"], 0);
+    }
+
+    #[test]
+    fn small_fixed_zoom_pan_holds_the_terrain_planning_window() {
+        let (mut runtime, parent, _) = setup(true, 0);
+        ready_node(&mut runtime, "7/112/50");
+        register_children(&mut runtime, &parent, 0);
+        for child in parent["children"].as_array().unwrap() {
+            ready_node(&mut runtime, child["key"].as_str().unwrap());
+        }
+
+        let v = |west: f64| {
+            view(
+                json!([west / 256., 100.3 / 256., (west + 0.2) / 256., 100.5 / 256.]),
+                8.5,
+            )
+        };
+        let first = plan(&mut runtime, &v(224.74));
+        assert_eq!(first["renderNodes"], json!(["8/224/100"]));
+        let moved = plan(&mut runtime, &v(224.77));
+        assert_eq!(moved["renderResources"], first["renderResources"]);
+        assert_eq!(moved["requests"], json!([]));
+        let crossed = plan(&mut runtime, &v(224.84));
+        assert_eq!(crossed["renderNodes"], json!(["8/224/100", "8/225/100"]));
+    }
+
+    #[test]
+    fn refined_terrain_keeps_a_ready_parent_until_visible_missing_child_returns() {
+        let (mut runtime, parent, _) = setup(true, 1);
+        ready_node(&mut runtime, "7/112/50");
+        register_children(&mut runtime, &parent, 1);
+        for child in parent["children"].as_array().unwrap() {
+            ready_node(&mut runtime, child["key"].as_str().unwrap());
+        }
+
+        let v = |west: f64| {
+            view(
+                json!([west / 256., 100.3 / 256., (west + 0.2) / 256., 100.5 / 256.]),
+                8.5,
+            )
+        };
+        assert_eq!(
+            plan(&mut runtime, &v(224.45))["renderNodes"],
+            json!(["8/224/100"])
+        );
+        runtime.evict_resource("terrain:8/225/100").unwrap();
+        let prefetch = plan(&mut runtime, &v(224.78));
+        assert_eq!(prefetch["renderNodes"], json!(["8/224/100"]));
+        assert_eq!(prefetch["requests"][0]["key"], "terrain:8/225/100");
+
+        let loading = plan(&mut runtime, &v(224.86));
+        assert_eq!(loading["renderNodes"], json!(["7/112/50"]));
+        assert_eq!(loading["evictions"], json!([]));
+        let spec = &runtime.resources["terrain:8/225/100"].spec;
+        let (cpu, gpu) = (spec.cpu as f64, spec.gpu as f64);
+        runtime
+            .mark_resource_ready("terrain:8/225/100", cpu, gpu)
+            .unwrap();
+        let settled = plan(&mut runtime, &v(224.86));
+        assert_eq!(settled["renderNodes"], json!(["8/224/100", "8/225/100"]));
+        assert_eq!(settled["requests"], json!([]));
+    }
+
+    #[test]
+    fn cache_pressure_reclaims_only_the_needed_offscreen_terrain() {
+        let (mut runtime, _, _) = setup(false, 0);
+        runtime.limits.cpu_bytes = 100 * MIB;
+        let template = runtime.resources["terrain:7/112/50"].spec.clone();
+        let old_keys = ["terrain:7/109/50", "terrain:7/110/50", "terrain:7/111/50"];
+        for (used_at, key) in old_keys.iter().enumerate() {
+            let mut spec = template.clone();
+            spec.key = (*key).to_owned();
+            spec.cpu = 30 * MIB;
+            runtime.resources.insert(
+                (*key).to_owned(),
+                Resource {
+                    spec,
+                    state: State::Ready,
+                    used_at: used_at as u64,
+                },
+            );
+        }
+        let far = view(stub(7, 1, 1)["bounds"].clone(), 7.);
+        let eviction = plan(&mut runtime, &far);
+        assert_eq!(eviction["evictions"], json!([old_keys[0]]));
+        runtime.evict_resource(old_keys[0]).unwrap();
+        assert_eq!(plan(&mut runtime, &far)["evictions"], json!([]));
+        assert!(runtime.resource_ready(old_keys[1]));
+        assert!(runtime.resource_ready(old_keys[2]));
     }
 
     #[test]

@@ -15,7 +15,7 @@ const scaleAt=y=>2*Math.PI*6371008.8/Math.cosh(Math.PI*(1-2*y));
 
 // The fixture is an L-shaped original footprint. Its missing southeast quarter
 // detects any accidental bbox render/pick fallback, including the roof LOD.
-function fixture({overlap=false,noData=false,minHeight=0}={}) {
+function fixture({overlap=false,noData=false,minHeight=0,neighbor=false,edge=false}={}) {
   const key='7/110/50',side=1/128,origin=[110/128,0,50/128];
   const bounds=[origin[0],origin[2],origin[0]+side,origin[2]+side];
   const terrainKey=`terrain:${key}`,overviewKey=`overview:${key}:0`,files=new Map();
@@ -76,20 +76,31 @@ function fixture({overlap=false,noData=false,minHeight=0}={}) {
   const footprintIndices=payload('overview/indices.gz',new Uint8Array(new Uint32Array(faces).buffer));
   const instances=payload('overview/instances.gz',instanceBytes);
   const metadata=payload('overview/metadata.gz',Buffer.from(JSON.stringify({key:overviewKey,origin,buildings})));
-  const overview={key:overviewKey,origin,bounds,buildingRepresentation:'footprint-v3',mesh,indices:footprintIndices,instances,metadata,
+  const tightBounds=[origin[0]+.45*side,origin[2]+.45*side,origin[0]+.55*side,origin[2]+.55*side];
+  const overview={key:overviewKey,origin,bounds:neighbor&&!edge?tightBounds:bounds,buildingRepresentation:'footprint-v3',mesh,indices:footprintIndices,instances,metadata,
     instanceStride:56,instanceCount:buildings.length,vertexStride:28,vertexCount:points.length,indexCount:faces.length,
     cpuBytes:65536,gpuBytes:mesh.byteLength+footprintIndices.byteLength,
     transientBytes:peak([mesh,footprintIndices,instances,metadata])+65536,work:faces.length};
   const page={formatVersion:2,datasetId:'footprint-stream-test',buildingRepresentation:'footprint-v3',key,z:7,x:110,y:50,
     origin,bounds,children:[],terrain,overview:[overview],details:[]};
-  const pageRaw=Uint8Array.from(Buffer.from(JSON.stringify(page))),url=`nodes/${key}.json`;
-  files.set(url,{raw:pageRaw});
-  const manifest={formatVersion:2,datasetId:page.datasetId,buildingRepresentation:'footprint-v3',bounds,
-    roots:[{key,origin,bounds,url,pageBytes:pageRaw.byteLength,pageSha256:hash(pageRaw)}]};
+  function pageReference(node){
+    const raw=Uint8Array.from(Buffer.from(JSON.stringify(node))),url=`nodes/${node.key}.json`;
+    files.set(url,{raw});
+    return {key:node.key,origin:node.origin,bounds:node.bounds,url,pageBytes:raw.byteLength,pageSha256:hash(raw)};
+  }
+  const roots=[pageReference(page)],neighborKey='7/111/50',neighborTerrain=`terrain:${neighborKey}`;
+  if(neighbor){
+    const eastOrigin=[origin[0]+side,0,origin[2]];
+    const eastBounds=[eastOrigin[0],eastOrigin[2],eastOrigin[0]+side,eastOrigin[2]+side];
+    const terrainTile={...terrain,key:neighborTerrain,origin:eastOrigin,bounds:eastBounds};
+    roots.push(pageReference({...page,key:neighborKey,x:111,origin:eastOrigin,bounds:eastBounds,terrain:terrainTile,overview:[]}));
+  }
+  const manifest={formatVersion:2,datasetId:page.datasetId,buildingRepresentation:'footprint-v3',
+    bounds:neighbor?[bounds[0],bounds[1],bounds[2]+side,bounds[3]]:bounds,roots};
   const matrix=[2/side,0,0,0,0,-2/side,0,0,0,0,-50000,0,
     -1-2*origin[0]/side,1+2*origin[2]/side,0,1];
   const view={bounds,zoom:15,matrix,width:800,height:800,buildings:true,ground:true,subway:false};
-  return {files,manifest,page,view,origin,side,terrainKey,overviewKey,buildings,meshBytes:mesh.byteLength,indexBytes:footprintIndices.byteLength};
+  return {files,manifest,page,view,origin,side,terrainKey,neighborTerrain,overviewKey,buildings,meshBytes:mesh.byteLength,indexBytes:footprintIndices.byteLength};
 }
 
 // Recorder only for GPU calls. CpuMesh import, indexing, ground anchoring,
@@ -229,6 +240,38 @@ test('terrain starts off and toggling it moves the building base without changin
   assert.deepEqual(h.stream.pick(380,438,800,800),[],'anchored walls start above the flat base plane');
   assert.equal(h.downloads.length,downloads);
   assert.equal(h.errors.length,0);
+});
+
+for(const edge of [false,true])test(edge?'a terrain tile sharing a footprint boundary invalidates its ground anchor':
+  'panning across an unrelated terrain tile reuses the footprint and retained terrain GPU layers',async t=>{
+  const h=harness(t,{neighbor:true,edge});
+  const {origin:[x,,z],side,view,terrainKey,neighborTerrain}=h.data;
+  const inside={...view,bounds:[x+.25*side,z+.25*side,x+.75*side,z+.75*side]};
+  const pan={...inside,bounds:[x+.4*side,z+.25*side,x+1.05*side,z+.75*side]};
+  const tiles=()=>h.stream.terrainTiles.map(tile=>tile.key);
+  const terrainUploads=()=>h.renderer.events.filter(([event])=>event==='terrain').length;
+  const footprintUploads=()=>h.renderer.events.filter(([event])=>event==='footprint').length;
+  await h.load(inside);
+  assert.deepEqual(tiles(),[terrainKey]);
+  assert.equal(terrainUploads(),1);
+  const compact=h.compacts.at(-1);
+  const initialUploads=footprintUploads();
+
+  h.update(pan);
+  await h.until(()=>h.stream.stats.pending===0&&tiles().includes(neighborTerrain),'neighbor uploads');
+  assert.equal(terrainUploads(),2,'the retained terrain stays in the same GPU buffer');
+  assert.equal(footprintUploads(),initialUploads+Number(edge));
+  assert.equal(compact.freed,Number(edge),'an unrelated terrain tile must not invalidate the original compact');
+  assert.equal(h.stream.pick(380,420,800,800)[0]?.globalId,'way/12345');
+
+  h.update(inside);
+  assert.deepEqual(tiles(),[terrainKey]);
+  assert.equal(footprintUploads(),initialUploads+2*Number(edge));
+  h.update(pan);
+  assert.equal(terrainUploads(),2,'re-entering a cached terrain tile never re-uploads it');
+  assert.equal(footprintUploads(),initialUploads+3*Number(edge));
+  assert.equal(h.stream.pick(380,420,800,800)[0]?.globalId,'way/12345');
+  assert.deepEqual(h.errors,[]);
 });
 
 test('selection changes an unchanged camera from roof to complete extrusion and back',async t=>{

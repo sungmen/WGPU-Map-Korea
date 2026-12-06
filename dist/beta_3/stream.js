@@ -4,18 +4,35 @@ import {applyEstimatedBuildingHeights} from './estimated-buildings.js?v=building
 // bridge owns asynchronous browser requests and the corresponding WASM handles.
 export const DEFAULT_TERRAIN_OPACITY=.78;
 const EMPTY=Object.freeze([]);
+// Include shared edges and the rounding margin of tile-relative Float32 vertices.
+const GROUND_EDGE_MARGIN=1e-7;
 function sameList(a,b) {
   if(a===b)return true;
   if(!a||!b||a.length!==b.length)return false;
   for(let index=0;index<a.length;index++)if(a[index]!==b[index])return false;
   return true;
 }
+function touchesGround(bounds,tile) {
+  return bounds[0]<=tile[2]+GROUND_EDGE_MARGIN&&bounds[2]+GROUND_EDGE_MARGIN>=tile[0]&&
+    bounds[1]<=tile[3]+GROUND_EDGE_MARGIN&&bounds[3]+GROUND_EDGE_MARGIN>=tile[1];
+}
+function changedGroundBounds(previous,next) {
+  const remaining=new Map(previous.map(tile=>[tile.key,tile]));
+  const changed=[];
+  for(const tile of next){
+    const old=remaining.get(tile.key);
+    remaining.delete(tile.key);
+    if(old!==tile&&(!tile.signature||old?.signature!==tile.signature))changed.push(tile.bounds);
+  }
+  for(const tile of remaining.values())changed.push(tile.bounds);
+  return changed;
+}
 export function createNationalStream({module,runtime,atlas,base,onChange=()=>{},onError=()=>{},metrics,footprints=false,isApartment,
   transport={fetchPageBytes,fetchCompressed,decodePayload}}) {
   const resources=new Map(),pending=new Map(),decoder=createSerialDecoder();
   const nextId={terrain:100,overview:1000000,detail:2000000,subway:3000000};
   let renderer=null,closed=false,view=null,lastPlan=null,lastAdmission=null,admissionSignature=null,pumping=false,again=false;
-  let terrainTiles=EMPTY,terrainEnabled;
+  let terrainTiles=EMPTY,terrainEnabled,terrainAnchorVersion;
   let renderKeys=EMPTY,visibleKeys=new Set(),admittedChunks=new Map();
   let selectedJson,selectedIds=new Set();
   let ioUpdateQueued=false,ioChangePending=false;
@@ -169,14 +186,17 @@ export function createNationalStream({module,runtime,atlas,base,onChange=()=>{},
             groundBytes=atlas.insert(request.key,values,decoded.validity,request.origin[0],request.origin[2],request.bounds[2]-request.bounds[0]);
             groundInserted=true;
             if(footprints)runtime.register_ground(request.key,request.origin,request.bounds,values,decoded.validity);
-            terrain={key:request.key,bounds:request.bounds,heights:values,validity:decoded.validity};
+            const checksums=request.payloads.filter(({role})=>role==='ground'||role==='validity')
+              .map(({payload})=>payload.uncompressedSha256);
+            const signature=checksums.length===2&&checksums.every(Boolean)?checksums.join(':'):undefined;
+            terrain={key:request.key,bounds:request.bounds,heights:values,validity:decoded.validity,signature};
             // The runtime reserves this browser-owned grid from the payload lengths.
             groundBytes+=values.byteLength+decoded.validity.byteLength;
           }else owner=importMesh(module,bytes,decoded.indices,metadata,{byteLength:bytes.byteLength,vertexCount});
         }
         const ownerBytes=owner.cpu_bytes(),metadataBytes=decoded.metadata?.byteLength??0;
         // Native candidate strings/catalogs are charged separately by Rust.
-        const resource={key:request.key,kind:request.kind,gpuId:nextId[request.kind]++,origin:request.origin,owner,metadata,terrain,footprint,compact:null,
+        const resource={key:request.key,kind:request.kind,gpuId:nextId[request.kind]++,origin:request.origin,bounds:request.bounds,owner,metadata,terrain,footprint,compact:null,
           ownerBytes,compactBytes:0,cpuBytes:ownerBytes+groundBytes+metadataBytes*2,
           gpuBytes:request.gpuBytes,maxInstanceBytes:decoded.instances?.byteLength??0,
           maxVertexBytes:decoded.mesh?.byteLength??0,maxIndexBytes:decoded.indices?.byteLength??0,
@@ -209,7 +229,7 @@ export function createNationalStream({module,runtime,atlas,base,onChange=()=>{},
     resource.visibleCount=0;
     resource.roofCount=0;
   }
-  function applyOverview(resource,chunk,groundVersion,opacity) {
+  function applyOverview(resource,chunk,ground,opacity) {
     const indices=chunk?.indices;
     if(!indices?.length) {
       if(resource.installedRenderer===renderer)layerVisibility(resource,false);
@@ -218,7 +238,13 @@ export function createNationalStream({module,runtime,atlas,base,onChange=()=>{},
     }
     const roofOnly=chunk.roofOnly;
     const previous=resource.admitted;
-    if(previous?.groundVersion!==groundVersion||!sameList(previous.indices,indices)||!sameList(previous.roofOnly,roofOnly)){
+    // Current footprint descriptors bound the complete polygons. Legacy
+    // instance boxes may extend beyond their containing tile descriptor.
+    const changedGround=previous?.groundVersion!==ground.version&&
+      (previous?.groundVersion!==ground.previousVersion||!ground.enabled||
+        ground.previousVersion==='flat'||!resource.footprint||
+        ground.changedBounds.some(bounds=>touchesGround(resource.bounds,bounds)));
+    if(!previous||changedGround||!sameList(previous.indices,indices)||!sameList(previous.roofOnly,roofOnly)){
       clearOverview(resource);
       const installed=resource.installedRenderer===renderer;
       let compact=null;
@@ -249,7 +275,7 @@ export function createNationalStream({module,runtime,atlas,base,onChange=()=>{},
           renderer.set_layer_group(resource.gpuId,0);
           if(resource.footprint)renderer.set_layer_selected_features(resource.gpuId,flags(resource));
         }
-        resource.admitted={indices,roofOnly,groundVersion};
+        resource.admitted={indices,roofOnly,groundVersion:ground.version};
       }catch(error){
         // Drop the failed replacement and its picking owner together.
         removeLayer(renderer,resource.gpuId);
@@ -258,7 +284,7 @@ export function createNationalStream({module,runtime,atlas,base,onChange=()=>{},
         clearOverview(resource);
         throw error;
       }finally{if(compact&&resource.compact!==compact)compact.free();}
-    }
+    }else previous.groundVersion=ground.version;
     if(resource.visibleCount){
       layerVisibility(resource,true);
       layerOpacity(resource,opacity);
@@ -275,23 +301,28 @@ export function createNationalStream({module,runtime,atlas,base,onChange=()=>{},
       visibleKeys=new Set(renderKeys);
     }
     const visibleTerrain=ground?renderKeys.flatMap(key=>resources.get(key)?.terrain??[]):EMPTY;
+    let changedBounds=EMPTY;
     if(!sameList(visibleTerrain,terrainTiles)){
       atlas.set_active(visibleTerrain.map(tile=>tile.key));
+      changedBounds=changedGroundBounds(terrainTiles,visibleTerrain);
       terrainTiles=visibleTerrain;
     }
+    const anchoring={enabled:ground,version:ground?atlas.generation():'flat',previousVersion:terrainAnchorVersion,changedBounds};
+    // A chunk skipped by a failed frame catches up on the next one. A chunk
+    // that observed the last frame only needs to inspect its own surroundings.
+    terrainAnchorVersion=anchoring.version;
     // I/O notifications can reuse admission if camera, visible resources,
     // terrain settings, building visibility and selection stayed the same.
     const signature=JSON.stringify([currentView.bounds,currentView.zoom,currentView.matrix,
-      currentView.width,currentView.height,buildings,ground,plan.baseWork,renderKeys,selection()]);
+      currentView.width,currentView.height,buildings,anchoring.version,plan.baseWork,renderKeys,selection()]);
     const reused=signature===admissionSignature&&lastAdmission;
     const admission=reused?lastAdmission:JSON.parse(runtime.admit_overview_json(JSON.stringify(currentView),plan.baseWork));
     const chunks=reused?admittedChunks:new Map(admission.chunks.map(chunk=>[chunk.key,chunk]));
-    const groundVersion=ground?atlas.generation():'flat';
     const buildingOpacity=opacityFor('overview',currentView);
     for(const resource of resources.values()) {
       const visible=visibleKeys.has(resource.key);
       if(resource.kind==='overview') {
-        applyOverview(resource,visible&&buildings?chunks.get(resource.key):null,groundVersion,buildingOpacity);
+        applyOverview(resource,visible&&buildings?chunks.get(resource.key):null,anchoring,buildingOpacity);
         continue;
       }
       if(resource.installedRenderer!==renderer)continue;

@@ -29,6 +29,30 @@ const targets = args.map(raw => {
 const modulePath = process.env.PLAYWRIGHT_MODULE ?? 'playwright-core';
 const {chromium} = await import(modulePath.startsWith('/') ? pathToFileURL(modulePath).href : modulePath);
 const raster = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGN48eHDfwAJVAPIhiQDWAAAAABJRU5ErkJggg==', 'base64');
+const installCounters = `
+const countTerrainOperations = () => {
+  const probe = window.__terrainMotion;
+  if (probe.counting) return;
+  probe.counting = true;
+  function track(owner, method, count) {
+    const original = owner[method];
+    owner[method] = function (...args) {
+      const result = original.apply(this, args);
+      count(result, args);
+      return result;
+    };
+  }
+  track(module.GroundAtlas.prototype, 'set_active', changed => {
+    if (changed) probe.operations.activeGroundChanges++;
+  });
+  track(module.GroundAtlas.prototype, 'anchor_footprints', () => {
+    probe.operations.footprintAnchors++;
+  });
+  track(module.MapRenderer.prototype, 'upload_cpu_layer', (_, [id]) => {
+    if (id >= 100 && id < 1_000_000) probe.operations.terrainUploads++;
+  });
+};
+`;
 const probe = `
 window.__terrainMotion.snapshot = () => {
   const center = map.getCenter();
@@ -39,6 +63,14 @@ window.__terrainMotion.snapshot = () => {
     blocked: stream?.stats.plan?.blocked ?? {}, status: document.querySelector('#stream-state').textContent};
 };
 window.__terrainMotion.map = map;
+const refreshTerrain = map.refreshTiles.bind(map);
+map.refreshTiles = (id, tiles) => {
+  if (id === map.getTerrain()?.source) {
+    window.__terrainMotion.operations.demRefreshCalls++;
+    window.__terrainMotion.operations.demRefreshTiles += tiles?.length ?? 0;
+  }
+  return refreshTerrain(id, tiles);
+};
 `;
 
 async function replay(page, target, terrain) {
@@ -53,17 +85,24 @@ async function replay(page, target, terrain) {
     const add = entries => entries.forEach(({startTime, duration}) => tasks.push({startTime, duration}));
     const observer = new PerformanceObserver(list => add(list.getEntries()));
     observer.observe({type: 'longtask'});
-    window.__terrainMotion = {longTasksSince(start) {
-      add(observer.takeRecords());
-      return tasks.filter(task => task.startTime >= start).map(task => Math.round(task.duration));
-    }};
+    window.__terrainMotion = {
+      operations: {activeGroundChanges:0, footprintAnchors:0, terrainUploads:0, demRefreshCalls:0, demRefreshTiles:0},
+      longTasksSince(start) {
+        add(observer.takeRecords());
+        return tasks.filter(task => task.startTime >= start).map(task => Math.round(task.duration));
+      }
+    };
   });
   await page.route(url => url.origin !== target.origin, route =>
     new URL(route.request().url()).hostname === 'tile.openstreetmap.org'
       ? route.fulfill({body: raster, contentType: 'image/png'}) : route.abort('blockedbyclient'));
   await page.route(url => url.origin === main.origin && url.pathname === main.pathname, async route => {
     const response = await route.fetch({maxRedirects: 0});
-    await route.fulfill({response, body: (await response.text()) + probe});
+    const original = await response.text();
+    const wasmReturn = 'await wasmReady;scope.signal.throwIfAborted();return module;';
+    if (!original.includes(wasmReturn)) throw new Error('Terrain timing hook is missing');
+    const body = original.replace(wasmReturn, wasmReturn.replace('return module;', 'countTerrainOperations();return module;'));
+    await route.fulfill({response, body: body + installCounters + probe});
   });
   const recordRequestIssue = (kind, url, reason) => {
     if (new URL(url).pathname.endsWith('/favicon.ico')) return;
@@ -89,7 +128,10 @@ async function replay(page, target, terrain) {
         (!terrain || Number.isFinite(state.atlasHeight));
     }, terrain, {timeout});
     metrics = await page.evaluate(async ({stops, duration, cadenceMs, quietMs}) => {
-      const {map, longTasksSince} = window.__terrainMotion;
+      const {map, operations, longTasksSince} = window.__terrainMotion;
+      const initialOperations = {...operations};
+      const fixed = stops.slice(0, -1).map(location => ({location, previous:null, samples:0, jumps:0, maxJump:0}));
+      let movingElevation, maxMovingElevationStep = 0;
       const start = performance.now();
       const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
       const demUrls = new Set();
@@ -104,6 +146,30 @@ async function replay(page, target, terrain) {
         const height = map.queryTerrainElevation(map.getCenter());
         demSamples++;
         if (!Number.isFinite(height) || Math.abs(height) < .05) demMissingSamples++;
+        if (map.isMoving()) {
+          const elevation = map.getCenterElevation();
+          if (Number.isFinite(movingElevation) && Number.isFinite(elevation)) {
+            maxMovingElevationStep = Math.max(maxMovingElevationStep, Math.abs(elevation - movingElevation));
+          }
+          movingElevation = elevation;
+        } else movingElevation = undefined;
+        const canvas = map.getCanvas();
+        for (const sample of fixed) {
+          const {x, y} = map.project(sample.location);
+          if (x < 0 || y < 0 || x >= canvas.clientWidth || y >= canvas.clientHeight) {
+            sample.previous = null;
+            continue;
+          }
+          const elevation = map.queryTerrainElevation(sample.location);
+          if (!Number.isFinite(elevation)) {sample.previous = null;continue;}
+          if (sample.previous !== null) {
+            const difference = Math.abs(elevation - sample.previous);
+            sample.maxJump = Math.max(sample.maxJump, difference);
+            if (difference >= 2) sample.jumps++;
+          }
+          sample.previous = elevation;
+          sample.samples++;
+        }
       };
       map.on('sourcedata', onSource);
       map.on('render', onRender);
@@ -114,7 +180,10 @@ async function replay(page, target, terrain) {
         }
         await pause(quietMs);
         return {elapsedMs: Math.round(performance.now() - start), demTileEvents, demSourceUrls: demUrls.size,
-          demMissingSamples, demSamples, longTaskMs: longTasksSince(start)};
+          demMissingSamples, demSamples, maxMovingElevationStep,
+          operations: Object.fromEntries(Object.keys(operations).map(name => [name, operations[name] - initialOperations[name]])),
+          fixedDemSamples: fixed.map(({location,samples,jumps,maxJump}) => ({location,samples,jumps,maxJump})),
+          longTaskMs: longTasksSince(start)};
       } finally {
         map.off('sourcedata', onSource);
         map.off('render', onRender);

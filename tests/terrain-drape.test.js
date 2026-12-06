@@ -99,6 +99,7 @@ function drapeHarness(t, createBitmap = async () => ({close() {}})) {
     getManifest:() => ({geographicBounds:[120, 33, 133, 40]}), signal:scope.signal});
   return {
     drape, refreshes, visible, map,
+    get pendingFrames() {return frames.size;},
     protocol: (coords) => handler({url:'wgpu-dem://tiles/' + coords}, new AbortController()),
     complete(z, x, y) {listeners.get('sourcedata')({sourceId:'national-dem', coord:{canonical:{z,x,y}}});},
     move() {listeners.get('move')();},
@@ -123,7 +124,8 @@ test('drape refreshes only changed DEM coordinates and retries an offscreen tile
     h.complete(12, 3492 + i, 1588);
   }
   h.visible.delete(coords[0]);
-  h.drape.setEnabled(true, [right]);
+  const refinedLeft = grid('12/3492/1588', () => 250);
+  h.drape.setEnabled(true, [refinedLeft, right]);
   h.frame();
   assert.deepEqual(h.refreshes, [[]]);
   h.visible.add(coords[0]);
@@ -133,9 +135,70 @@ test('drape refreshes only changed DEM coordinates and retries an offscreen tile
   await h.protocol(coords[0]);
   h.complete(12, 3492, 1588);
   h.move();
+  assert.equal(h.pendingFrames, 0, 'movement alone has no DEM work');
   h.frame();
   assert.equal(h.refreshes.length, 2);
   assert.equal(h.map.getSource(), source);
+});
+
+test('temporary GPU coverage gaps keep a loaded DEM and return no image for a cold tile', async t => {
+  let rasters = 0;
+  const h = drapeHarness(t, async () => {rasters++; return {close() {}};});
+  const left = grid('12/3492/1588', () => 200), right = grid('12/3493/1588', () => 300);
+  h.drape.setEnabled(true, [left]);
+  h.visible.add('12/3492/1588');
+  assert.ok((await h.protocol('12/3492/1588')).data);
+  h.complete(12, 3492, 1588);
+  h.drape.setEnabled(true, []);
+  h.frame();
+  h.move();
+  assert.deepEqual(h.refreshes, []);
+  assert.equal(h.pendingFrames, 0);
+  h.visible.add('12/3493/1588');
+  assert.equal((await h.protocol('12/3493/1588')).data, null);
+  h.complete(12, 3493, 1588);
+  assert.equal(rasters, 1);
+  h.drape.setEnabled(true, [left, right]);
+  h.frame();
+  assert.deepEqual(h.refreshes, [[{z:12, x:3493, y:1588}]]);
+  assert.ok((await h.protocol('12/3493/1588')).data);
+  h.complete(12, 3493, 1588);
+  assert.equal(rasters, 2);
+});
+
+test('reloading the same verified grid does not invalidate its raster DEM', async t => {
+  const h = drapeHarness(t);
+  const signature = 'a'.repeat(64) + ':' + 'b'.repeat(64);
+  const original = {...grid('12/3492/1588', () => 200), signature};
+  h.drape.setEnabled(true, [original]);
+  h.visible.add('12/3492/1588');
+  await h.protocol('12/3492/1588');
+  h.complete(12, 3492, 1588);
+  const replacement = {...grid('12/3492/1588', () => 200), signature};
+  h.drape.setEnabled(true, [replacement]);
+  h.frame();
+  assert.deepEqual(h.refreshes, []);
+  const changed = {...grid('12/3492/1588', () => 250), signature:'c'.repeat(64) + ':' + 'b'.repeat(64)};
+  h.drape.setEnabled(true, [changed]);
+  h.frame();
+  assert.deepEqual(h.refreshes, [[{z:12, x:3492, y:1588}]]);
+});
+
+test('the next real DEM refresh waits for the in-flight bitmap to finish', async t => {
+  let finish;
+  const h = drapeHarness(t, () => new Promise(resolve => {finish = resolve;}));
+  const coordinate = '12/3492/1588';
+  h.drape.setEnabled(true, [grid(coordinate, () => 200)]);
+  h.visible.add(coordinate);
+  const first = h.protocol(coordinate);
+  h.drape.setEnabled(true, [grid(coordinate, () => 300)]);
+  h.frame();
+  assert.deepEqual(h.refreshes, []);
+  finish({close() {}});
+  await first;
+  h.complete(12, 3492, 1588);
+  h.frame();
+  assert.deepEqual(h.refreshes, [[{z:12, x:3492, y:1588}]]);
 });
 
 test('drape discards results across disable and restores the source after a style change', async t => {
