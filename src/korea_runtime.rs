@@ -136,6 +136,7 @@ struct OverviewPage {
     key: String,
     origin: [f64; 3],
     bounds: [f64; 4],
+    detail_zoom: Option<u32>,
     instances: Payload,
     metadata: Payload,
     #[serde(default)]
@@ -214,6 +215,7 @@ struct ResourceSpec {
     key: String,
     kind: Kind,
     node: String,
+    detail_zoom: Option<u32>,
     origin: [f64; 3],
     bounds: [f64; 4],
     payloads: Vec<RequestedPayload>,
@@ -222,6 +224,18 @@ struct ResourceSpec {
     gpu: u64,
     transient: u64,
     work: u64,
+}
+
+impl ResourceSpec {
+    fn detail_visible_at(&self, zoom: f64) -> bool {
+        self.detail_zoom
+            .is_none_or(|detail| zoom >= f64::from(detail))
+    }
+
+    fn footprint_zoom(&self) -> u32 {
+        self.detail_zoom
+            .unwrap_or_else(|| parse_key(&self.node).map_or(0, |node| node.0))
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1360,8 +1374,7 @@ impl KoreaRuntime {
                         node_z: if chunk.footprint {
                             self.resources
                                 .get(key)
-                                .and_then(|r| parse_key(&r.spec.node).ok())
-                                .map_or(0, |node| node.0)
+                                .map_or(0, |r| r.spec.footprint_zoom())
                         } else {
                             0
                         },
@@ -1703,6 +1716,7 @@ impl KoreaRuntime {
             key: page.to_owned(),
             kind: Kind::Page,
             node: key.to_owned(),
+            detail_zoom: None,
             origin: stub.origin,
             bounds: stub.bounds,
             payloads: vec![RequestedPayload {
@@ -1803,10 +1817,13 @@ impl KoreaRuntime {
                 continue;
             };
             for overview in &node.overview {
-                if !intersects(&overview.bounds, &view.bounds) {
+                let resource = &self.resources[&overview.key];
+                if !resource.spec.detail_visible_at(view.zoom)
+                    || !intersects(&overview.bounds, &view.bounds)
+                {
                     continue;
                 }
-                let state = self.resources[&overview.key].state;
+                let state = resource.state;
                 // Ready ancestors retain actual polygon fallback during
                 // independent child downloads; no envelope box is submitted.
                 // Do not start loading unused intermediate ancestors anew.
@@ -1823,6 +1840,7 @@ impl KoreaRuntime {
         // z level. Pending chunks in the same area may also finish normally.
         for resource in self.resources.values() {
             if !is_footprint_spec(&resource.spec)
+                || !resource.spec.detail_visible_at(view.zoom)
                 || matches!(resource.state, State::Dormant | State::Failed)
                 || !intersects(&resource.spec.bounds, &view.bounds)
                 || !render_nodes.iter().any(|key| {
@@ -1866,7 +1884,7 @@ impl KoreaRuntime {
                 if !self.resource_ready(key) {
                     continue;
                 }
-                let z = parse_key(&self.resources[key].spec.node).map_or(0, |v| v.0);
+                let z = self.resources[key].spec.footprint_zoom();
                 if let Some(chunk) = self.candidates.get(key) {
                     for candidate in &chunk.candidates {
                         finest
@@ -1878,7 +1896,7 @@ impl KoreaRuntime {
             }
             keys.iter()
                 .filter(|key| {
-                    let z = parse_key(&self.resources[*key].spec.node).map_or(0, |v| v.0);
+                    let z = self.resources[*key].spec.footprint_zoom();
                     self.candidates.get(*key).is_some_and(|chunk| {
                         !chunk.candidates.is_empty()
                             && chunk.candidates.iter().all(|c| {
@@ -2585,6 +2603,7 @@ fn validate_node(node: &NodePage) -> Result<(), String> {
     for o in &node.overview {
         if !valid_origin(&o.origin)
             || !valid_bounds(&o.bounds)
+            || o.detail_zoom.is_some_and(|z| !(node.z..=13).contains(&z))
             || o.instances.byte_length > PAGE_LIMIT as u64
             || o.instances.byte_length != o.instance_count as u64 * INSTANCE_STRIDE as u64
         {
@@ -2593,6 +2612,7 @@ fn validate_node(node: &NodePage) -> Result<(), String> {
         match (&o.mesh, &o.indices) {
             (None, None)
                 if node.building_representation.is_empty()
+                    && o.detail_zoom.is_none()
                     && o.work == o.instance_count as u64 * 36 => {}
             (Some(mesh), Some(indices))
                 if node.building_representation == FOOTPRINT_REPRESENTATION
@@ -2640,6 +2660,7 @@ fn subway_spec(subway: &SubwayPage) -> ResourceSpec {
         key: subway.key.clone(),
         kind: Kind::Subway,
         node: "subway".into(),
+        detail_zoom: None,
         origin: subway.origin,
         bounds: subway.bounds,
         payloads,
@@ -2672,6 +2693,7 @@ fn node_specs(node: &NodePage) -> Vec<ResourceSpec> {
             key: t.key.clone(),
             kind: Kind::Terrain,
             node: node.key.clone(),
+            detail_zoom: None,
             origin: node.origin,
             bounds: node.bounds,
             payloads: vec![
@@ -2702,6 +2724,7 @@ fn node_specs(node: &NodePage) -> Vec<ResourceSpec> {
             key: o.key.clone(),
             kind: Kind::Overview,
             node: node.key.clone(),
+            detail_zoom: o.detail_zoom,
             origin: o.origin,
             bounds: o.bounds,
             payloads,
@@ -2717,6 +2740,7 @@ fn node_specs(node: &NodePage) -> Vec<ResourceSpec> {
             key: d.key.clone(),
             kind: Kind::Detail,
             node: node.key.clone(),
+            detail_zoom: None,
             origin: d.origin,
             bounds: d.bounds,
             payloads: vec![payload("mesh", &d.mesh), payload("metadata", &d.metadata)],
@@ -3460,16 +3484,33 @@ mod tests {
         let n = footprint_page(7, 112, 50, false, costs);
         runtime.register_node_json(&n.to_string()).unwrap();
         ready_node(&mut runtime, "7/112/50");
-        let key = "overview:7/112/50:0";
+        ready_footprint(&mut runtime, "overview:7/112/50:0", costs);
+        let spec = runtime.resources["terrain:7/112/50"].spec.clone();
+        runtime
+            .register_ground(
+                &spec.key,
+                &spec.origin,
+                &spec.bounds,
+                vec![0.; 129 * 129],
+                vec![1; 129 * 129],
+            )
+            .unwrap();
+        let v = view(s["bounds"].clone(), 7.);
+        plan(&mut runtime, &v);
+        (runtime, n, v)
+    }
+
+    fn ready_footprint(runtime: &mut KoreaRuntime, key: &str, costs: &[u32]) {
         assert!(runtime.reserve_group(&[key.into()], "test-footprint"));
         let spec = runtime.resources[key].spec.clone();
         runtime
             .mark_resource_ready(key, spec.cpu as f64, spec.gpu as f64)
             .unwrap();
         let (mut metadata, packed) = {
-            let (json, packed) = candidates(&mut runtime, costs.len(), false);
+            let (json, packed) = candidates(runtime, costs.len(), false);
             (serde_json::from_str::<Value>(&json).unwrap(), packed)
         };
+        metadata["key"] = json!(key);
         let mut offset = 0;
         for (i, cost) in costs.iter().enumerate() {
             let meta = &mut metadata["buildings"][i];
@@ -3486,19 +3527,6 @@ mod tests {
         runtime
             .register_candidates_json(&metadata.to_string(), &packed)
             .unwrap();
-        let spec = runtime.resources["terrain:7/112/50"].spec.clone();
-        runtime
-            .register_ground(
-                &spec.key,
-                &spec.origin,
-                &spec.bounds,
-                vec![0.; 129 * 129],
-                vec![1; 129 * 129],
-            )
-            .unwrap();
-        let v = view(s["bounds"].clone(), 7.);
-        plan(&mut runtime, &v);
-        (runtime, n, v)
     }
 
     fn wall_error_view(v: &str, pixels: f64) -> String {
@@ -3663,6 +3691,64 @@ mod tests {
                     && r.spec.node.starts_with("8/"))
                 .count()
                 <= 1
+        );
+    }
+
+    #[test]
+    fn supplemental_footprints_reuse_terrain_and_replace_only_matching_ids_at_detail_zoom() {
+        const BASE: &str = "overview:7/112/50:0";
+        const DETAIL: &str = "overview:13/7168/3200:0";
+        const TERRAIN: &str = "terrain:7/112/50";
+        let mut runtime = KoreaRuntime::new();
+        let s = stub(7, 112, 50);
+        let mut root: Value = serde_json::from_str(&manifest(vec![s.clone()])).unwrap();
+        root["buildingRepresentation"] = json!(FOOTPRINT_REPRESENTATION);
+        runtime.register_manifest_json(&root.to_string()).unwrap();
+        let mut node = footprint_page(7, 112, 50, false, &[30, 30]);
+        let mut detail = footprint_page(7, 112, 50, false, &[30])["overview"][0].clone();
+        detail["key"] = json!(DETAIL);
+        detail["detailZoom"] = json!(14);
+        node["overview"].as_array_mut().unwrap().push(detail);
+        assert!(runtime.register_node_json(&node.to_string()).is_err());
+        node["overview"][1]["detailZoom"] = json!(13);
+        runtime.register_node_json(&node.to_string()).unwrap();
+        ready_node(&mut runtime, "7/112/50");
+        ready_footprint(&mut runtime, BASE, &[30, 30]);
+
+        let wide = view(s["bounds"].clone(), 12.99);
+        let close = view(s["bounds"].clone(), 13.);
+        let p = plan(&mut runtime, &wide);
+        assert_eq!(p["renderResources"], json!([BASE, TERRAIN]));
+        assert!(p["requests"].as_array().unwrap().is_empty());
+        assert_eq!(runtime.resources[DETAIL].state, State::Dormant);
+        let p = plan(&mut runtime, &close);
+        assert_eq!(p["renderResources"], json!([BASE, TERRAIN]));
+        assert_eq!(p["requests"][0]["key"], DETAIL);
+
+        ready_footprint(&mut runtime, DETAIL, &[30]);
+        runtime.toggle_selection("way/00000").unwrap();
+        let p = plan(&mut runtime, &close);
+        assert_eq!(p["renderNodes"], json!(["7/112/50"]));
+        assert_eq!(p["renderResources"], json!([DETAIL, BASE, TERRAIN]));
+        let a: Value =
+            serde_json::from_str(&runtime.admit_overview_json(&close, 6.).unwrap()).unwrap();
+        assert_eq!(a["count"], 2);
+        assert_eq!(a["chunks"][0]["key"], DETAIL);
+        assert_eq!(a["chunks"][0]["globalIds"], json!(["way/00000"]));
+        assert_eq!(a["chunks"][0]["roofOnly"], json!([false]));
+        assert_eq!(a["chunks"][1]["globalIds"], json!(["way/00001"]));
+
+        let mut flat: Value = serde_json::from_str(&close).unwrap();
+        flat["ground"] = json!(false);
+        let p = plan(&mut runtime, &flat.to_string());
+        assert_eq!(p["renderResources"], json!([DETAIL, BASE]));
+        let p = plan(&mut runtime, &wide);
+        assert_eq!(p["renderResources"], json!([BASE, TERRAIN]));
+        let a: Value =
+            serde_json::from_str(&runtime.admit_overview_json(&wide, 6.).unwrap()).unwrap();
+        assert_eq!(
+            a["chunks"][0]["globalIds"],
+            json!(["way/00000", "way/00001"])
         );
     }
 

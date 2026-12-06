@@ -96,14 +96,21 @@ class NationalPackageTest(unittest.TestCase):
             overview = []
             if building is not None:
                 meta = f"overview/{key}-0.json.gz"
-                raw = json.dumps({"buildings": [{"globalId": f"way/{building}"}]}).encode()
+                raw = json.dumps(dict(formatVersion=2, buildingRepresentation="footprint-v3",
+                                      key=f"overview:{key}:0", origin=origin,
+                                      sourceSlots={f"way/{building}": 1}, buildings=[dict(
+                                          globalId=f"way/{building}", sourceSlot=1, source="unknown",
+                                          name="신규 빌라", bounds=bounds, footprintSha256="a" * 64,
+                                          terrainKeys=[], detailPieceKeys=[],
+                                          vertexRange=[0, 12], indexRange=[0, 24])])).encode()
                 compressed = gzip.compress(raw, mtime=0)
                 path = root / meta
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes(compressed)
-                overview = [{"metadata": dict(url=meta, byteLength=len(raw), compressedByteLength=len(compressed),
-                                              sha256=hashlib.sha256(compressed).hexdigest(),
-                                              uncompressedSha256=hashlib.sha256(raw).hexdigest())}]
+                overview = [dict(key=f"overview:{key}:0", instanceCount=1, origin=origin, bounds=bounds,
+                                 metadata=dict(url=meta, byteLength=len(raw), compressedByteLength=len(compressed),
+                                               sha256=hashlib.sha256(compressed).hexdigest(),
+                                               uncompressedSha256=hashlib.sha256(raw).hexdigest()))]
             relpath = f"nodes/{key}.json"
             node_path = root / relpath
             node_path.parent.mkdir(parents=True, exist_ok=True)
@@ -120,8 +127,13 @@ class NationalPackageTest(unittest.TestCase):
             shift = 12 - z
             branch = [page(z, 3492 >> shift, 1589 >> shift, children=branch, building=1 if z == 12 else None)]
         branch.append(page(7, 108, 49, building=5))
+        other = [page(13, 7048, 3192, building=6)] if detail else []
+        for z in range(12 if detail else 11, 6, -1):
+            shift = 13 - z
+            other = [page(z, 7048 >> shift, 3192 >> shift, children=other)]
+        branch.extend(other)
         (root / "manifest.json").write_text(json.dumps(dict(datasetId=dataset, roots=branch, rootZoom=7, leafZoom=13,
-             sourcesUrl="sources.json", canonicalBuildings=5 if detail else 2, buildingRepresentation="footprint-v3")))
+             sourcesUrl="sources.json", canonicalBuildings=6 if detail else 2, buildingRepresentation="footprint-v3")))
         (root / "sources.json").write_text(json.dumps(dict(snapshot=public_metro.OSM_SNAPSHOT, files=[dict(
             file=public_metro.OSM_FILE, sha256=public_metro.OSM_SHA256)])))
 
@@ -140,20 +152,38 @@ class NationalPackageTest(unittest.TestCase):
         self.assertFalse((dataset_root / "subway").exists())
         self.assertFalse((dataset_root / "station-catalog.json").exists())
 
-    def test_default_lite_refines_gunpo_without_replacing_other_footprints(self):
+    def test_default_lite_adds_national_footprints_and_preserves_gunpo_terrain(self):
         self.write_refinement_dataset(self.lite_source, package.LITE_DATASET, detail=False)
         self.write_refinement_dataset(self.full_source, package.FULL_DATASET, detail=True)
         self.package()
-        self.assert_selected(package.REFINED_LITE_DATASET)
-        bundled = self.root / "out/data/korea" / package.REFINED_LITE_DATASET
+        self.assert_selected(package.NATIONAL_LITE_DATASET)
+        bundled = self.root / "out/data/korea" / package.NATIONAL_LITE_DATASET
         manifest = json.loads((bundled / "manifest.json").read_bytes())
         self.assertEqual(manifest["derivedFromDatasetId"], package.LITE_DATASET)
-        self.assertEqual(manifest["canonicalBuildings"], 5)
+        self.assertEqual(manifest["canonicalBuildings"], 6)
         self.assertIn("군포 금정", manifest["previewCoverage"]["regions"])
         self.assert_no_subway(bundled)
         coverage = json.loads(gzip.decompress((bundled / "coverage.json.gz").read_bytes()))
-        self.assertEqual(coverage["datasetId"], package.REFINED_LITE_DATASET)
+        self.assertEqual(coverage["datasetId"], package.NATIONAL_LITE_DATASET)
         self.assertIn([13, 6984, 3178, 1], coverage["tiles"])
+        self.assertIn([13, 7048, 3192, 1], coverage["tiles"])
+        # A second region is discovered from the donor, with no new terrain page.
+        self.assertFalse((bundled / "nodes/13/7048/3192.json").exists())
+        other = json.loads((bundled / "nodes/11/1762/798.json").read_bytes())
+        self.assertEqual(other["children"], [])
+        self.assertIsNone(other["terrain"])
+        chunk, = other["overview"]
+        self.assertEqual(chunk["detailZoom"], 13)
+        self.assertEqual(chunk["key"], "overview:13/7048/3192:0")
+        packed = (bundled / chunk["metadata"]["url"]).read_bytes()
+        self.assertEqual(hashlib.sha256(packed).hexdigest(), chunk["metadata"]["sha256"])
+        metadata = json.loads(gzip.decompress(packed))
+        self.assertNotIn("sourceSlots", metadata)
+        footprint, = metadata["buildings"]
+        self.assertEqual((footprint["globalId"], footprint["name"], footprint["source"]),
+                         ("way/6", "신규 빌라", "unknown"))
+        self.assertEqual(footprint["vertexRange"], [0, 12])
+        self.assertNotIn("footprintSha256", footprint)
         parent = json.loads((bundled / "nodes/12/3492/1589.json").read_bytes())
         self.assertEqual(len(parent["children"]), 4)
         for stub in parent["children"]:
@@ -166,7 +196,7 @@ class NationalPackageTest(unittest.TestCase):
             self.assertEqual((bundled / metadata).read_bytes(), (self.full_source / donor_metadata).read_bytes())
         outside = "nodes/7/108/49.json"
         before = json.loads((self.lite_source / outside).read_bytes())
-        before["datasetId"] = package.REFINED_LITE_DATASET
+        before["datasetId"] = package.NATIONAL_LITE_DATASET
         self.assertEqual(json.loads((bundled / outside).read_bytes()), before)
         self.assertEqual((bundled / "overview/7/108/49-0.json.gz").read_bytes(),
                          (self.lite_source / "overview/7/108/49-0.json.gz").read_bytes())
@@ -175,6 +205,13 @@ class NationalPackageTest(unittest.TestCase):
         previous = (bundled / "files.json").read_bytes()
         self.package_lite("--refinement-source", str(self.full_source))
         self.assertEqual((bundled / "files.json").read_bytes(), previous)
+        donor_metadata_path = self.full_source / "overview/13/7048/3192-0.json.gz"
+        donor_metadata_bytes = donor_metadata_path.read_bytes()
+        donor_metadata_path.write_bytes(donor_metadata_bytes[:-1])
+        with self.assertRaisesRegex(ValueError, "Refinement metadata integrity mismatch"):
+            self.package()
+        self.assertEqual((bundled / "files.json").read_bytes(), previous)
+        donor_metadata_path.write_bytes(donor_metadata_bytes)
         collision = self.lite_source / "refinement/gunpo/overview/13/6984/3178-0.json.gz"
         collision.parent.mkdir(parents=True)
         collision.write_bytes(b"unrelated file")
@@ -186,6 +223,8 @@ class NationalPackageTest(unittest.TestCase):
             self.package()
         self.assertEqual((bundled / "files.json").read_bytes(), previous)
         self.package("--site-only", "--data-base", self.data_base)
+        self.assert_selected(package.NATIONAL_LITE_DATASET)
+        self.package("--site-only", "--dataset", package.REFINED_LITE_DATASET, "--data-base", self.data_base)
         self.assert_selected(package.REFINED_LITE_DATASET)
 
     def test_legacy_lite_layouts_and_failed_replacement(self):

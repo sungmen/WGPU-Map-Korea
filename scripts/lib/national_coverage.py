@@ -14,20 +14,43 @@ NODE_KEY = re.compile(r"(7|8|9|10|11|12|13)/([0-9]{1,4})/([0-9]{1,4})")
 LOCAL_NODE_PATH = re.compile(r"nodes/[0-9]+/[0-9]+/[0-9]+\.json")
 
 
-def coverage_record(key, page):
-    """Return tile coordinates and a mask, independently of renderer readiness."""
+def coverage_coordinates(key):
     match = NODE_KEY.fullmatch(key)
     if match is None:
         raise ValueError(f"Invalid coverage tile key: {key}")
     z, x, y = (int(part) for part in match.groups())
     if x >= 2 ** z or y >= 2 ** z:
         raise ValueError(f"Coverage tile is outside Web Mercator: {key}")
-    if not isinstance(page.get("overview", []), list) or not isinstance(page.get("details", []), list):
+    return z, x, y
+
+
+def coverage_records(key, page):
+    """Yield coverage for the terrain owner and each attached footprint tile."""
+    z, x, y = coverage_coordinates(key)
+    overview, details, terrain = page.get("overview", []), page.get("details", []), page.get("terrain")
+    if not isinstance(overview, list) or not isinstance(details, list):
         raise ValueError(f"Invalid building coverage descriptors: {key}")
-    if page.get("terrain") is not None and not isinstance(page["terrain"], dict):
+    if terrain is not None and not isinstance(terrain, dict):
         raise ValueError(f"Invalid terrain coverage descriptor: {key}")
-    mask = bool(page.get("overview") or page.get("details")) + 2 * bool(page.get("terrain"))
-    return (z, x, y, mask) if mask else None
+
+    mask = 2 * bool(terrain) | bool(details)
+    attached = set()
+    for chunk in overview:
+        if "detailZoom" not in chunk:
+            mask |= 1
+            continue
+        match = re.fullmatch(r"overview:(.+):[0-9]+", chunk["key"])
+        if not match:
+            raise ValueError(f"Invalid footprint coverage descriptor: {key}")
+        detail_z, detail_x, detail_y = coverage_coordinates(match[1])
+        shift = detail_z - z
+        if (shift <= 0 or detail_z != chunk["detailZoom"]
+                or detail_x >> shift != x or detail_y >> shift != y):
+            raise ValueError(f"Footprint coverage is outside its terrain owner: {key}")
+        attached.add((detail_z, detail_x, detail_y, 1))
+    if mask:
+        yield z, x, y, mask
+    yield from sorted(attached)
 
 
 def encode_coverage(manifest, records):
@@ -70,7 +93,6 @@ def local_coverage(dataset, manifest):
         page = json.loads(raw)
         if page["datasetId"] != manifest["datasetId"] or page["key"] != key:
             raise ValueError(f"Preview coverage page does not match manifest: {path}")
-        if (record := coverage_record(key, page)) is not None:
-            records.append(record)
+        records.extend(coverage_records(key, page))
         pending.extend(page["children"])
     return encode_coverage(manifest, records)
