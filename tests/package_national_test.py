@@ -82,6 +82,49 @@ class NationalPackageTest(unittest.TestCase):
         with patch.object(package, "ROOT", self.root), patch.object(sys, "argv", ["package", *opts]):
             package.main()
 
+    def package_lite(self, *opts):
+        self.package("--source", str(self.lite_source), *opts)
+
+    def write_refinement_dataset(self, root, dataset, *, detail):
+        root.mkdir(parents=True)
+
+        def page(z, x, y, *, children=(), building=None):
+            key = f"{z}/{x}/{y}"
+            west, north, east, south = [value / 2 ** z for value in (x, y, x + 1, y + 1)]
+            origin = [west, 0, north]
+            bounds = [west, north, east, south]
+            overview = []
+            if building is not None:
+                meta = f"overview/{key}-0.json.gz"
+                raw = json.dumps({"buildings": [{"globalId": f"way/{building}"}]}).encode()
+                compressed = gzip.compress(raw, mtime=0)
+                path = root / meta
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(compressed)
+                overview = [{"metadata": dict(url=meta, byteLength=len(raw), compressedByteLength=len(compressed),
+                                              sha256=hashlib.sha256(compressed).hexdigest(),
+                                              uncompressedSha256=hashlib.sha256(raw).hexdigest())}]
+            relpath = f"nodes/{key}.json"
+            node_path = root / relpath
+            node_path.parent.mkdir(parents=True, exist_ok=True)
+            raw = json.dumps(dict(key=key, datasetId=dataset, buildingRepresentation="footprint-v3",
+                                  children=list(children), origin=origin, bounds=bounds,
+                                  terrain=None, details=[], overview=overview)).encode()
+            node_path.write_bytes(raw)
+            return dict(key=key, origin=origin, bounds=bounds, url=relpath, pageBytes=len(raw),
+                        pageSha256=hashlib.sha256(raw).hexdigest())
+
+        branch = [page(13, x, y, building=i) for i, (x, y) in enumerate(
+            ((x, y) for x in (6984, 6985) for y in (3178, 3179)), 1)] if detail else []
+        for z in range(12, 6, -1):
+            shift = 12 - z
+            branch = [page(z, 3492 >> shift, 1589 >> shift, children=branch, building=1 if z == 12 else None)]
+        branch.append(page(7, 108, 49, building=5))
+        (root / "manifest.json").write_text(json.dumps(dict(datasetId=dataset, roots=branch, rootZoom=7, leafZoom=13,
+             sourcesUrl="sources.json", canonicalBuildings=5 if detail else 2, buildingRepresentation="footprint-v3")))
+        (root / "sources.json").write_text(json.dumps(dict(snapshot=public_metro.OSM_SNAPSHOT, files=[dict(
+            file=public_metro.OSM_FILE, sha256=public_metro.OSM_SHA256)])))
+
     def assert_selected(self, dataset):
         config = self.config.read_text()
         self.assertIn(f"deployment.defaultDataset = {json.dumps(dataset)};", config)
@@ -97,9 +140,57 @@ class NationalPackageTest(unittest.TestCase):
         self.assertFalse((dataset_root / "subway").exists())
         self.assertFalse((dataset_root / "station-catalog.json").exists())
 
-    def test_lite_default_layouts_and_failed_replacement(self):
-        self.write_dataset(self.lite_source, package.LITE_DATASET)
+    def test_default_lite_refines_gunpo_without_replacing_other_footprints(self):
+        self.write_refinement_dataset(self.lite_source, package.LITE_DATASET, detail=False)
+        self.write_refinement_dataset(self.full_source, package.FULL_DATASET, detail=True)
         self.package()
+        self.assert_selected(package.REFINED_LITE_DATASET)
+        bundled = self.root / "out/data/korea" / package.REFINED_LITE_DATASET
+        manifest = json.loads((bundled / "manifest.json").read_bytes())
+        self.assertEqual(manifest["derivedFromDatasetId"], package.LITE_DATASET)
+        self.assertEqual(manifest["canonicalBuildings"], 5)
+        self.assertIn("군포 금정", manifest["previewCoverage"]["regions"])
+        self.assert_no_subway(bundled)
+        coverage = json.loads(gzip.decompress((bundled / "coverage.json.gz").read_bytes()))
+        self.assertEqual(coverage["datasetId"], package.REFINED_LITE_DATASET)
+        self.assertIn([13, 6984, 3178, 1], coverage["tiles"])
+        parent = json.loads((bundled / "nodes/12/3492/1589.json").read_bytes())
+        self.assertEqual(len(parent["children"]), 4)
+        for stub in parent["children"]:
+            raw = (bundled / stub["url"]).read_bytes()
+            self.assertEqual((len(raw), hashlib.sha256(raw).hexdigest()), (stub["pageBytes"], stub["pageSha256"]))
+            donor_page = json.loads((self.full_source / stub["url"]).read_bytes())
+            donor_metadata = donor_page["overview"][0]["metadata"]["url"]
+            metadata = json.loads(raw)["overview"][0]["metadata"]["url"]
+            self.assertTrue(metadata.startswith("refinement/gunpo/"))
+            self.assertEqual((bundled / metadata).read_bytes(), (self.full_source / donor_metadata).read_bytes())
+        outside = "nodes/7/108/49.json"
+        before = json.loads((self.lite_source / outside).read_bytes())
+        before["datasetId"] = package.REFINED_LITE_DATASET
+        self.assertEqual(json.loads((bundled / outside).read_bytes()), before)
+        self.assertEqual((bundled / "overview/7/108/49-0.json.gz").read_bytes(),
+                         (self.lite_source / "overview/7/108/49-0.json.gz").read_bytes())
+        self.assertFalse(json.loads((self.lite_source / "nodes/12/3492/1589.json").read_bytes())["children"])
+
+        previous = (bundled / "files.json").read_bytes()
+        self.package_lite("--refinement-source", str(self.full_source))
+        self.assertEqual((bundled / "files.json").read_bytes(), previous)
+        collision = self.lite_source / "refinement/gunpo/overview/13/6984/3178-0.json.gz"
+        collision.parent.mkdir(parents=True)
+        collision.write_bytes(b"unrelated file")
+        with self.assertRaisesRegex(ValueError, "conflicts with the base dataset"):
+            self.package()
+        self.assertEqual((bundled / "files.json").read_bytes(), previous)
+        (self.full_source / "sources.json").write_text("{}")
+        with self.assertRaisesRegex(ValueError, "matching source snapshots"):
+            self.package()
+        self.assertEqual((bundled / "files.json").read_bytes(), previous)
+        self.package("--site-only", "--data-base", self.data_base)
+        self.assert_selected(package.REFINED_LITE_DATASET)
+
+    def test_legacy_lite_layouts_and_failed_replacement(self):
+        self.write_dataset(self.lite_source, package.LITE_DATASET)
+        self.package_lite()
         self.assert_selected(package.LITE_DATASET)
         bundled = self.root / "out/data/korea" / package.LITE_DATASET
         self.assert_no_subway(bundled)
@@ -122,7 +213,7 @@ class NationalPackageTest(unittest.TestCase):
         # Public packaging can also read a legacy manifest whose private files were withheld.
         (self.lite_source / "subway/seoul-0.bin.gz").unlink()
         (self.lite_source / "station-catalog.json").unlink()
-        self.package("--data-base", self.data_base)
+        self.package_lite("--data-base", self.data_base)
         external = self.root / "release-data" / package.LITE_DATASET
         self.assertFalse(bundled.exists())
         self.assert_no_subway(external)
@@ -131,15 +222,15 @@ class NationalPackageTest(unittest.TestCase):
         self.assertIn(self.data_base, self.config.read_text())
         (self.lite_source / "tile.gz").write_bytes(b"broken")
         with self.assertRaisesRegex(ValueError, "integrity"):
-            self.package()
+            self.package_lite()
         (self.lite_source / "tile.gz").unlink()
         with self.assertRaises(FileNotFoundError):
-            self.package()
+            self.package_lite()
         self.assertEqual(self.tile, (external / "tile.gz").read_bytes())
         self.assertIn(self.data_base, self.config.read_text())
 
         (self.lite_source / "manifest.json").unlink()
-        self.package("--site-only", "--data-base", self.data_base)
+        self.package("--site-only", "--dataset", package.LITE_DATASET, "--data-base", self.data_base)
         self.assertFalse(bundled.exists())
         self.assertEqual(self.tile, (external / "tile.gz").read_bytes())
         self.assert_selected(package.LITE_DATASET)
@@ -149,13 +240,13 @@ class NationalPackageTest(unittest.TestCase):
         asset.unlink()
         asset.symlink_to(self.lite_source / "root.json")
         with self.assertRaisesRegex(ValueError, "Invalid site asset"):
-            self.package("--site-only", "--data-base", self.data_base)
+            self.package("--site-only", "--dataset", package.LITE_DATASET, "--data-base", self.data_base)
         self.assertIn(self.data_base, self.config.read_text())
 
     def test_rejects_corrupt_or_oversized_data_before_replacing_site(self):
         source = self.lite_source
         self.write_dataset(source, package.LITE_DATASET)
-        self.package()
+        self.package_lite()
         bundled = self.root / "out/data/korea" / package.LITE_DATASET
         raw_root = (source / "root.json").read_bytes()
         raw_manifest = (source / "manifest.json").read_bytes()
@@ -191,7 +282,7 @@ class NationalPackageTest(unittest.TestCase):
                 (source / "manifest.json").write_text(json.dumps(manifest))
 
                 with self.assertRaisesRegex(ValueError, message):
-                    self.package()
+                    self.package_lite()
                 self.assertEqual((bundled / "tile.gz").read_bytes(), self.tile)
 
     def test_generated_dataset_paths_are_reserved(self):
@@ -202,7 +293,7 @@ class NationalPackageTest(unittest.TestCase):
         manifest.update(coverage={"url": package.COVERAGE_PATH}, licenseUrl="old-license.txt", filesUrl="old-files.json")
         manifest_path.write_text(json.dumps(manifest))
         (source / package.COVERAGE_PATH).write_bytes(self.tile)
-        self.package()
+        self.package_lite()
 
         bundled = self.root / "out/data/korea" / package.LITE_DATASET
         published_manifest = (bundled / "manifest.json").read_bytes()
@@ -221,7 +312,7 @@ class NationalPackageTest(unittest.TestCase):
         root = dict(manifest["roots"][0], pageBytes=len(raw), pageSha256=hashlib.sha256(raw).hexdigest())
         manifest_path.write_text(json.dumps(dict(manifest, roots=[root])))
         with self.assertRaisesRegex(ValueError, "conflicts with generated metadata"):
-            self.package()
+            self.package_lite()
         self.assertEqual((bundled / "manifest.json").read_bytes(), published_manifest)
 
         root_path.write_bytes(raw_root)
@@ -232,7 +323,7 @@ class NationalPackageTest(unittest.TestCase):
             with self.subTest(path=path):
                 manifest_path.write_text(json.dumps(dict(manifest, sourcesUrl=path)))
                 with self.assertRaisesRegex(ValueError, "conflicts with generated metadata"):
-                    self.package()
+                    self.package_lite()
                 self.assertEqual((bundled / "manifest.json").read_bytes(), published_manifest)
 
     def metro_geojson(self):
@@ -278,7 +369,7 @@ class NationalPackageTest(unittest.TestCase):
                           sha256=hashlib.sha256(raw).hexdigest(), licensePath=f"../{relative}/DATA-LICENSE.txt")
         config = f"deployment.metro = {json.dumps(descriptor)};"
 
-        self.package("--metro", str(path))
+        self.package_lite("--metro", str(path))
         self.assertIn(config, self.config.read_text())
         self.assertEqual((metro / "network.geojson").read_bytes(), raw)
         notice = (metro / "DATA-LICENSE.txt").read_text()
@@ -295,14 +386,14 @@ class NationalPackageTest(unittest.TestCase):
         self.assertEqual((metro / "network.geojson").read_bytes(), raw)
         self.assertFalse(buildings.exists())
 
-        self.package()
+        self.package_lite()
         self.assertIn("deployment.metro = null;", self.config.read_text())
         self.assertFalse(metro.exists())
 
     def test_public_metro_rejects_invalid_data_before_replacing_the_site(self):
         self.write_dataset(self.lite_source, package.LITE_DATASET)
         self.write_building_provenance(public_metro.OSM_SHA256)
-        self.package()
+        self.package_lite()
         previous = self.config.read_bytes()
         data = self.metro_geojson()
         path = self.root / "metro-input.geojson"
@@ -310,7 +401,7 @@ class NationalPackageTest(unittest.TestCase):
         def rejects(message):
             stderr = io.StringIO()
             with contextlib.redirect_stderr(stderr), self.assertRaises(SystemExit) as error:
-                self.package("--metro", str(path))
+                self.package_lite("--metro", str(path))
             self.assertEqual(error.exception.code, 2)
             self.assertIn(message, stderr.getvalue())
             self.assertEqual(self.config.read_bytes(), previous)
@@ -344,7 +435,7 @@ class NationalPackageTest(unittest.TestCase):
 
     def test_output_manifest_keeps_browser_size_limit(self):
         self.write_dataset(self.lite_source, package.LITE_DATASET)
-        self.package()
+        self.package_lite()
         manifest_path = self.lite_source / "manifest.json"
         manifest = json.loads(manifest_path.read_bytes())
         manifest["padding"] = ""
@@ -353,7 +444,7 @@ class NationalPackageTest(unittest.TestCase):
         manifest_path.write_text(json.dumps(manifest, separators=(",", ":")))
 
         with self.assertRaisesRegex(ValueError, "Packaged dataset manifest exceeds its size limit"):
-            self.package()
+            self.package_lite()
         bundled = self.root / "out/data/korea" / package.LITE_DATASET
         self.assertNotIn("padding", json.loads((bundled / "manifest.json").read_bytes()))
 
@@ -390,7 +481,7 @@ class NationalPackageTest(unittest.TestCase):
 
     def test_rejects_reused_page_urls_and_duplicate_node_keys(self):
         self.write_dataset(self.lite_source, package.LITE_DATASET)
-        self.package()
+        self.package_lite()
         previous = self.config.read_bytes()
         manifest_path = self.lite_source / "manifest.json"
         manifest = json.loads(manifest_path.read_bytes())
@@ -401,13 +492,13 @@ class NationalPackageTest(unittest.TestCase):
                 manifest["roots"] = [dict(root, key=key), root]
                 manifest_path.write_text(json.dumps(manifest))
                 with self.assertRaisesRegex(ValueError, error):
-                    self.package("--data-base", self.data_base)
+                    self.package_lite("--data-base", self.data_base)
                 self.assertEqual(self.config.read_bytes(), previous)
                 self.assertFalse((self.root / "release-data").exists())
 
     def test_rejects_public_references_to_private_subway_files(self):
         self.write_dataset(self.lite_source, package.LITE_DATASET)
-        self.package()
+        self.package_lite()
         manifest_path = self.lite_source / "manifest.json"
         manifest = json.loads(manifest_path.read_bytes())
         alias = self.lite_source / "alias.json"
@@ -416,7 +507,7 @@ class NationalPackageTest(unittest.TestCase):
             with self.subTest(path=path):
                 manifest_path.write_text(json.dumps(dict(manifest, sourcesUrl=path)))
                 with self.assertRaisesRegex(ValueError, "Subway"):
-                    self.package("--data-base", self.data_base)
+                    self.package_lite("--data-base", self.data_base)
                 self.assert_no_subway(self.root / "out/data/korea" / package.LITE_DATASET)
                 self.assertFalse((self.root / "release-data").exists())
 
@@ -426,7 +517,7 @@ class NationalPackageTest(unittest.TestCase):
         compressed = gzip.compress(raw, mtime=0)
         sidecar = self.lite_source / package.APARTMENT_IDS
         sidecar.write_bytes(compressed)
-        self.package()
+        self.package_lite()
         bundled = self.root / "out/data/korea" / package.LITE_DATASET
         manifest = json.loads((bundled / "manifest.json").read_bytes())
         self.assertEqual(manifest["apartmentIds"], dict(url=package.APARTMENT_IDS, byteLength=len(raw),
@@ -438,14 +529,14 @@ class NationalPackageTest(unittest.TestCase):
         self.assertEqual((bundled / package.APARTMENT_IDS).read_bytes(), compressed)
         sidecar.write_bytes(gzip.compress(b'{"way":[2,1],"relation":[]}'))
         with self.assertRaisesRegex(ValueError, "sorted"):
-            self.package()
+            self.package_lite()
         self.assertEqual((bundled / package.APARTMENT_IDS).read_bytes(), compressed)
         manifest_path = self.lite_source / "manifest.json"
         input_manifest = json.loads(manifest_path.read_bytes())
         input_manifest["apartmentIds"] = manifest["apartmentIds"]
         manifest_path.write_text(json.dumps(input_manifest))
         sidecar.unlink()
-        self.package()
+        self.package_lite()
         self.assertNotIn("apartmentIds", json.loads((bundled / "manifest.json").read_bytes()))
         self.assertFalse((bundled / package.APARTMENT_IDS).exists())
 
@@ -472,7 +563,7 @@ class NationalPackageTest(unittest.TestCase):
 
         url = index([["building", "way/1", "시청", 127, 37, "세종대로 110"],
                      ["address", "way/1", "세종대로 110", 127, 37, "서울"]])
-        self.package()
+        self.package_lite()
         bundled = self.root / "out/data/korea" / package.LITE_DATASET
         manifest = json.loads((bundled / "manifest.json").read_bytes())
         files = {entry["url"] for entry in json.loads((bundled / "files.json").read_bytes())["files"]}
@@ -483,7 +574,7 @@ class NationalPackageTest(unittest.TestCase):
 
         index([["station", "node/1", "시청", 127, 37, "수도권 전철"]])
         with self.assertRaisesRegex(ValueError, "Invalid public search record"):
-            self.package()
+            self.package_lite()
         self.assertTrue((bundled / url).is_file())
 
     def test_shared_search_merges_pois_and_packages_one_catalog_for_both_releases(self):
@@ -523,7 +614,7 @@ class NationalPackageTest(unittest.TestCase):
         out = self.root / "out"
         site_indexes = out / public_search.SHARED_SEARCH_PATH / public_search.SEARCH_INDEX
         config = f'deployment.searchBase = "../{public_search.SHARED_SEARCH_PATH}/";'
-        self.package("--search-source", str(shared))
+        self.package_lite("--search-source", str(shared))
         self.assertEqual(site_indexes.read_bytes(), combined)
         self.assertIn(config, self.config.read_text())
         notice = (out / public_search.SHARED_SEARCH_PATH / "DATA-LICENSE.txt").read_text()
@@ -641,7 +732,7 @@ class NationalPackageTest(unittest.TestCase):
 
     def test_interrupted_install_restores_both_previous_directories(self):
         self.write_dataset(self.lite_source, package.LITE_DATASET)
-        self.package("--data-base", self.data_base)
+        self.package_lite("--data-base", self.data_base)
         previous = self.config.read_bytes()
         existing = self.root / "release-data/previous"
         existing.write_text("retained")
@@ -654,7 +745,7 @@ class NationalPackageTest(unittest.TestCase):
             return result
 
         with patch.object(Path, "rename", interrupt_after_install), self.assertRaises(KeyboardInterrupt):
-            self.package("--data-base", "https://example.org/other/")
+            self.package_lite("--data-base", "https://example.org/other/")
 
         self.assertEqual(self.config.read_bytes(), previous)
         self.assertEqual(existing.read_text(), "retained")

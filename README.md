@@ -2,7 +2,7 @@
 
 국내 지형·건물을 웹에서 탐색하는 지도다. 전국 도시철도는 OSM 자료를 별도로 패키징해 함께 표시할 수 있다. 배경은 MapLibre, 입체 형상은 Rust/wgpu와 WebAssembly로 그린다. 루트 주소는 `/beta_3/`로 이동한다.
 
-지형은 Copernicus GLO-30 DSM에서 추정한 지면이다. 전국 상세판의 건물 1,360,400개는 2026-10-09 OpenStreetMap 스냅샷의 외곽선·안뜰을 사용한다. 화면에 맞는 타일만 불러와 카메라에 따라 지붕과 입체 형상을 고른다. 높이는 OSM 높이 태그와 층수×3m를 우선 사용한다. 두 정보가 모두 없는 외곽선은 아파트 50m, 일반 건물 12m의 추정 모형으로 그리며 선택창에는 “데이터 없음”을 표시한다. 서울 지하철의 높이는 역 심도와 지면을 바탕으로 연결한 근사값이다.
+지형은 Copernicus GLO-30 DSM에서 추정한 지면이다. 전국 상세판의 건물 1,360,400개는 2026-10-09 OpenStreetMap 스냅샷의 외곽선·안뜰을 사용한다. 화면에 맞는 타일만 불러와 카메라에 따라 지붕과 입체 형상을 고른다. 높이는 OSM 높이 태그와 층수×3m를 우선 사용한다. 두 정보가 모두 없으면 지도 외곽선을 유지하고 아파트는 50m, 빌라·연립과 일반 건물은 12m 높이의 모형으로 그린다. 선택창에는 실제 높이와 크기를 “데이터 없음”으로 표시하고 지도 외곽선 면적을 안내한다. 서울 지하철의 높이는 역 심도와 지면을 바탕으로 연결한 근사값이다.
 
 - [전국 외곽선 및 데이터 계약](KOREA_FOOTPRINT_IMPLEMENTATION.md)
 - [데이터 생성·검증](tools/data-prep/README.md)
@@ -76,7 +76,7 @@ python3 scripts/preview-national.py --out out \
 
 ## 배포
 
-기본 패키지는 전국 기본 지도와 서울·부산·제주 상세 지도(건물 482,632개)를 포함하며, 압축 해제 기준 약 658MB다. 기본 데이터 위치는 `.local-data/pages-size-2026-11-25/site/data/korea/korea-261009-pages-shared-v1/`이다. 경량 데이터를 다른 곳에 보관했다면 패키징 명령에 `--source <데이터 폴더>`를 추가한다. macOS 또는 Linux의 Python 3.9 이상과 Rust 표준 라이브러리 고지(`rustup component add rust-docs`)가 필요하다.
+기본 경량 패키지는 전국 기본 지도와 서울·부산·제주·군포 금정 상세 지도(건물 492,590개)를 포함하며, 도시철도와 통합 검색 자료를 함께 넣으면 약 680MB다. 기본 패키징은 `.local-data/pages-size-2026-11-25/site/data/korea/korea-261009-pages-shared-v1/`을 바탕으로 `../data/south-korea/derived/beta_3/korea-261009-footprint-v3/`에서 금정동을 보강한다. 두 자료를 다른 곳에 보관했다면 `--source <경량 기본 자료 폴더>`와 `--refinement-source <같은 OSM 스냅샷의 상세 자료 폴더>`를 사용한다. macOS 또는 Linux의 Python 3.9 이상과 Rust 표준 라이브러리 고지(`rustup component add rust-docs`)가 필요하다.
 
 ```sh
 bash scripts/build.sh
@@ -84,7 +84,7 @@ python3 scripts/package-national.py
 python3 -m http.server --bind 127.0.0.1 --directory out 8094
 ```
 
-[배포본 미리보기](http://127.0.0.1:8094/beta_3/)를 연다. 게시 폴더 `out/`에는 앱과 `data/korea/korea-261009-pages-shared-v1/`이 들어간다. GitHub Pages에 게시할 때는 `out/`의 내용을 게시 브랜치의 루트에 두거나, Actions의 Pages 게시 아티팩트로 `out/`을 지정한다. 패키징은 공개 manifest가 참조하는 노드와 압축 타일의 크기·SHA-256을 검증하며, 누락이나 불일치가 있으면 실패한다.
+[배포본 미리보기](http://127.0.0.1:8094/beta_3/)를 연다. 게시 폴더 `out/`에는 앱과 `data/korea/korea-261009-pages-shared-v2/`가 들어간다. GitHub Pages에 게시할 때는 `out/`의 내용을 게시 브랜치의 루트에 두거나, Actions의 Pages 게시 아티팩트로 `out/`을 지정한다. 패키징은 공개 manifest가 참조하는 노드와 압축 타일의 크기·SHA-256을 검증하며, 누락이나 불일치가 있으면 실패한다.
 
 아파트 유형 파일(`apartment-ids.json.gz`)은 데이터 폴더에 있을 때 함께 게시된다. 해당 OSM 원본으로 생성한 SQLite와 같은 스냅샷의 데이터 폴더를 지정하면 유형 파일이 생성되고 로컬 매니페스트에도 연결된다. 유형을 확인할 수 없는 건물에는 일반 건물 높이를 적용한다.
 
@@ -133,6 +133,8 @@ python3 scripts/package-national.py @.local-data/national-release.args
 이 모드에서는 `out/`를 Pages에, `release-data/`의 **내용**을 지정한 HTTPS 디렉터리에 업로드한다. 데이터 호스트는 지도 사이트 출처의 CORS GET을 허용하고, 목록과 타일 요청에 지정된 URL에서 직접 응답해야 한다. `.gz`는 HTTP `Content-Encoding: gzip` 없이 원본 압축 바이트를 보내야 한다. 앱 호스트는 `.wasm`을 `application/wasm`으로 보낸다. 배포 후 지도 출처 메뉴에서 전체 파일 목록과 데이터 이용 조건을 열 수 있다. `files.json`의 각 `url`은 그 파일 목록 기준 상대 주소다.
 
 데이터가 이미 호스팅되어 있고 화면 코드만 바뀌었다면 같은 운영 설정 파일과 `--site-only`를 함께 전달해 `out/`을 다시 만든다. 이 모드는 전국 지도 타일의 패키징을 건너뛰며, 도시철도와 통합 검색을 함께 배포할 때는 설정에 지정한 원본 파일을 읽는다. 이전에 개별 옵션을 사용했다면 처음 사용한 `--data-base`, `--full`, `--metro`, `--search-source`, `--routing-url`의 옵션과 값을 재패키징에도 전달한다. 특히 통합 검색을 사용해 최초 패키징할 때 지도 데이터 안의 검색 인덱스는 생략되므로 재패키징에도 `--search-source`가 필요하다.
+
+경량 `--site-only`의 기본 버전은 `korea-261009-pages-shared-v2`다. 기존 v1을 호스팅하는 주소를 사용할 때는 `--dataset korea-261009-pages-shared-v1`로 기존 버전을 지정한다.
 
 ```sh
 python3 scripts/package-national.py @.local-data/national-release.args --site-only

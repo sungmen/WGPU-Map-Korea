@@ -11,6 +11,7 @@ import zlib
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from lib.lightweight_refinement import refine_gunpo
 from lib.national_coverage import COVERAGE_PATH, MAX_NODE_BYTES, coverage_record, encode_coverage
 from lib.public_metro import (GEOFABRIK_URL, ODBL_URL, OSM_COPYRIGHT, OSM_FILE, OSM_SHA256, OSM_SNAPSHOT,
                               MetroPackageError, check_building_osm_snapshot, read_public_metro, stage_public_metro)
@@ -19,6 +20,7 @@ from lib.public_search import (BUILDING_TYPES, CATALOG_LIMIT, COMPRESSED_LIMIT, 
 
 ROOT = Path(__file__).resolve().parents[1]
 LITE_DATASET = "korea-261009-pages-shared-v1"
+REFINED_LITE_DATASET = "korea-261009-pages-shared-v2"
 FULL_DATASET = "korea-261009-footprint-v3"
 MANIFEST_PATH = "manifest.json"
 DATA_LICENSE_PATH = "DATA-LICENSE.txt"
@@ -98,7 +100,8 @@ def stage_shared_search(source, site):
     return f"../{SHARED_SEARCH_PATH}/"
 
 
-def package_data(source, data_root, expected_dataset, *, with_public_metro=False, with_shared_search=False):
+def package_data(source, data_root, expected_dataset, *, with_public_metro=False, with_shared_search=False,
+                 refinement_source=None):
     source = source.resolve(strict=True)
     with (source / MANIFEST_PATH).open("rb") as stream:
         raw_manifest = stream.read(MAX_MANIFEST_BYTES + 1)
@@ -106,10 +109,19 @@ def package_data(source, data_root, expected_dataset, *, with_public_metro=False
         raise ValueError("Dataset manifest exceeds its size limit")
     manifest = json.loads(raw_manifest)
     dataset = manifest["datasetId"]
-    if dataset not in (LITE_DATASET, FULL_DATASET) or not manifest["roots"]:
+    if dataset not in (LITE_DATASET, REFINED_LITE_DATASET, FULL_DATASET) or not manifest["roots"]:
         raise ValueError("Expected a supported national footprint manifest with roots")
     if expected_dataset is not None and dataset != expected_dataset:
         raise ValueError(f"Expected dataset {expected_dataset}, found {dataset}")
+    refined_pages, refined_assets = {}, {}
+    building_ids = None
+    if refinement_source is not None:
+        if dataset != LITE_DATASET:
+            raise ValueError(f"Gunpo refinement expects the lightweight base dataset {LITE_DATASET}")
+        refinement_source = refinement_source.resolve(strict=True)
+        refined_pages, refined_assets = refine_gunpo(source, refinement_source, manifest, FULL_DATASET, REFINED_LITE_DATASET)
+        dataset = manifest["datasetId"]
+        building_ids = set()
     destination = data_root / dataset
     destination.mkdir(parents=True)
     files = {}
@@ -152,15 +164,22 @@ def package_data(source, data_root, expected_dataset, *, with_public_metro=False
             raise ValueError(f"Invalid dataset file hash: {path}")
         limit = size if has_size else max_bytes
         if path not in files:
-            src = (source / path).resolve(strict=True)
-            if not src.is_relative_to(source):
-                raise ValueError(f"File outside dataset: {path}")
-            if is_subway_path(src.relative_to(source).as_posix()):
-                raise ValueError(f"Subway data cannot be packaged: {path}")
-            if limit is not None and src.stat().st_size > limit:
-                raise ValueError(f"Dataset integrity mismatch or size limit exceeded: {path}")
-            with src.open("rb") as stream:
-                raw = stream.read() if limit is None else stream.read(limit + 1)
+            raw = refined_pages.get(path)
+            if raw is None:
+                source_root, source_path = source, path
+                if path in refined_assets:
+                    source_root, source_path = refinement_source, refined_assets[path]
+                    if (source / path).exists():
+                        raise ValueError(f"Refinement asset conflicts with the base dataset: {path}")
+                src = (source_root / source_path).resolve(strict=True)
+                if not src.is_relative_to(source_root):
+                    raise ValueError(f"File outside dataset: {path}")
+                if is_subway_path(src.relative_to(source_root).as_posix()):
+                    raise ValueError(f"Subway data cannot be packaged: {path}")
+                if limit is not None and src.stat().st_size > limit:
+                    raise ValueError(f"Dataset integrity mismatch or size limit exceeded: {path}")
+                with src.open("rb") as stream:
+                    raw = stream.read() if limit is None else stream.read(limit + 1)
             if limit is not None and len(raw) > limit:
                 raise ValueError(f"Dataset integrity mismatch or size limit exceeded: {path}")
             files[path] = dict(url=path, byteLength=len(raw), sha256=hashlib.sha256(raw).hexdigest())
@@ -172,7 +191,7 @@ def package_data(source, data_root, expected_dataset, *, with_public_metro=False
                 (has_size and (record["byteLength"] != size or record["sha256"] != digest))):
             raise ValueError(f"Dataset integrity mismatch: {path}")
 
-    def save_payload(entry):
+    def save_payload(entry, count_buildings=False):
         path, raw_size, raw_digest = entry["url"], entry["byteLength"], entry["uncompressedSha256"]
         if (type(raw_size) is not int or not 0 < raw_size <= MAX_PAYLOAD_BYTES or
                 not isinstance(raw_digest, str) or not re.fullmatch(r"[0-9a-f]{64}", raw_digest)):
@@ -186,6 +205,8 @@ def package_data(source, data_root, expected_dataset, *, with_public_metro=False
         raw = read_gzip_payload(destination / path, raw_size)
         if len(raw) != raw_size or hashlib.sha256(raw).hexdigest() != raw_digest:
             raise ValueError(f"Dataset uncompressed integrity mismatch: {path}")
+        if count_buildings:
+            building_ids.update(building["globalId"] for building in json.loads(raw)["buildings"])
         verified_payloads[path] = signature
 
     sources_url = manifest["sourcesUrl"]
@@ -209,8 +230,9 @@ def package_data(source, data_root, expected_dataset, *, with_public_metro=False
         if page["datasetId"] != dataset or page["key"] != key:
             raise ValueError(f"Node {key} does not match manifest: {path}")
         nodes.extend(page.pop("children"))
+        metadata = {chunk["metadata"]["url"] for chunk in page.get("overview", [])} if building_ids is not None else ()
         for entry in descriptors(page):
-            save_payload(entry)
+            save_payload(entry, count_buildings=entry["url"] in metadata)
         if (record := coverage_record(key, page)) is not None:
             coverage.append(record)
 
@@ -244,6 +266,10 @@ def package_data(source, data_root, expected_dataset, *, with_public_metro=False
                                         uncompressedSha256=hashlib.sha256(apartment_ids).hexdigest())
 
     manifest.update(licenseUrl=DATA_LICENSE_PATH, filesUrl=FILE_INDEX_PATH)
+    if building_ids is not None:
+        manifest["canonicalBuildings"] = len(building_ids)
+        extra_bytes = sum(files[path]["byteLength"] for path in refined_assets)
+        print(f"Gunpo refinement: {len(refined_assets):,} payloads, {extra_bytes:,} indexed bytes")
     write_json(destination / MANIFEST_PATH, manifest)
     shutil.copyfile(ROOT / "dist/beta_3" / DATA_LICENSE_PATH, destination / DATA_LICENSE_PATH)
     for path in (MANIFEST_PATH, DATA_LICENSE_PATH):
@@ -274,20 +300,33 @@ def main():
                                      epilog="Reuse release options with @OPTIONS_FILE (one argument per line).")
     parser.add_argument("--source", type=Path, help="Directory containing a supported dataset manifest")
     parser.add_argument("--full", action="store_true", help="Use the nationwide detailed dataset")
+    parser.add_argument("--refinement-source", type=Path,
+                        help="Same-snapshot footprint dataset supplying Gunpo detail for the lightweight release")
     parser.add_argument("--data-base", help="HTTPS parent directory for versioned datasets on a separate host")
     parser.add_argument("--site-only", action="store_true",
                         help="Package only the web app for an already hosted dataset")
+    parser.add_argument("--dataset", choices=(LITE_DATASET, REFINED_LITE_DATASET, FULL_DATASET),
+                        help="Select an existing hosted dataset version for --site-only")
     parser.add_argument("--metro", type=Path, help="Verified 2026-10-09 OSM metro GeoJSON to include in the site")
     parser.add_argument("--search-source", type=Path, help="Directory containing the merged OSM search index")
     parser.add_argument("--routing-url", help="HTTPS directory URL for the routing API")
     args = parser.parse_args()
     if args.site_only and not args.data_base:
         parser.error("--site-only requires --data-base")
+    if args.dataset and (not args.site_only or args.full):
+        parser.error("--dataset can only be used with --site-only, without --full")
+    if args.refinement_source and (args.site_only or args.full):
+        parser.error("--refinement-source is for lightweight data packaging")
     for option, value in (("--data-base", args.data_base), ("--routing-url", args.routing_url)):
         if value is not None and not https_directory(value):
             parser.error(f"{option} requires an HTTPS directory URL ending in / without credentials, query or fragment")
     dataset = FULL_DATASET if args.full else LITE_DATASET
     source = args.source or default_source(dataset)
+    refinement_source = args.refinement_source
+    if args.site_only:
+        dataset = args.dataset or (FULL_DATASET if args.full else REFINED_LITE_DATASET)
+    elif not args.full and args.source is None:
+        refinement_source = refinement_source or default_source(FULL_DATASET)
     if not args.site_only and not (source / MANIFEST_PATH).is_file():
         parser.error(f"Dataset manifest missing: {source / MANIFEST_PATH}. Use --source to select the data directory.")
     try:
@@ -319,7 +358,7 @@ def main():
             expected_dataset = dataset if args.full or args.source is None else None
             try:
                 dataset = package_data(source, data_root, expected_dataset, with_public_metro=metro is not None,
-                                       with_shared_search=search_base is not None)
+                                       with_shared_search=search_base is not None, refinement_source=refinement_source)
             except MetroPackageError as error:
                 parser.error(str(error))
             if args.data_base:
