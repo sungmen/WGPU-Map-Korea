@@ -52,12 +52,16 @@ export function createNationalStream({module,runtime,atlas,base,onChange=()=>{},
       try{resource.compact?.free();}finally{try{resource.owner.free();}finally{runtime.unregister_candidates(resource.key);}}
     }
   }
-  function flags(resource) {
-    const ids=[];
+  function syncLayerSelection(resource,fresh=false) {
+    // A newly uploaded layer starts with no selected features, even after
+    // device recovery. In-place geometry updates keep its existing flags.
+    const previous=fresh?EMPTY:resource.layerSelection;
+    const ids=selectedIds.size?[]:EMPTY;
     if(selectedIds.size)for(const building of resource.metadata?.buildings??[]){
       if(selectedIds.has(building.globalId))ids.push(building.id);
     }
-    return new Uint32Array(ids);
+    if(!sameList(previous,ids))renderer.set_layer_selected_features(resource.gpuId,new Uint32Array(ids));
+    resource.layerSelection=ids.length?ids:EMPTY;
   }
   function opacityFor(kind,currentView) {
     if(kind==='terrain')return currentView?.groundOpacity??DEFAULT_TERRAIN_OPACITY;
@@ -91,7 +95,7 @@ export function createNationalStream({module,runtime,atlas,base,onChange=()=>{},
         resource.layerOpacity=opacity;
         resource.layerOccluder=false;
         resource.layerSlope=undefined;
-        if(resource.kind==='detail'){selection();target.set_layer_selected_features(resource.gpuId,flags(resource));}
+        if(resource.kind==='detail'){selection();syncLayerSelection(resource,true);}
       }
       runtime.mark_resource_ready(resource.key,resource.cpuBytes,resource.gpuBytes);
       resource.installedRenderer=target;
@@ -229,11 +233,13 @@ export function createNationalStream({module,runtime,atlas,base,onChange=()=>{},
     resource.visibleCount=0;
     resource.roofCount=0;
   }
-  function applyOverview(resource,chunk,ground,opacity) {
-    const indices=chunk?.indices;
+  function applyOverview(resource,chunk,ground,opacity,inPlan) {
+    const indices=inPlan&&chunk?.indices;
     if(!indices?.length) {
       if(resource.installedRenderer===renderer)layerVisibility(resource,false);
-      if(resource.admitted)clearOverview(resource);
+      // A resident chunk can briefly leave the screen during a pan. Its
+      // budget already covers one compact. Revalidate it below on re-entry.
+      if(resource.admitted&&(!inPlan||!resource.footprint))clearOverview(resource);
       return;
     }
     const roofOnly=chunk.roofOnly;
@@ -273,7 +279,7 @@ export function createNationalStream({module,runtime,atlas,base,onChange=()=>{},
           resource.layerVisible=undefined;
           renderer.set_layer_origin(resource.gpuId,resource.origin[0],resource.origin[2]);
           renderer.set_layer_group(resource.gpuId,0);
-          if(resource.footprint)renderer.set_layer_selected_features(resource.gpuId,flags(resource));
+          if(resource.footprint)syncLayerSelection(resource,true);
         }
         resource.admitted={indices,roofOnly,groundVersion:ground.version};
       }catch(error){
@@ -322,7 +328,7 @@ export function createNationalStream({module,runtime,atlas,base,onChange=()=>{},
     for(const resource of resources.values()) {
       const visible=visibleKeys.has(resource.key);
       if(resource.kind==='overview') {
-        applyOverview(resource,visible&&buildings?chunks.get(resource.key):null,anchoring,buildingOpacity);
+        applyOverview(resource,chunks.get(resource.key),anchoring,buildingOpacity,visible&&buildings);
         continue;
       }
       if(resource.installedRenderer!==renderer)continue;
@@ -420,13 +426,15 @@ export function createNationalStream({module,runtime,atlas,base,onChange=()=>{},
       selection();
       if(renderer)for(const resource of resources.values()){
         if((resource.kind==='detail'||resource.footprint)&&resource.installedRenderer===renderer)
-          renderer.set_layer_selected_features(resource.gpuId,flags(resource));
+          syncLayerSelection(resource);
       }
       update(view);onChange();
     },
     pick(x,y,width,height){
       const hits=[];if(!renderer||!lastPlan)return hits;
-      for(const key of lastPlan.renderResources){const r=resources.get(key);if((r?.kind!=='detail'&&!r?.footprint)||r.installedRenderer!==renderer||r.footprint&&(!r.visibleCount||!r.compact))continue;
+      for(const key of lastPlan.renderResources){
+        const r=resources.get(key);
+        if(!r?.layerVisible||r.installedRenderer!==renderer||!(r.kind==='detail'||r.footprint&&r.compact))continue;
         const pairs=renderer.pick_layer_cpu(r.gpuId,r.compact??r.owner,x,y,width,height);
         if(!pairs.length)continue;
         const byId=new Map(r.metadata.buildings.map(building=>[building.id,building]));
@@ -449,6 +457,7 @@ export function createNationalStream({module,runtime,atlas,base,onChange=()=>{},
       const legacyDetails=new Set();
       for(const key of lastPlan?.renderResources??EMPTY){
         const resource=resources.get(key);
+        if(!resource?.layerVisible)continue;
         if(resource?.footprint){
           overviewCount+=resource.roofCount;
           detailCount+=resource.visibleCount-resource.roofCount;

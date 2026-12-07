@@ -41,7 +41,7 @@ stream=replaceOnce(stream,'    get hasPlan(){return lastPlan!==null;},',`    ben
       if(benchDisplayed)return benchDisplayed;
       const shown=new Map();
       for(const key of lastPlan?.renderResources??[]){
-        const resource=resources.get(key);if(!resource?.footprint||!resource.visibleCount||resource.installedRenderer!==renderer||!resource.compact)continue;
+        const resource=resources.get(key);if(!resource?.footprint||!resource.layerVisible||!resource.visibleCount||resource.installedRenderer!==renderer||!resource.compact)continue;
         const actual=new Set(resource.compact.feature_ids()),chunk=lastAdmission?.chunks.find(item=>item.key===key);
         const roofIds=new Set((chunk?.indices??[]).filter((_,i)=>chunk.roofOnly[i]).map(i=>resource.metadata.buildings[i].id));
         for(const b of resource.metadata.buildings)if(actual.has(b.id)){const lod=roofIds.has(b.id)?'roof':'full';if(shown.get(b.globalId)!=='full')shown.set(b.globalId,lod);}

@@ -906,6 +906,12 @@ impl MapRenderer {
                 "Overview layers do not have individual selection flags",
             ));
         }
+        // Disable the fragment shader lookup on clear. The next nonempty
+        // selection always replaces the entire mask before enabling it.
+        if ids.is_empty() {
+            layer.selectable = false;
+            return Ok(());
+        }
         let mut flags = vec![0u32; SELECTION_CAPACITY];
         for feature in ids {
             flags[*feature as usize] = 1;

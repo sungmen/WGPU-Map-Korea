@@ -305,7 +305,10 @@ test('an unchanged frame does not reapply cached layer settings or terrain activ
 
 test('GPU recovery reuploads actual cached owners before selection or picking and never downloads again',async t=>{
   const h=harness(t,{detail:true});await h.load();
+  assert.equal(h.renderer.events.filter(e=>e[0]==='selection').length,0);
   h.runtime.toggle_selection('way/12345');h.stream.syncSelection();
+  h.stream.syncSelection();
+  assert.equal(h.renderer.events.filter(e=>e[0]==='selection').length,1);
   const downloadCount=h.downloads.length,ownerCount=h.owners.length,replacement=fakeRenderer();
   h.stream.forget(h.renderer);h.stream.syncSelection();
   assert.deepEqual(h.stream.pick(400,400,800,800),[],'a forgotten renderer cannot receive picking commands');
@@ -313,7 +316,7 @@ test('GPU recovery reuploads actual cached owners before selection or picking an
   await h.until(()=>h.stream.stats.detailCount===1&&h.stream.stats.pending===0,'cached recovery');
   assert.equal(h.downloads.length,downloadCount);assert.equal(h.owners.length,ownerCount);
   assert.ok(h.owners.every(o=>o.freed===0),'replacement device retains immutable CPU owners');
-  const selected=replacement.events.filter(e=>e[0]==='selection'&&e[2].includes(1));assert.ok(selected.length);
+  const selected=replacement.events.filter(e=>e[0]==='selection'&&e[2].includes(1));assert.equal(selected.length,1);
   for(const selection of selected) {
     const position=replacement.events.indexOf(selection);
     assert.ok(replacement.events.slice(0,position).some(e=>e[0]==='upload'&&e[1]===selection[1]),'selection is sent only after cached GPU upload');

@@ -274,6 +274,67 @@ for(const edge of [false,true])test(edge?'a terrain tile sharing a footprint bou
   assert.deepEqual(h.errors,[]);
 });
 
+test('a resident footprint leaving the screen reuses one hidden compact without counting or picking it',async t=>{
+  const h=harness(t);await h.load();
+  const {view,overviewKey}=h.data,compact=h.compacts.at(-1),uploads=h.renderer.events.filter(e=>e[0]==='footprint').length;
+  const away={...view,matrix:[...view.matrix]};away.matrix[12]+=3;
+  for(let i=0;i<10;i++){
+    h.update(away);
+    assert.ok(h.stream.stats.plan.renderResources.includes(overviewKey));
+    assert.equal(h.stream.stats.overviewCount+h.stream.stats.detailCount,0);
+    assert.deepEqual(h.stream.pick(380,420,800,800),[]);
+    assert.equal(compact.freed,0);
+    h.update(view);
+    assert.equal(h.stream.stats.overviewCount,1);
+    assert.equal(h.stream.pick(380,420,800,800)[0]?.globalId,'way/12345');
+  }
+  assert.equal(h.renderer.events.filter(e=>e[0]==='footprint').length,uploads);
+  assert.equal(h.compacts.at(-1),compact);
+  h.assertBudget();
+  h.update(away);
+  h.update({...away,buildings:false});
+  assert.equal(compact.freed,1,'disabled buildings release even a hidden compact');
+  assert.deepEqual(h.errors,[]);
+});
+
+test('a hidden compact is replaced when terrain or selected LOD changes before re-entry',async t=>{
+  const h=harness(t);await h.load();
+  const {view}=h.data,initial=h.compacts.at(-1);
+  const away={...view,matrix:[...view.matrix]};away.matrix[12]+=3;
+  h.update(away);
+  h.update({...away,ground:false});
+  h.update({...view,ground:false});
+  assert.equal(initial.freed,1);
+  const flat=h.compacts.at(-1);
+  assert.equal(h.stream.stats.overviewCount,1);
+  h.update({...away,ground:false});
+  h.runtime.toggle_selection('way/12345');h.stream.syncSelection();
+  h.update({...view,ground:false});
+  assert.equal(flat.freed,1);
+  assert.equal(h.stream.stats.detailCount,1);
+  assert.equal(h.stream.pick(380,420,800,800)[0]?.globalId,'way/12345');
+  h.assertBudget();assert.deepEqual(h.errors,[]);
+});
+
+test('footprint selection writes only changed local flags and restores them after GPU recovery',async t=>{
+  const h=harness(t);await h.load();
+  const writes=()=>h.renderer.events.filter(([event])=>event==='selected').map(([, ,ids])=>ids);
+  assert.deepEqual(writes(),[]);
+  h.runtime.toggle_selection('way/12345');h.stream.syncSelection();
+  h.stream.syncSelection();
+  h.runtime.toggle_selection('way/99999');h.stream.syncSelection();
+  assert.deepEqual(writes(),[[1]],'unrelated IDs leave this layer untouched');
+  h.runtime.clear_selection();h.stream.syncSelection();h.stream.syncSelection();
+  assert.deepEqual(writes(),[[1],[]]);
+  h.runtime.toggle_selection('way/12345');h.stream.syncSelection();
+  assert.deepEqual(writes(),[[1],[],[1]]);
+  h.recover();
+  await h.until(()=>h.stream.stats.pending===0&&h.stream.stats.detailCount===1,'selected footprint recovery');
+  h.stream.syncSelection();
+  assert.deepEqual(writes(),[[1]],'a new device needs the current selection exactly once');
+  assert.deepEqual(h.errors,[]);
+});
+
 test('selection changes an unchanged camera from roof to complete extrusion and back',async t=>{
   const h=harness(t);await h.load();const downloads=h.downloads.length;
   h.runtime.toggle_selection('way/12345');h.stream.syncSelection();
