@@ -149,7 +149,7 @@ async function replay(page, target, terrain) {
   const main = new URL('main.js', target);
   const issues = [];
   const geometryResponses = new Map();
-  let manifestResponse;
+  let manifestHash;
 
   await page.addInitScript(() => {
     const tasks = [];
@@ -210,7 +210,10 @@ async function replay(page, target, terrain) {
   page.on('response', response => {
     if (response.status() >= 400) recordRequestIssue('http', response.url(), {status: response.status()});
     const url = new URL(response.url());
-    if (url.origin === target.origin && response.ok() && url.pathname.endsWith('/manifest.json')) manifestResponse = response;
+    if (url.origin === target.origin && response.ok() && url.pathname.endsWith('/manifest.json')) {
+      // A busy run can exhaust Chrome's response-body buffer before it ends.
+      manifestHash = response.body().then(bytes => createHash('sha256').update(bytes).digest('hex'), () => undefined);
+    }
     if (url.origin === target.origin && response.ok() && /\/overview\/.*\.gz$/.test(url.pathname)) {
       geometryResponses.set(url.pathname, (geometryResponses.get(url.pathname) ?? 0) + 1);
     }
@@ -295,18 +298,13 @@ async function replay(page, target, terrain) {
       throw new Error(`Camera missed route stop ${missed + 1}`);
     }
     if (Object.values(final.blocked).some(reason => String(reason).startsWith('failed'))) throw new Error('Resources failed after motion');
-    if (!manifestResponse || !final.dataset) throw new Error('Dataset manifest was not observed');
+    if (!final.dataset) throw new Error('Dataset was not initialized');
   } catch (failure) {
     error = failure.message;
     final ??= await page.evaluate(() => window.__terrainMotion?.snapshot?.()).catch(() => null);
   }
-  if (manifestResponse) {
-    try {
-      manifestSha256 = createHash('sha256').update(await manifestResponse.body()).digest('hex');
-    } catch (failure) {
-      error ??= failure.message;
-    }
-  }
+  manifestSha256 = await manifestHash;
+  if (!manifestSha256) error ??= 'Dataset manifest could not be verified';
   const repeatedGeometryResponses = [...geometryResponses].filter(([, count]) => count > 1)
     .sort((a, b) => b[1] - a[1]).slice(0, 8);
   const repeatedOverviewEvictions = await page.evaluate(() => [...window.__terrainMotion.overviewEvictions]
