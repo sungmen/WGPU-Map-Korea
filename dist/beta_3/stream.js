@@ -6,6 +6,8 @@ export const DEFAULT_TERRAIN_OPACITY=.78;
 const EMPTY=Object.freeze([]);
 // Include shared edges and the rounding margin of tile-relative Float32 vertices.
 const GROUND_EDGE_MARGIN=1e-7;
+// Allow a few Float32 clip-depth ULPs at shared ground/building edges.
+const PICK_DEPTH_MARGIN=2e-7;
 function sameList(a,b) {
   if(a===b)return true;
   if(!a||!b||a.length!==b.length)return false;
@@ -425,12 +427,21 @@ export function createNationalStream({module,runtime,atlas,base,onChange=()=>{},
       update(view);
     },
     syncSelection(){
+      if(closed)return;
       selection();
-      if(renderer)for(const resource of resources.values()){
-        if((resource.kind==='detail'||resource.footprint)&&resource.installedRenderer===renderer)
-          syncLayerSelection(resource);
+      try {
+        if(renderer)for(const resource of resources.values()){
+          if((resource.kind==='detail'||resource.footprint)&&resource.installedRenderer===renderer)
+            syncLayerSelection(resource);
+        }
+        update(view);
+      }catch(error){
+        // Canonical selection already changed. Let device recovery rebuild
+        // the flags and let the caller redraw its list from that selection.
+        onError(error);
+      }finally{
+        if(!closed)onChange();
       }
-      update(view);onChange();
     },
     pick(x,y,width,height){
       const hits=[];if(!renderer||!lastPlan)return hits;
@@ -445,9 +456,21 @@ export function createNationalStream({module,runtime,atlas,base,onChange=()=>{},
           if(building)hits.push({building,depth:pairs[i+1]});
         }
       }
+      if(!hits.length)return hits;
+      let terrainDepth=Infinity;
+      for(const resource of resources.values()){
+        if(resource.kind!=='terrain'||resource.installedRenderer!==renderer)continue;
+        // The renderer checks what was actually presented. A newly planned
+        // terrain tile has no occlusion effect until its first drawn frame.
+        const depth=renderer.pick_occluder_depth(resource.gpuId,resource.owner,x,y,width,height);
+        if(Number.isFinite(depth))terrainDepth=Math.min(terrainDepth,depth);
+      }
       hits.sort((a,b)=>a.depth-b.depth);
       const nearest=new Map();
-      for(const {building} of hits)if(!nearest.has(building.globalId))nearest.set(building.globalId,building);
+      for(const {building,depth} of hits){
+        if(depth>terrainDepth+PICK_DEPTH_MARGIN)break;
+        if(!nearest.has(building.globalId))nearest.set(building.globalId,building);
+      }
       return [...nearest.values()];
     },
     get hasPlan(){return lastPlan!==null;},

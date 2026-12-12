@@ -25,6 +25,7 @@ const FOOTPRINT_REPRESENTATION: &str = "footprint-v3";
 const ROOF_EXIT_PIXELS: f64 = 0.75;
 const FULL_ENTER_PIXELS: f64 = 1.25;
 const LOD_DIAGNOSTIC_LIMIT: usize = 128;
+const FOOTPRINT_COVERAGE_LIMIT: u64 = 256 * 1024;
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -384,6 +385,7 @@ struct Candidate {
     previous_lod: Option<FootprintLod>,
 }
 struct CandidateChunk {
+    catalog_id: u64,
     origin: [f64; 3],
     candidates: Vec<Candidate>,
     cpu_bytes: u64,
@@ -459,6 +461,9 @@ pub struct KoreaRuntime {
     node_catalog_bytes: BTreeMap<String, u64>,
     resources: BTreeMap<String, Resource>,
     candidates: BTreeMap<String, CandidateChunk>,
+    next_candidate_catalog_id: u64,
+    covered_footprints: BTreeMap<String, Box<[u64]>>,
+    covered_footprint_bytes: u64,
     grounds: BTreeMap<String, GroundChunk>,
     blocked: BTreeMap<String, String>,
     selected: BTreeSet<String>,
@@ -803,9 +808,13 @@ impl KoreaRuntime {
         self.check_resource_owned_addition(&metadata.key, cpu_bytes.saturating_sub(previous))?;
         let count = candidates.len() as u32;
         let has_lod_history = !previous_lods.is_empty();
+        let catalog_id = self.next_candidate_catalog_id;
+        self.next_candidate_catalog_id += 1;
+        self.remove_footprint_coverage(&metadata.key);
         self.candidates.insert(
             metadata.key,
             CandidateChunk {
+                catalog_id,
                 origin: metadata.origin,
                 candidates,
                 cpu_bytes,
@@ -1537,6 +1546,9 @@ impl KoreaRuntime {
             node_catalog_bytes: BTreeMap::new(),
             resources: BTreeMap::new(),
             candidates: BTreeMap::new(),
+            next_candidate_catalog_id: 0,
+            covered_footprints: BTreeMap::new(),
+            covered_footprint_bytes: 0,
             grounds: BTreeMap::new(),
             blocked: BTreeMap::new(),
             selected: BTreeSet::new(),
@@ -1650,6 +1662,14 @@ impl KoreaRuntime {
         self.resources
             .get(key)
             .is_some_and(|r| r.state == State::Ready)
+    }
+
+    fn remove_footprint_coverage(&mut self, key: &str) {
+        if let Some(catalogs) = self.covered_footprints.remove(key) {
+            let bytes = footprint_coverage_bytes(key, &catalogs);
+            self.covered_footprint_bytes -= bytes;
+            self.catalog_bytes -= bytes;
+        }
     }
     fn node_ready(&self, key: &str, terrain: bool) -> bool {
         self.nodes
@@ -1884,66 +1904,110 @@ impl KoreaRuntime {
             }
         }
 
+        let mut ready_catalogs = BTreeSet::new();
+        if !self.covered_footprints.is_empty() {
+            for (key, resource) in &visible {
+                if resource.state == State::Ready
+                    && let Some(chunk) = self.candidates.get(*key)
+                {
+                    ready_catalogs.insert(chunk.catalog_id);
+                }
+            }
+        }
+        let available = |catalogs: &[u64]| catalogs.iter().all(|id| ready_catalogs.contains(id));
+        let mut discarded_bytes = 0;
+        self.covered_footprints.retain(|key, catalogs| {
+            let keep = available(catalogs);
+            if !keep {
+                discarded_bytes += footprint_coverage_bytes(key, catalogs);
+            }
+            keep
+        });
+        self.covered_footprint_bytes -= discarded_bytes;
+        self.catalog_bytes -= discarded_bytes;
+
         struct Chunk<'a> {
             resource: &'a Resource,
             zoom: u32,
-            candidates: &'a [Candidate],
+            catalog: Option<&'a CandidateChunk>,
+        }
+        impl<'a> Chunk<'a> {
+            fn candidates(&self) -> &'a [Candidate] {
+                self.catalog.map_or(&[], |chunk| &chunk.candidates)
+            }
         }
         let chunks = visible
             .into_iter()
+            .filter(|(key, _)| !self.covered_footprints.contains_key(*key))
             .map(|(key, resource)| Chunk {
                 resource,
                 zoom: resource.spec.footprint_zoom(),
-                candidates: self
-                    .candidates
-                    .get(key)
-                    .map_or(&[][..], |chunk| chunk.candidates.as_slice()),
+                catalog: self.candidates.get(key),
             })
             .collect::<Vec<_>>();
         // Only IDs owned by a coarser chunk can affect fallback retention.
         // For a single visible LOD, there is no per-building work here.
         let finest_ready = chunks
             .iter()
-            .filter(|chunk| chunk.resource.state == State::Ready && !chunk.candidates.is_empty())
+            .filter(|chunk| chunk.resource.state == State::Ready && !chunk.candidates().is_empty())
             .map(|chunk| chunk.zoom)
             .max()
             .unwrap_or(0);
         let mut coverage = HashMap::new();
         for chunk in chunks.iter().filter(|chunk| chunk.zoom < finest_ready) {
-            for candidate in chunk.candidates {
-                coverage.insert(candidate.meta.global_id.as_str(), 0);
+            for candidate in chunk.candidates() {
+                coverage.insert(candidate.meta.global_id.as_str(), None);
             }
         }
         if !coverage.is_empty() {
-            for chunk in chunks
-                .iter()
-                .filter(|chunk| chunk.resource.state == State::Ready)
-            {
-                for candidate in chunk.candidates {
-                    if let Some(zoom) = coverage.get_mut(candidate.meta.global_id.as_str()) {
-                        *zoom = (*zoom).max(chunk.zoom);
+            for chunk in &chunks {
+                let Some(catalog) = chunk.catalog else {
+                    continue;
+                };
+                if chunk.resource.state != State::Ready {
+                    continue;
+                }
+                for candidate in &catalog.candidates {
+                    if let Some(witness) = coverage.get_mut(candidate.meta.global_id.as_str())
+                        && witness.is_none_or(|(zoom, _)| zoom < chunk.zoom)
+                    {
+                        *witness = Some((chunk.zoom, catalog.catalog_id));
                     }
                 }
             }
         }
         let has_selection = !self.selected.is_empty();
+        let mut new_coverage = Vec::new();
         let mut chunks = chunks
             .into_iter()
             .filter(|chunk| {
-                chunk.zoom >= finest_ready
-                    || chunk.candidates.is_empty()
-                    || chunk.candidates.iter().any(|candidate| {
-                        coverage
+                if chunk.zoom >= finest_ready || chunk.candidates().is_empty() {
+                    return true;
+                }
+                let witnesses = chunk
+                    .candidates()
+                    .iter()
+                    .map(|candidate| {
+                        let (zoom, id) = coverage
                             .get(candidate.meta.global_id.as_str())
-                            .is_none_or(|&zoom| zoom <= chunk.zoom)
+                            .copied()
+                            .flatten()?;
+                        (zoom > chunk.zoom).then_some(id)
                     })
+                    .collect::<Option<BTreeSet<_>>>();
+                if let Some(witnesses) = witnesses {
+                    new_coverage.push((chunk.resource.spec.key.clone(), witnesses));
+                    false
+                } else {
+                    true
+                }
             })
             .map(|chunk| {
                 let key = &chunk.resource.spec.key;
                 let priority = (
                     has_selection
                         && chunk
-                            .candidates
+                            .candidates()
                             .iter()
                             .any(|c| self.selected.contains(&c.meta.global_id)),
                     self.rendering.contains(key),
@@ -1956,6 +2020,28 @@ impl KoreaRuntime {
                 )
             })
             .collect::<Vec<_>>();
+        if !new_coverage.is_empty() {
+            let usage = self.usage();
+            let mut remaining = self
+                .limits
+                .cpu_bytes
+                .saturating_sub(usage.cpu_bytes.saturating_add(usage.reserved_cpu_bytes))
+                .min(FOOTPRINT_COVERAGE_LIMIT.saturating_sub(self.covered_footprint_bytes));
+            for (key, witnesses) in new_coverage {
+                let catalogs: Box<[_]> = witnesses.into_iter().collect();
+                let bytes = footprint_coverage_bytes(&key, &catalogs);
+                if bytes <= remaining {
+                    remaining -= bytes;
+                    self.covered_footprint_bytes += bytes;
+                    self.catalog_bytes += bytes;
+                    self.covered_footprints.insert(key, catalogs);
+                } else {
+                    // Retain the decoded catalog if its smaller replacement
+                    // cannot fit. Evicting both would repeat this same request.
+                    wanted.insert(key);
+                }
+            }
+        }
         chunks.sort_unstable_by(|(a_rank, a_distance, a), (b_rank, b_distance, b)| {
             b_rank
                 .cmp(a_rank)
@@ -2406,6 +2492,7 @@ impl KoreaRuntime {
             self.budget_needs.remove(&key);
             self.blocked.remove(&key);
             for key in node_resource_keys(&node) {
+                self.remove_footprint_coverage(key);
                 self.resources.remove(key);
                 self.candidates.remove(key);
                 self.grounds.remove(key);
@@ -2920,6 +3007,10 @@ fn spec_bytes(spec: &ResourceSpec) -> u64 {
                     + p.payload.uncompressed_sha256.capacity()) as u64
             })
             .sum::<u64>()
+}
+
+fn footprint_coverage_bytes(key: &str, catalogs: &[u64]) -> u64 {
+    128 + key.len() as u64 + std::mem::size_of_val(catalogs) as u64
 }
 fn node_bytes(node: &NodePage, specs: &[ResourceSpec]) -> u64 {
     std::mem::size_of::<NodePage>() as u64
@@ -3861,6 +3952,88 @@ mod tests {
         assert_eq!(
             a["chunks"][0]["globalIds"],
             json!(["way/00000", "way/00001"])
+        );
+    }
+
+    #[test]
+    fn evicted_duplicate_footprint_waits_until_its_finer_catalog_leaves() {
+        const BASE: &str = "overview:7/112/50:0";
+        const DETAIL: &str = "overview:13/7168/3200:0";
+        let mut runtime = KoreaRuntime::new();
+        let root = stub(7, 112, 50);
+        let mut manifest: Value = serde_json::from_str(&manifest(vec![root.clone()])).unwrap();
+        manifest["buildingRepresentation"] = json!(FOOTPRINT_REPRESENTATION);
+        runtime
+            .register_manifest_json(&manifest.to_string())
+            .unwrap();
+        let mut node = footprint_page(7, 112, 50, false, &[30]);
+        let mut detail = node["overview"][0].clone();
+        detail["key"] = json!(DETAIL);
+        detail["detailZoom"] = json!(13);
+        node["overview"].as_array_mut().unwrap().push(detail);
+        runtime.register_node_json(&node.to_string()).unwrap();
+        ready_node(&mut runtime, "7/112/50");
+        ready_footprint(&mut runtime, BASE, &[30]);
+        ready_footprint(&mut runtime, DETAIL, &[30]);
+
+        let close = view(root["bounds"].clone(), 13.);
+        let owned = runtime.usage();
+        runtime.limits.cpu_bytes = owned.cpu_bytes;
+        let full = plan(&mut runtime, &close);
+        assert!(
+            !full["evictions"].as_array().unwrap().contains(&json!(BASE)),
+            "the known duplicate stays resident if the CPU budget has no proof space"
+        );
+        assert!(
+            !full["renderResources"]
+                .as_array()
+                .unwrap()
+                .contains(&json!(BASE))
+        );
+        assert_eq!(runtime.covered_footprint_bytes, 0);
+
+        runtime.limits.cpu_bytes += 2 * 1024;
+        let retiring = plan(&mut runtime, &close);
+        assert!(
+            retiring["evictions"]
+                .as_array()
+                .unwrap()
+                .contains(&json!(BASE))
+        );
+        assert!(
+            retiring["renderResources"]
+                .as_array()
+                .unwrap()
+                .contains(&json!(DETAIL))
+        );
+        assert!(runtime.covered_footprint_bytes > 0);
+        assert_eq!(
+            runtime.usage().catalog_bytes,
+            owned.catalog_bytes + runtime.covered_footprint_bytes
+        );
+        // The adapter unregisters the CPU owner before confirming eviction.
+        runtime.unregister_candidates(BASE);
+        runtime.evict_resource(BASE).unwrap();
+        for _ in 0..4 {
+            let stable = plan(&mut runtime, &close);
+            assert!(stable["requests"].as_array().unwrap().is_empty());
+            assert_eq!(runtime.resources[BASE].state, State::Dormant);
+            assert!(
+                stable["renderResources"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!(DETAIL))
+            );
+        }
+
+        let wide = view(root["bounds"].clone(), 12.99);
+        let fallback = plan(&mut runtime, &wide);
+        assert_eq!(fallback["requests"][0]["key"], BASE);
+        assert_eq!(runtime.covered_footprint_bytes, 0);
+        assert_eq!(runtime.usage().catalog_bytes, owned.catalog_bytes);
+        assert!(
+            runtime.usage().cpu_bytes + runtime.usage().reserved_cpu_bytes
+                <= runtime.limits.cpu_bytes
         );
     }
 

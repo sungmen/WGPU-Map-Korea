@@ -20,6 +20,19 @@ impl Bounds {
         }
         !outside.into_iter().any(|v|v)
     }
+
+    /// Test whether each inward-facing plane can intersect the box.
+    #[cfg(any(test, target_arch = "wasm32"))]
+    pub(crate) fn overlaps_planes(&self, planes: &[[f64; 4]]) -> bool {
+        planes.iter().all(|plane| {
+            let mut maximum = plane[3];
+            for (axis, coefficient) in plane[..3].iter().enumerate() {
+                let extent = if *coefficient >= 0. { self.max[axis] } else { self.min[axis] };
+                maximum += coefficient * f64::from(extent);
+            }
+            maximum >= 0.
+        })
+    }
 }
 #[cfg(test)]
 mod tests {

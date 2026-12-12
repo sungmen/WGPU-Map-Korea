@@ -41,6 +41,7 @@ struct RenderLayer {
     generation: u64,
     resource: u64,
     presented: PresentedTransform,
+    presented_occluder_count: u32,
     uniforms: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
     selection_flags: wgpu::Buffer,
@@ -64,7 +65,7 @@ impl RenderLayer {
     }
 
     fn invalidate_unpainted_pick(&mut self) {
-        if !self.paints_color() {
+        if !self.paints_color() && self.presented_occluder_count == 0 {
             self.presented.clear();
         }
     }
@@ -261,6 +262,7 @@ impl MapRenderer {
             generation: 1,
             resource: 0,
             presented: PresentedTransform::default(),
+            presented_occluder_count: 0,
             uniforms,
             bind_group,
             selection_flags,
@@ -568,6 +570,7 @@ impl MapRenderer {
             generation: 1,
             resource: 0,
             presented: PresentedTransform::default(),
+            presented_occluder_count: 0,
             uniforms,
             bind_group,
             selection_flags,
@@ -694,6 +697,7 @@ impl MapRenderer {
             generation: 1,
             resource: 0,
             presented: PresentedTransform::default(),
+            presented_occluder_count: 0,
             uniforms,
             bind_group,
             selection_flags,
@@ -1146,6 +1150,7 @@ impl MapRenderer {
         self.last_camera = None;
         for layer in &mut self.layers {
             layer.presented.clear();
+            layer.presented_occluder_count = 0;
         }
         self.surface.configure(&self.device, &self.config);
         self.depth = attachment(&self.device, &self.config, true, self.sample_count);
@@ -1192,9 +1197,40 @@ impl MapRenderer {
         }
         self.layers
             .iter()
-            .find(|layer| layer.id == id)
+            .find(|layer| layer.id == id && layer.paints_color())
             .and_then(|layer| layer.presented.matrix(layer.generation, mesh.resource_id()))
             .map_or_else(Vec::new, |m| mesh.pick(&m, x, y, width, height))
+    }
+
+    /// Query the same indexed surface and depth range as the last successful
+    /// scene submission. Alpha-zero occluders and skirts still write depth.
+    pub fn pick_occluder_depth(
+        &self,
+        id: u32,
+        mesh: &crate::CpuMesh,
+        x: f64,
+        y: f64,
+        width: f64,
+        height: f64,
+    ) -> Option<f64> {
+        if self.is_device_lost() {
+            return None;
+        }
+        let layer = self.layers.iter().find(|layer| {
+            layer.id == id
+                && layer.presented_occluder_count > 0
+                && layer.instances.is_none()
+                && layer.v2_instances.is_none()
+        })?;
+        let matrix = layer
+            .presented
+            .matrix(layer.generation, mesh.resource_id())?;
+        mesh.nearest_depth(
+            &matrix,
+            [x, y],
+            [width, height],
+            layer.presented_occluder_count as usize,
+        )
     }
     pub fn render_view(&mut self, matrix: &[f64]) -> Result<bool, JsValue> {
         // Validate before touching the surface or any uniform cache.
@@ -1372,7 +1408,13 @@ impl MapRenderer {
             None
         };
         for layer in &mut self.layers {
-            if layer.drawable() && layer.paints_color() {
+            let drawable = layer.drawable();
+            layer.presented_occluder_count = if drawable && layer.occluder {
+                layer.draw_vertex_count
+            } else {
+                0
+            };
+            if drawable && (layer.paints_color() || layer.presented_occluder_count > 0) {
                 layer
                     .presented
                     .present(layer.generation, layer.resource, layer.frame_camera);

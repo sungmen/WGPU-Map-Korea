@@ -122,6 +122,7 @@ function fakeRenderer() {
     set_layer_group(id){has(id);},set_layer_visible(id,value){has(id);layers.get(id).visible=value;},
     set_layer_opacity(id){has(id);},set_layer_occluder(id,value){has(id);layers.get(id).occluder=value;},set_layer_surface_style(id){has(id);},
     set_layer_selected_features(id,ids){has(id);events.push(['selected',id,Array.from(ids)]);},
+    pick_occluder_depth(){return undefined;},
     pick_layer_cpu(id,owner,x,y,width,height){
       const layer=layers.get(id);if(!layer?.visible)return new Float64Array();
       const m=view.matrix,[ox,oz]=layer.origin,result=new Float32Array(16);
@@ -137,7 +138,7 @@ function fakeRenderer() {
 }
 
 function harness(t,options={}) {
-  const data=fixture(options),owners=[],compacts=[],downloads=[],errors=[],calls=[];
+  const data=fixture(options),owners=[],compacts=[],downloads=[],errors=[],calls=[],changes=[];
   const runtimeOwner=new native.KoreaRuntime(),atlasOwner=new native.GroundAtlas();
   runtimeOwner.register_manifest_json(JSON.stringify(data.manifest));
   const runtime=new Proxy(runtimeOwner,{get(target,key){const value=target[key];return typeof value==='function'?
@@ -158,7 +159,7 @@ function harness(t,options={}) {
     async fetchCompressed(_base,descriptor,signal){signal.throwIfAborted();validateDescriptor(descriptor);downloads.push(descriptor.url);return data.files.get(descriptor.url).compressed.slice();},decodePayload};
   let renderer=fakeRenderer();renderer.setView(data.view);
   const stream=createNationalStream({module,runtime,atlas,base:'http://localhost/data/korea/footprint-stream-test/',footprints:true,
-    transport,onError:(error,request)=>errors.push({error,request})});
+    transport,onError:(error,request)=>errors.push({error,request}),onChange:()=>changes.push(stream.hasPlan)});
   stream.install(renderer);
   t.after(()=>{stream.dispose();atlasOwner.free();runtimeOwner.free();});
   async function until(predicate,label) {
@@ -185,7 +186,7 @@ function harness(t,options={}) {
     assert.ok(usage.cpuBytes+usage.reservedCpuBytes<=128*MIB);assert.ok(usage.gpuBytes+usage.reservedGpuBytes<=96*MIB);
     assert.ok(usage.transientBytes<=32*MIB);return usage;
   }
-  return {data,stream,runtime:runtimeOwner,atlas:atlasOwner,owners,compacts,downloads,errors,calls,until,load,update,recover,assertBudget,get renderer(){return renderer;}};
+  return {data,stream,runtime:runtimeOwner,atlas:atlasOwner,owners,compacts,downloads,errors,calls,changes,until,load,update,recover,assertBudget,get renderer(){return renderer;}};
 }
 
 test('roof and full LOD retain the original L silhouette and never issue instance-box rendering',async t=>{
@@ -335,6 +336,39 @@ test('footprint selection writes only changed local flags and restores them afte
   h.stream.syncSelection();
   assert.deepEqual(writes(),[[1]],'a new device needs the current selection exactly once');
   assert.deepEqual(h.errors,[]);
+});
+
+test('selection redraw and canonical clear survive a lost GPU during mask update',async t=>{
+  const h=harness(t);await h.load();
+  h.runtime.toggle_selection('way/12345');h.stream.syncSelection();
+  const lost=new Error('device lost');
+  h.renderer.set_layer_selected_features=()=>{throw lost;};
+  h.runtime.clear_selection();
+  const changes=h.changes.length;
+  assert.doesNotThrow(()=>h.stream.syncSelection());
+  assert.equal(h.errors.shift()?.error,lost);
+  assert.equal(h.changes.length,changes+1,'selection clear still notifies the UI');
+  assert.deepEqual(JSON.parse(h.runtime.selection_json()),[]);
+
+  h.recover();
+  await h.until(()=>h.stream.stats.pending===0&&h.stream.stats.overviewCount===1,'cleared footprint recovery');
+  assert.ok(h.renderer.events.every(([type])=>type!=='selected'),'replacement buffers start unselected');
+  assert.deepEqual(h.errors,[]);
+});
+
+test('terrain depth filters a hidden building and preserves nearer building hits',async t=>{
+  const h=harness(t,{overlap:true});await h.load();
+  const renderer=h.renderer;
+  renderer.pick_layer_cpu=()=>Float64Array.of(1,.25,2,.7);
+  renderer.pick_occluder_depth=(id,owner)=>{
+    assert.equal(renderer.layers.get(id)?.owner,owner);
+    return .4;
+  };
+  assert.deepEqual(h.stream.pick(380,420,800,800).map(building=>building.id),[1]);
+  renderer.pick_occluder_depth=()=>.25-1e-7;
+  assert.deepEqual(h.stream.pick(380,420,800,800).map(building=>building.id),[1]);
+  renderer.pick_occluder_depth=()=>undefined;
+  assert.deepEqual(h.stream.pick(380,420,800,800).map(building=>building.id),[1,2]);
 });
 
 test('selection changes an unchanged camera from roof to complete extrusion and back',async t=>{

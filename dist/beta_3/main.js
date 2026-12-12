@@ -3,7 +3,7 @@ import * as maplibre from '../vendor/maplibre-gl.mjs';
 import {skyAt} from '../sky.js';
 import {QUALITY_PRESETS,qualityDimensions} from '../quality.js';
 import {createRendererLifecycle} from '../renderer-lifecycle.js';
-import {createNationalStream,DEFAULT_TERRAIN_OPACITY} from './stream.js?v=dem-coverage';
+import {createNationalStream,DEFAULT_TERRAIN_OPACITY} from './stream.js?v=terrain-picking';
 import {fetchPage,loadApartmentIds} from './resources.js?v=stream-validation';
 import {createNationalMetrics} from './performance.js';
 import {createFrameCamera} from './camera-frame.js?v=render-performance';
@@ -81,7 +81,7 @@ function syncTerrainDrape(){
   if(terrainDrape){
     terrainDrape.setEnabled(enabled,lifecycle.state==='failed'?null:stream?.terrainTiles??noTerrainTiles,stream?.terrainCacheRevision);
   }else if(enabled&&!terrainDrapeLoad){
-    terrainDrapeLoad=import('./terrain-drape.js?v=dem-coverage').then(({createTerrainDrape})=>{
+    terrainDrapeLoad=import('./terrain-drape.js?v=stable-refresh').then(({createTerrainDrape})=>{
       if(closed)return;
       terrainDrape=createTerrainDrape({map,maplibre,base,dataset,getManifest:()=>manifest,
         getResidentTerrain:key=>stream?.residentTerrain(key),signal:scope.signal});
@@ -119,8 +119,8 @@ function resize(){
   Object.assign(renderSize,{width,height,quality,renderer});
 }
 async function ensureWasm(){
-  module??=await import('../pkg/korea_map.js?v=resident-layers');
-  wasmReady??=module.default({module_or_path:new URL('../pkg/korea_map_bg.wasm?v=resident-layers',import.meta.url)}).catch(error=>{wasmReady=null;throw error;});
+  module??=await import('../pkg/korea_map.js?v=terrain-picking');
+  wasmReady??=module.default({module_or_path:new URL('../pkg/korea_map_bg.wasm?v=terrain-picking',import.meta.url)}).catch(error=>{wasmReady=null;throw error;});
   await wasmReady;scope.signal.throwIfAborted();return module;
 }
 function ready(){if(!renderer||lifecycle.state!=='ready')return false;if(renderer.is_device_lost()){void lifecycle.recover().catch(()=>{});return false;}return true;}

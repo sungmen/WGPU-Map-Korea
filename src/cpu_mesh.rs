@@ -427,6 +427,68 @@ impl CpuMesh {
     pub fn resource_id(&self) -> u64 {
         self.resource
     }
+
+    /// Nearest depth written by a mesh at a screen point, including
+    /// transparent terrain skirts. Match the submitted vertex/index limit.
+    #[cfg(any(test, target_arch = "wasm32"))]
+    pub(crate) fn nearest_depth(
+        &self,
+        matrix: &[f32],
+        point: [f64; 2],
+        viewport: [f64; 2],
+        draw_count: usize,
+    ) -> Option<f64> {
+        if !valid_pick_query(matrix, point, viewport) {
+            return None;
+        }
+        let ndc = [
+            2. * point[0] / viewport[0] - 1.,
+            1. - 2. * point[1] / viewport[1],
+        ];
+        // screen_depth allows slight extrapolation at shared edges. Account
+        // for its barycentric tolerance within the clipped [-1, 1] range.
+        let margin = 4. * EDGE_EPSILON;
+        let planes = [(0, 1.), (0, -1.), (1, 1.), (1, -1.)].map(|(axis, sign)| {
+            std::array::from_fn(|column| {
+                sign * f64::from(matrix[column * 4 + axis])
+                    + (margin - sign * ndc[axis]) * f64::from(matrix[column * 4 + 3])
+            })
+        });
+        if !self.bounds.overlaps_planes(&planes) {
+            return None;
+        }
+        let count = if self.indices.is_empty() {
+            self.vertices.len()
+        } else {
+            self.indices.len()
+        };
+        let mut nearest = f64::INFINITY;
+        for offset in (0..draw_count.min(count) / 3 * 3).step_by(3) {
+            let clip = triangle_at(&self.vertices, &self.indices, offset)
+                .map(|vertex| transform(vertex.position.map(f64::from), matrix));
+            // The signed homogeneous terms remain linear across clipped
+            // triangles. Avoid the full clipper for faces away from the point.
+            let outside = ndc.iter().enumerate().any(|(axis, coordinate)| {
+                let gaps = clip.map(|p| p[axis] - coordinate * p[3]);
+                let padding = clip.map(|p| margin * p[3].abs());
+                (0..3).all(|i| gaps[i] > padding[i]) || (0..3).all(|i| gaps[i] < -padding[i])
+            });
+            if !outside && let Some(depth) = clipped_depth(clip, point, viewport) {
+                nearest = nearest.min(depth);
+            }
+        }
+        nearest.is_finite().then_some(nearest)
+    }
+}
+
+fn valid_pick_query(matrix: &[f32], point: [f64; 2], viewport: [f64; 2]) -> bool {
+    matrix.len() == 16
+        && matrix.iter().all(|v| v.is_finite())
+        && viewport.iter().all(|v| v.is_finite() && *v > 0.)
+        && point
+            .iter()
+            .zip(viewport)
+            .all(|(value, size)| value.is_finite() && *value >= 0. && *value <= size)
 }
 
 struct Feature {
@@ -584,15 +646,7 @@ impl Picker {
     ) -> Vec<f64> {
         self.candidates = 0;
         self.tested = 0;
-        if matrix.len() != 16
-            || matrix.iter().any(|v| !v.is_finite())
-            || viewport.iter().any(|v| !v.is_finite() || *v <= 0.)
-            || point.iter().any(|v| !v.is_finite())
-            || point[0] < 0.
-            || point[1] < 0.
-            || point[0] > viewport[0]
-            || point[1] > viewport[1]
-        {
+        if !valid_pick_query(matrix, point, viewport) {
             return Vec::new();
         }
         let camera: [f32; 16] = matrix.try_into().unwrap();
@@ -665,18 +719,20 @@ fn plane(p: Clip, index: usize) -> f64 {
     }
 }
 fn triangle_hit(
-    vertices: &[GpuVertex],
+    vertices: &[GpuVertex; 3],
     matrix: &[f32],
     point: [f64; 2],
     viewport: [f64; 2],
 ) -> Option<f64> {
+    let clip = vertices.map(|vertex| transform(vertex.position.map(f64::from), matrix));
+    clipped_depth(clip, point, viewport)
+}
+fn clipped_depth(clip: [Clip; 3], point: [f64; 2], viewport: [f64; 2]) -> Option<f64> {
     // A triangle clipped by seven convex planes has at most ten vertices.
     // Fixed storage avoids heap allocation inside every triangle/plane loop.
     let mut polygon = [[0.; 4]; 16];
     let mut count = 3;
-    for (i, vertex) in vertices.iter().enumerate() {
-        polygon[i] = transform(vertex.position.map(f64::from), matrix);
-    }
+    polygon[..3].copy_from_slice(&clip);
     for index in 0..7 {
         let mut clipped = [[0.; 4]; 16];
         let mut n = 0;
@@ -857,6 +913,60 @@ mod tests {
         assert_eq!(mesh.pick_stats()[1], 3);
         assert!(
             CpuMesh::from_indexed_packed(bytes, 168, 6, 204, vec![9, 3], vec![0, 1, 3]).is_err()
+        );
+    }
+    #[test]
+    fn depth_query_keeps_skirts_and_honors_index_limit() {
+        let shape = [[-0.2, 0.2, 0.7], [-0.2, -0.2, 0.7], [0.2, -0.2, 0.7]];
+        let skirt = shape.map(|p| [p[0], p[1], 0.3]);
+        let mut mesh = CpuMesh::from_indexed_surface(
+            packed(&[shape, skirt].concat(), 0),
+            168,
+            6,
+            192,
+            vec![],
+            vec![0, 1, 2, 3, 4, 5],
+            3,
+            0.4,
+        )
+        .unwrap();
+        let point = [45., 55.];
+        let viewport = [100., 100.];
+        assert!(
+            mesh.pick(&CAMERA, point[0], point[1], 100., 100.)
+                .is_empty()
+        );
+        assert_eq!(
+            mesh.nearest_depth(&CAMERA, point, viewport, 5),
+            Some(f64::from(0.7f32))
+        );
+        assert_eq!(
+            mesh.nearest_depth(&CAMERA, point, viewport, 6),
+            Some(f64::from(0.3f32))
+        );
+        assert_eq!(mesh.nearest_depth(&CAMERA, [10., 10.], viewport, 6), None);
+        // Inside the tile bounds but outside the triangle.
+        assert_eq!(mesh.nearest_depth(&CAMERA, [56., 44.], viewport, 6), None);
+        assert_eq!(mesh.nearest_depth(&CAMERA, point, [0., 100.], 6), None);
+    }
+
+    #[test]
+    fn occluder_and_building_share_depth_after_perspective_clipping() {
+        let points = [[-0.16, -0.16, 0.25], [0.16, -0.16, 0.25], [0., 0.16, -0.75]];
+        let mut matrix = CAMERA;
+        matrix[10] = 0.;
+        matrix[11] = 1.;
+        matrix[14] = 0.25;
+        matrix[15] = 0.5;
+        let surface =
+            CpuMesh::from_indexed_packed(packed(&points, 0), 84, 3, 96, vec![], vec![0, 1, 2])
+                .unwrap();
+        let mut building = CpuMesh::from_packed(packed(&points, 7), 84, 3, 84, vec![7]).unwrap();
+        let result = building.pick(&matrix, 50., 55., 100., 100.);
+        assert_eq!(result.len(), 2);
+        assert_eq!(
+            surface.nearest_depth(&matrix, [50., 55.], [100., 100.], 3),
+            Some(result[1])
         );
     }
     #[test]
