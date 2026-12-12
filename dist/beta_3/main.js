@@ -3,7 +3,7 @@ import * as maplibre from '../vendor/maplibre-gl.mjs';
 import {skyAt} from '../sky.js';
 import {QUALITY_PRESETS,qualityDimensions} from '../quality.js';
 import {createRendererLifecycle} from '../renderer-lifecycle.js';
-import {createNationalStream,DEFAULT_TERRAIN_OPACITY} from './stream.js?v=resident-layers';
+import {createNationalStream,DEFAULT_TERRAIN_OPACITY} from './stream.js?v=dem-coverage';
 import {fetchPage,loadApartmentIds} from './resources.js?v=stream-validation';
 import {createNationalMetrics} from './performance.js';
 import {createFrameCamera} from './camera-frame.js?v=render-performance';
@@ -79,11 +79,12 @@ function syncTerrainDrape(){
   if(closed||!mapReady)return;
   const enabled=Boolean(layerVisibility.ground&&manifest);
   if(terrainDrape){
-    terrainDrape.setEnabled(enabled,lifecycle.state==='failed'?null:stream?.terrainTiles??noTerrainTiles);
+    terrainDrape.setEnabled(enabled,lifecycle.state==='failed'?null:stream?.terrainTiles??noTerrainTiles,stream?.terrainCacheRevision);
   }else if(enabled&&!terrainDrapeLoad){
-    terrainDrapeLoad=import('./terrain-drape.js?v=stable-terrain').then(({createTerrainDrape})=>{
+    terrainDrapeLoad=import('./terrain-drape.js?v=dem-coverage').then(({createTerrainDrape})=>{
       if(closed)return;
-      terrainDrape=createTerrainDrape({map,maplibre,base,dataset,getManifest:()=>manifest,signal:scope.signal});
+      terrainDrape=createTerrainDrape({map,maplibre,base,dataset,getManifest:()=>manifest,
+        getResidentTerrain:key=>stream?.residentTerrain(key),signal:scope.signal});
       syncTerrainDrape();
     }).catch(error=>{if(!closed)console.error('Korea terrain background:',error);})
       .finally(()=>{terrainDrapeLoad=null;});

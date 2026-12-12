@@ -32,7 +32,7 @@ export function createNationalStream({module,runtime,atlas,base,onChange=()=>{},
   const resources=new Map(),pending=new Map(),decoder=createSerialDecoder();
   const nextId={terrain:100,overview:1000000,detail:2000000,subway:3000000};
   let renderer=null,closed=false,view=null,lastPlan=null,lastAdmission=null,admissionSignature=null,pumping=false,again=false;
-  let terrainTiles=EMPTY,terrainEnabled,terrainAnchorVersion;
+  let terrainTiles=EMPTY,terrainEnabled,terrainAnchorVersion,terrainCacheRevision=0;
   let renderKeys=EMPTY,visibleKeys=new Set(),admittedChunks=new Map();
   let selectedJson,selectedIds=new Set();
   let ioUpdateQueued=false,ioChangePending=false;
@@ -47,6 +47,7 @@ export function createNationalStream({module,runtime,atlas,base,onChange=()=>{},
     try{target?.remove_layer(id);}catch{}
   }
   function release(resource) {
+    if(resource.terrain)terrainCacheRevision++;
     if(resource.installedRenderer===renderer)removeLayer(renderer,resource.gpuId);
     try{atlas.remove(resource.key);}finally{
       try{resource.compact?.free();}finally{try{resource.owner.free();}finally{runtime.unregister_candidates(resource.key);}}
@@ -213,6 +214,7 @@ export function createNationalStream({module,runtime,atlas,base,onChange=()=>{},
         // reserving that temporary peak again for every cached chunk.
         if(footprint)resource.cpuBytes=ownerBytes+owner.byte_length()+metadataBytes*3+metadata.buildings.length*512;
         markReady(resource);
+        if(terrain)terrainCacheRevision++;
         resources.set(request.key,resource);owner=null;
       }
       pending.delete(request.key);item.compressed=null;updateAfterIo(true);
@@ -450,6 +452,8 @@ export function createNationalStream({module,runtime,atlas,base,onChange=()=>{},
     },
     get hasPlan(){return lastPlan!==null;},
     get terrainTiles(){return terrainTiles;},
+    get terrainCacheRevision(){return terrainCacheRevision;},
+    residentTerrain(key){return resources.get('terrain:'+key)?.terrain;},
     get stats(){
       let footprintCpuOwnedBytes=0,overviewCount=0,detailCount=0;
       for(const resource of resources.values())if(resource.footprint)

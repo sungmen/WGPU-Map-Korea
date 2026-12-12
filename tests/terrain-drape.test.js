@@ -67,7 +67,7 @@ test('a child DEM tile covers the correct parent quadrant and leaves missing gro
   assert.equal(rgbHeight(terrainRgb([parent], target), DEM_SIZE - 1, DEM_SIZE - 1), 0);
 });
 
-function drapeHarness(t, createBitmap = async () => ({close() {}})) {
+function drapeHarness(t, createBitmap = async () => ({close() {}}), getResidentTerrain) {
   const listeners = new Map(), frames = new Map(), refreshes = [];
   const visible = new Set();
   const scope = new AbortController();
@@ -77,7 +77,7 @@ function drapeHarness(t, createBitmap = async () => ({close() {}})) {
   for (const [key, value] of Object.entries({
     requestAnimationFrame(callback) {frames.set(++frame, callback); return frame;},
     cancelAnimationFrame(id) {frames.delete(id);},
-    ImageData: class {}, createImageBitmap: createBitmap,
+    ImageData: class {constructor(data) {this.data = data;}}, createImageBitmap: createBitmap,
   })) {
     const original = Object.getOwnPropertyDescriptor(globalThis, key);
     Object.defineProperty(globalThis, key, {value, configurable:true});
@@ -96,12 +96,13 @@ function drapeHarness(t, createBitmap = async () => ({close() {}})) {
     },
   };
   const drape = createTerrainDrape({map, maplibre:{addProtocol(_name, fn) {handler = fn;}, removeProtocol() {}},
-    getManifest:() => ({geographicBounds:[120, 33, 133, 40]}), signal:scope.signal});
+    getManifest:() => ({geographicBounds:[120, 33, 133, 40]}), getResidentTerrain, signal:scope.signal});
   return {
     drape, refreshes, visible, map,
     get pendingFrames() {return frames.size;},
     protocol: (coords) => handler({url:'wgpu-dem://tiles/' + coords}, new AbortController()),
     complete(z, x, y) {listeners.get('sourcedata')({sourceId:'national-dem', coord:{canonical:{z,x,y}}});},
+    error(z, x, y, sourceId = 'national-dem') {listeners.get('error')({sourceId, tile:{tileID:{canonical:{z,x,y}}}});},
     move() {listeners.get('move')();},
     frame() {
       clock += 101;
@@ -111,6 +112,86 @@ function drapeHarness(t, createBitmap = async () => ({close() {}})) {
     },
   };
 }
+
+test('partial DEM coverage uses only a resident ancestor and releases it when the children cover the tile', async t => {
+  const key = '12/3492/1588';
+  const parent = grid(key, () => 120);
+  const children = ['13/6984/3176','13/6985/3176','13/6984/3177','13/6985/3177']
+    .map((key, i) => grid(key, () => 210 + i));
+  const lookups = [];
+  const h = drapeHarness(t, async ({data}) => ({data, close() {}}), id => {
+    lookups.push(id);
+    return id === key ? parent : undefined;
+  });
+  h.visible.add(key);
+  async function sample(tiles) {
+    h.drape.setEnabled(true, tiles);
+    h.frame();
+    const {data:{data}} = await h.protocol(key);
+    h.complete(12, 3492, 1588);
+    return [128,384].flatMap(y => [128,384].map(x => rgbHeight(data, x, y)));
+  }
+  assert.deepEqual(await sample([parent]), [120,120,120,120]);
+  assert.deepEqual(await sample([children[0]]), [210,120,120,120]);
+  const missing = grid('13/6984/3176', () => 210);
+  missing.validity.fill(0);
+  assert.deepEqual(await sample([missing]), [0,120,120,120], 'invalid triangles remain missing');
+  const seaLevel = grid('13/6984/3176', () => 0);
+  assert.deepEqual(await sample([seaLevel]), [0,120,120,120], 'real sea level is not a gap');
+  lookups.length = 0;
+  assert.deepEqual(await sample(children), [210,211,212,213]);
+  assert.deepEqual(lookups, [], 'complete coverage never looks up inactive parents');
+  assert.equal(h.refreshes.length, 4);
+});
+
+test('a failed MapLibre decode releases the pending request without an immediate retry loop', async t => {
+  const h = drapeHarness(t);
+  const coord = '12/3492/1588';
+  h.visible.add(coord);
+  h.drape.setEnabled(true, [grid(coord, () => 220)]);
+  await h.protocol(coord);
+  h.error(12, 3492, 1588, 'other-source');
+  h.move();
+  assert.equal(h.pendingFrames, 0);
+  h.error(12, 3492, 1588);
+  assert.equal(h.pendingFrames, 0);
+  h.move();
+  h.frame();
+  assert.deepEqual(h.refreshes, [[{z:12,x:3492,y:1588}]]);
+  await h.protocol(coord);
+  h.complete(12, 3492, 1588);
+  h.move();
+  assert.equal(h.pendingFrames, 0);
+});
+
+test('an ancestor arriving or leaving without a camera change never publishes a partial raster', async t => {
+  const key = '12/3492/1588';
+  const child = grid('13/6984/3176', () => 210);
+  const active = [child];
+  let parent;
+  const h = drapeHarness(t, async ({data}) => ({data, close() {}}), id => id === key ? parent : undefined);
+  h.visible.add(key);
+  h.drape.setEnabled(true, active, 1);
+  assert.equal((await h.protocol(key)).data, null);
+  h.complete(12, 3492, 1588);
+
+  parent = grid(key, () => 120);
+  h.drape.setEnabled(true, active, 2);
+  h.frame();
+  const {data:{data}} = await h.protocol(key);
+  assert.equal(rgbHeight(data, 128, 128), 210);
+  assert.equal(rgbHeight(data, 384, 384), 120);
+  h.complete(12, 3492, 1588);
+  assert.equal(h.refreshes.length, 1);
+
+  parent = undefined;
+  h.drape.setEnabled(true, active, 3);
+  h.frame();
+  h.move();
+  assert.equal(h.pendingFrames, 0);
+  assert.equal(h.refreshes.length, 1, 'eviction must leave the published DEM in place');
+  assert.equal((await h.protocol(key)).data, null);
+});
 
 test('drape refreshes only changed DEM coordinates and retries an offscreen tile on return', async t => {
   const h = drapeHarness(t);

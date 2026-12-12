@@ -1,6 +1,6 @@
 import {decodePayload,fetchCompressed} from './resources.js?v=stream-validation';
 import {readGround,readNode,tileCoordinates} from './terrain-data.js?v=urban-terrain';
-import {DEM_SIZE,terrainRgb,terrainSources} from './terrain-raster.js?v=incremental-dem';
+import {DEM_SIZE,terrainRgb,terrainSources} from './terrain-raster.js?v=dem-coverage';
 
 export {DEM_SIZE,terrainRgb};
 
@@ -24,15 +24,17 @@ function cached(cache, key, limit, load) {
   return entry;
 }
 
-// Keep at most one clone of source grids in the worker queue. Moving out of
-// view can cancel the remaining requests before their pixels are generated.
-function createRasterizer() {
+// Only one job is in flight. Skip cloning grids the worker confirmed it still
+// holds, and let cancelled queued jobs go without sending their source data.
+function createRasterizer(gridToken) {
   const waiting = [];
+  let resident = new Set();
   let worker, current, sequence = 0, unavailable = false;
 
   function stop(reason = new DOMException('지형 요청이 취소되었습니다.', 'AbortError')) {
     worker?.terminate();
     worker = null;
+    resident.clear();
     if (current) current.finish(null, reason);
     current = null;
     for (const job of waiting.splice(0)) job.finish(null, reason);
@@ -46,37 +48,41 @@ function createRasterizer() {
   function next() {
     if (current || !worker || !waiting.length) return;
     current = waiting.shift();
-    const {id, key, tiles, coords} = current;
-    try {worker.postMessage({id, key, tiles, coords});}
+    const {id, key, tiles, coords, fillGaps} = current;
+    const tokens = tiles.map(gridToken);
+    const missing = tiles.map((grid, i) => resident.has(tokens[i]) ? null : grid);
+    try {worker.postMessage({id, key, tiles:missing, tokens, coords, fillGaps});}
     catch {fail();}
   }
 
   function start() {
     if (worker || unavailable || typeof Worker !== 'function') return;
     try {
-      worker = new Worker(new URL('./terrain-raster-worker.js?v=incremental-dem', import.meta.url), {type:'module'});
-      worker.onmessage = ({data:{id, image, error}}) => {
-        if (id !== current?.id) {image?.close(); return;}
+      const running = worker = new Worker(new URL('./terrain-raster-worker.js?v=dem-coverage', import.meta.url), {type:'module'});
+      running.onmessage = ({data:{id, image, error, retained}}) => {
+        if (worker !== running || id !== current?.id) {image?.close(); return;}
         if (error) {fail(); return;}
+        resident = new Set(retained);
         const job = current;
         current = null;
         job.finish(image);
         next();
       };
-      worker.onerror = fail;
-      worker.onmessageerror = fail;
+      running.onerror = running.onmessageerror = () => {
+        if (worker === running) fail();
+      };
     } catch {fail();}
   }
 
   return {
     stop,
-    async draw(tiles, coords, key, signal) {
+    async draw(tiles, coords, key, signal, fillGaps) {
       signal.throwIfAborted();
       start();
       if (worker) {
         try {
           return await new Promise((resolve, reject) => {
-            const job = {id:++sequence, key, tiles, coords, finish(image, error) {
+            const job = {id:++sequence, key, tiles, coords, fillGaps, finish(image, error) {
               signal.removeEventListener('abort', abort);
               if (signal.aborted) {image?.close(); reject(signal.reason);}
               else if (error) reject(error);
@@ -96,7 +102,7 @@ function createRasterizer() {
           if (!unavailable) throw error;
         }
       }
-      return createImageBitmap(new ImageData(terrainRgb(tiles, coords), DEM_SIZE, DEM_SIZE), {colorSpaceConversion:'none'});
+      return createImageBitmap(new ImageData(terrainRgb(tiles, coords, fillGaps), DEM_SIZE, DEM_SIZE), {colorSpaceConversion:'none'});
     },
   };
 }
@@ -106,40 +112,60 @@ const TILE_URL = `${PROTOCOL}://tiles/{z}/{x}/{y}`;
 const TRACKED_TILES_LIMIT = 2048;
 const REFRESH_INTERVAL = 100;
 
-export function createTerrainDrape({map, maplibre, base, dataset, getManifest, signal}) {
+export function createTerrainDrape({map, maplibre, base, dataset, getManifest, getResidentTerrain, signal}) {
   const pages = new Map(), grids = new Map(), records = new Map(), dirty = new Set(), gridIds = new WeakMap();
-  const rasterizer = createRasterizer();
+  const partial = new Set();
+  const rasterizer = createRasterizer(gridId);
   const empty = {data:null};
   let wanted = false, active = null, coverage = NO_TERRAIN, publishedCoverage = NO_TERRAIN;
+  let cacheRevision, publishedCacheRevision;
   let gridSequence = 0, revision = 0, refresh = 0, finalRefresh = 0;
+
+  function gridToken(grid) {
+    if (!gridIds.has(grid)) gridIds.set(grid, ++gridSequence);
+    return gridIds.get(grid);
+  }
 
   function gridId(grid) {
     if (typeof grid.key === 'string' && typeof grid.signature === 'string' && grid.signature) {
       return `${grid.key}/${grid.signature}`;
     }
-    if (!gridIds.has(grid)) gridIds.set(grid, ++gridSequence);
-    return gridIds.get(grid);
+    return gridToken(grid);
   }
 
   function tileContent(coords) {
     if (publishedCoverage === null) return {tiles:null, signature:'fallback'};
     const tiles = terrainSources(publishedCoverage, coords);
-    return {tiles, signature:tiles.length ? JSON.stringify(tiles.map(gridId)) : null};
+    if (!tiles.length) return {tiles, signature:null};
+    const [z, x, y] = coords;
+    // The planner emits non-overlapping XYZ squares. If all intersecting
+    // grids are descendants, their dyadic areas add up exactly.
+    const hasGaps = tiles.reduce((area, {bounds}) => area + (bounds[2] - bounds[0]) ** 2, 0) < 4 ** -z;
+    if (hasGaps) {
+      for (let level = z; level >= 7; level--) {
+        const parent = getResidentTerrain?.(tileKeyAt(z, x, y, level));
+        if (!parent) continue;
+        tiles.unshift(parent);
+        return {tiles, hasGaps, signature:'gaps/' + JSON.stringify(tiles.map(gridId))};
+      }
+      // Keep the DEM already drawn or let MapLibre fall back to a loaded
+      // parent. A partial raster would overwrite uncovered terrain with 0 m.
+      return {tiles:NO_TERRAIN, hasGaps, signature:null};
+    }
+    return {tiles, hasGaps, signature:JSON.stringify(tiles.map(gridId))};
   }
 
-  function signatureFor(record) {
-    if (record.coverageRevision !== revision) {
-      record.coverageRevision = revision;
-      const desired = tileContent(record.coords).signature;
-      if (record.desired !== desired) record.retryAt = 0;
-      record.desired = desired;
-    }
-    return record.desired;
+  function setContent(record, {signature, hasGaps}) {
+    record.coverageRevision = revision;
+    if (record.desired !== signature) record.retryAt = 0;
+    record.desired = signature;
+    if (hasGaps) partial.add(record);
+    else partial.delete(record);
   }
 
   function track(record) {
-    const desired = signatureFor(record);
-    if (!record.request && desired !== null && record.signature !== desired) dirty.add(record);
+    if (record.coverageRevision !== revision) setContent(record, tileContent(record.coords));
+    if (!record.request && record.desired !== null && record.signature !== record.desired) dirty.add(record);
     else dirty.delete(record);
   }
 
@@ -153,20 +179,22 @@ export function createTerrainDrape({map, maplibre, base, dataset, getManifest, s
         if (old.request) continue;
         records.delete(oldKey);
         dirty.delete(old);
+        partial.delete(old);
         break;
       }
     }
   }
 
+  function tileKeyAt(zoom, x, y, level) {
+    const scale = 2 ** (zoom - level);
+    return `${level}/${Math.floor(x / scale)}/${Math.floor(y / scale)}`;
+  }
+
   async function fallbackTiles(zoom, x, y, controller) {
     const request = active;
     const requestSignal = AbortSignal.any([signal, request.signal, AbortSignal.timeout(15_000)]);
-    const tileKeyAt = level => {
-      const scale = 2 ** (zoom - level);
-      return `${level}/${Math.floor(x / scale)}/${Math.floor(y / scale)}`;
-    };
     const manifest = getManifest();
-    let stub = manifest?.roots?.find(root => root.key === tileKeyAt(7));
+    let stub = manifest?.roots?.find(root => root.key === tileKeyAt(zoom, x, y, 7));
     let ground;
     for (let level = 7; stub && level <= zoom; level++) {
       controller.signal.throwIfAborted();
@@ -174,7 +202,7 @@ export function createTerrainDrape({map, maplibre, base, dataset, getManifest, s
       const node = await cached(pages, entry.key + '/' + entry.pageSha256, 128,
         () => readNode(base, dataset, entry, requestSignal));
       if (node.terrain) ground = node.terrain;
-      stub = level < zoom ? node.children.find(child => child.key === tileKeyAt(level + 1)) : null;
+      stub = level < zoom ? node.children.find(child => child.key === tileKeyAt(zoom, x, y, level + 1)) : null;
     }
     if (!ground) return [];
     controller.signal.throwIfAborted();
@@ -197,8 +225,7 @@ export function createTerrainDrape({map, maplibre, base, dataset, getManifest, s
     const record = records.get(key) ?? {coords, id:{z, x, y}};
     const request = {};
     record.request = request;
-    record.coverageRevision = revision;
-    record.desired = content.signature;
+    setContent(record, content);
     remember(key, record);
     dirty.delete(record);
     const requestSignal = AbortSignal.any([controller.signal, active.signal]);
@@ -212,7 +239,7 @@ export function createTerrainDrape({map, maplibre, base, dataset, getManifest, s
         return empty;
       }
       const cacheKey = key + '/' + (content.tiles ? content.signature : JSON.stringify(tiles.map(gridId)));
-      const image = await rasterizer.draw(tiles, coords, cacheKey, requestSignal);
+      const image = await rasterizer.draw(tiles, coords, cacheKey, requestSignal, content.hasGaps);
       if (requestSignal.aborted) {
         image.close();
         requestSignal.throwIfAborted();
@@ -222,7 +249,7 @@ export function createTerrainDrape({map, maplibre, base, dataset, getManifest, s
       request.signature = content.signature;
       return {data:image};
     } catch (error) {
-      if (record.request === request) {
+      if (records.get(key) === record && record.request === request) {
         record.request = null;
         track(record);
       }
@@ -242,7 +269,7 @@ export function createTerrainDrape({map, maplibre, base, dataset, getManifest, s
     if (dirty.has(record)) schedule();
   }
 
-  function tileAborted({sourceId,coord}) {
+  function tileAborted({sourceId,tile,coord = tile?.tileID}) {
     if (sourceId !== SOURCE || !coord) return;
     const {z, x, y} = coord.canonical;
     const record = records.get(`${z}/${x}/${y}`);
@@ -265,14 +292,15 @@ export function createTerrainDrape({map, maplibre, base, dataset, getManifest, s
       return;
     }
     if (!source && coverage?.length === 0) return;
-    if (publishedCoverage !== coverage) {
-      const changed = publishedCoverage === null || coverage === null || publishedCoverage.length !== coverage.length ||
-        coverage.some((grid, index) => gridId(grid) !== gridId(publishedCoverage[index]));
-      publishedCoverage = coverage;
-      if (changed) {
-        revision++;
-        for (const record of records.values()) track(record);
-      }
+    const changed = publishedCoverage !== coverage && (publishedCoverage === null || coverage === null ||
+      publishedCoverage.length !== coverage.length ||
+      coverage.some((grid, index) => gridId(grid) !== gridId(publishedCoverage[index])));
+    const cacheChanged = publishedCacheRevision !== cacheRevision;
+    publishedCoverage = coverage;
+    publishedCacheRevision = cacheRevision;
+    if (changed || cacheChanged && partial.size) {
+      revision++;
+      for (const record of changed ? records.values() : partial) track(record);
     }
     if (!source) {
       // MapLibre uses the parent DEM for each rendered terrain tile. A
@@ -318,6 +346,7 @@ export function createTerrainDrape({map, maplibre, base, dataset, getManifest, s
     grids.clear();
     records.clear();
     dirty.clear();
+    partial.clear();
   }
 
   maplibre.addProtocol(PROTOCOL, loadTile);
@@ -325,6 +354,8 @@ export function createTerrainDrape({map, maplibre, base, dataset, getManifest, s
   map.on('moveend', settle);
   map.on('sourcedata', tileLoaded);
   map.on('sourcedataabort', tileAborted);
+  // DEM decoding can fail after the protocol already returned its bitmap.
+  map.on('error', tileAborted);
   signal.addEventListener('abort', () => {
     if (refresh) cancelAnimationFrame(refresh);
     reset();
@@ -332,13 +363,16 @@ export function createTerrainDrape({map, maplibre, base, dataset, getManifest, s
     map.off('moveend', settle);
     map.off('sourcedata', tileLoaded);
     map.off('sourcedataabort', tileAborted);
+    map.off('error', tileAborted);
     maplibre.removeProtocol(PROTOCOL);
   }, {once:true});
   return {
-    setEnabled(enabled, tiles) {
+    setEnabled(enabled, tiles, terrainCacheRevision) {
       const next = enabled ? tiles : NO_TERRAIN;
       const source = enabled && map.getSource(SOURCE);
-      if (wanted === enabled && coverage === next && (!enabled || source)) return;
+      const unchanged = wanted === enabled && coverage === next && (!enabled || source);
+      if (unchanged && (cacheRevision === terrainCacheRevision || !partial.size)) return;
+      cacheRevision = terrainCacheRevision;
       coverage = next;
       wanted = enabled;
       if (enabled) {

@@ -32,12 +32,13 @@ export function terrainSources(tiles, [level, x, y]) {
       (b[2] - b[0]) - (a[2] - a[0]) || a[0] - b[0] || a[1] - b[1]);
 }
 
-export function terrainRgb(tiles, [level, x, y]) {
+export function terrainRgb(tiles, [level, x, y], fillGaps = false) {
   const size = DEM_SIZE;
   const side = 2 ** -level;
   const pixel = side / size;
   const west = x * side, north = y * side;
-  const rgba = new Uint8ClampedArray(new Uint32Array(size * size).fill(FLAT_PIXEL).buffer);
+  const pixels = new Uint32Array(size * size).fill(FLAT_PIXEL);
+  const rgba = new Uint8ClampedArray(pixels.buffer);
   const sources = terrainSources(tiles, [level, x, y]);
   if (!sources.length) return rgba;
   const metresPerRow = Array.from({length: size}, (_, row) =>
@@ -54,7 +55,12 @@ export function terrainRgb(tiles, [level, x, y]) {
       const sampleY = (north + (row + .5) * pixel - n) * scale;
       for (let column = firstX; column < endX; column++) {
         const height = elevationAt(grid, (west + (column + .5) * pixel - w) * scale, sampleY);
-        if (height === undefined) continue;
+        if (height === undefined) {
+          // An inactive parent only fills uncovered areas. Preserve genuine
+          // no-data triangles inside active grids, including coastal edges.
+          if (fillGaps && grid !== sources[0]) pixels[row * size + column] = FLAT_PIXEL;
+          continue;
+        }
         const encoded = Math.max(0, Math.min(0xffffff, Math.round((height * metresPerRow[row] + 10_000) * 10)));
         const offset = (row * size + column) * 4;
         rgba[offset] = encoded >>> 16;

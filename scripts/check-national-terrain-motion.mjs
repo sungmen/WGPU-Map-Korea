@@ -4,7 +4,12 @@ import {writeFile} from 'node:fs/promises';
 import {pathToFileURL} from 'node:url';
 import {requestIssue, withBenchmarkBrowser} from './lib/national-benchmark-support.mjs';
 
-const stops = [[126.992, 37.561], [127.047, 37.58], [127.065, 37.624],
+const route = process.env.BENCH_ROUTE ?? 'city';
+if (!['city', 'nearby'].includes(route)) throw new Error('BENCH_ROUTE must be city or nearby');
+const zoom = route === 'nearby' ? 14.3 : 12.6;
+const stops = route === 'nearby' ? [[126.976, 37.586], [126.9777, 37.585], [126.9789, 37.5857],
+  [126.9795, 37.5863], [126.9773, 37.5869], [126.976, 37.586]] :
+  [[126.992, 37.561], [127.047, 37.58], [127.065, 37.624],
   [127.113, 37.637], [127.025, 37.614], [126.992, 37.561]];
 const viewport = {width: 1280, height: 720};
 const cadenceMs = 600;
@@ -51,16 +56,32 @@ const countTerrainOperations = () => {
   track(module.MapRenderer.prototype, 'upload_cpu_layer', (_, [id]) => {
     if (id >= 100 && id < 1_000_000) probe.operations.terrainUploads++;
   });
+  track(module.MapRenderer.prototype, 'set_layer_selected_features', () => {
+    probe.operations.selectionUpdates++;
+  });
+  for (const method of ['admit_overview_json', 'register_candidates_json']) {
+    const original = module.KoreaRuntime.prototype[method];
+    module.KoreaRuntime.prototype[method] = function (...args) {
+      const start = performance.now();
+      try {return original.apply(this, args);}
+      finally {
+        probe.operations[method + 'Ms'] += performance.now() - start;
+        probe.operations[method + 'Calls']++;
+      }
+    };
+  }
 };
 `;
 const probe = `
 window.__terrainMotion.snapshot = () => {
   const center = map.getCenter();
   const terrain = map.getTerrain()?.source;
+  const stats = stream?.stats;
   return {dataset: manifest?.datasetId, rendererReady: ready(), center: center.toArray(), terrain,
-    pending: stream?.stats.pending, rendered: stream?.stats.plan?.renderResources.length ?? 0,
+    pending: stats?.pending, rendered: stats?.plan?.renderResources.length ?? 0,
+    buildings: stats ? stats.detailCount + stats.overviewCount : 0,
     atlasHeight: atlas?.sample_ground(center.lng, center.lat), demHeight: terrain ? map.queryTerrainElevation(center) : null,
-    blocked: stream?.stats.plan?.blocked ?? {}, status: document.querySelector('#stream-state').textContent};
+    blocked: stats?.plan?.blocked ?? {}, status: document.querySelector('#stream-state').textContent};
 };
 window.__terrainMotion.map = map;
 const refreshTerrain = map.refreshTiles.bind(map);
@@ -75,7 +96,7 @@ map.refreshTiles = (id, tiles) => {
 
 async function replay(page, target, terrain) {
   const url = new URL(target);
-  url.searchParams.set('view', [...stops[0], 12.6, -22, 57].join(','));
+  url.searchParams.set('view', [...stops[0], zoom, -22, 57].join(','));
   url.searchParams.set('layers', terrain ? '110' : '010');
   const main = new URL('main.js', target);
   const issues = [];
@@ -85,8 +106,21 @@ async function replay(page, target, terrain) {
     const add = entries => entries.forEach(({startTime, duration}) => tasks.push({startTime, duration}));
     const observer = new PerformanceObserver(list => add(list.getEntries()));
     observer.observe({type: 'longtask'});
+    const operations = {activeGroundChanges:0, footprintAnchors:0, terrainUploads:0, demRefreshCalls:0, demRefreshTiles:0,
+      selectionUpdates:0, admit_overview_jsonMs:0, admit_overview_jsonCalls:0,
+      register_candidates_jsonMs:0, register_candidates_jsonCalls:0, rasterJobs:0, gridBytes:0};
+    const postMessage = Worker.prototype.postMessage;
+    Worker.prototype.postMessage = function (message, ...rest) {
+      if (Array.isArray(message?.tiles) && Array.isArray(message.coords) && typeof message.key === 'string') {
+        operations.rasterJobs++;
+        for (const grid of message.tiles) {
+          if (grid) operations.gridBytes += grid.heights.byteLength + grid.validity.byteLength;
+        }
+      }
+      return postMessage.call(this, message, ...rest);
+    };
     window.__terrainMotion = {
-      operations: {activeGroundChanges:0, footprintAnchors:0, terrainUploads:0, demRefreshCalls:0, demRefreshTiles:0},
+      operations,
       longTasksSince(start) {
         add(observer.takeRecords());
         return tasks.filter(task => task.startTime >= start).map(task => Math.round(task.duration));
@@ -194,7 +228,7 @@ async function replay(page, target, terrain) {
       return state.pending === 0 && !probe.map.isMoving() && (!state.terrain || probe.map.isSourceLoaded(state.terrain));
     }, null, {timeout});
     final = await page.evaluate(() => window.__terrainMotion.snapshot());
-    if (!final.rendererReady || final.rendered === 0 || Boolean(final.terrain) !== terrain ||
+    if (!final.rendererReady || final.rendered === 0 || !final.buildings || Boolean(final.terrain) !== terrain ||
         terrain && (!Number.isFinite(final.atlasHeight) || !Number.isFinite(final.demHeight) || Math.abs(final.demHeight) < .05)) {
       throw new Error('Expected settled terrain and buildings at the destination');
     }
@@ -210,7 +244,7 @@ async function replay(page, target, terrain) {
   return {passed: !error && issues.length === 0, metrics, final, error, issues};
 }
 
-const report = {viewport, motion, duration, cadenceMs, quietMs, rounds, stops, browser: null, passed: false, samples: []};
+const report = {viewport, route, zoom, motion, duration, cadenceMs, quietMs, rounds, stops, browser: null, passed: false, samples: []};
 const output = process.env.BENCH_OUTPUT;
 const macChrome = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
 try {
@@ -225,7 +259,7 @@ try {
       args: ['--enable-unsafe-webgpu']})
   }, async browser => {
     report.browser = browser.version();
-    for (const target of targets) for (let round = 1; round <= rounds; round++) {
+    for (let round = 1; round <= rounds; round++) for (const target of round % 2 ? targets : [...targets].reverse()) {
       for (const terrain of [false, true]) {
         const page = await browser.newPage({viewport, reducedMotion: 'no-preference', serviceWorkers: 'block'});
         try {

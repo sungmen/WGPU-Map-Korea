@@ -266,6 +266,8 @@ for(const edge of [false,true])test(edge?'a terrain tile sharing a footprint bou
 
   h.update(inside);
   assert.deepEqual(tiles(),[terrainKey]);
+  assert.equal(h.stream.residentTerrain(neighborTerrain.slice('terrain:'.length))?.key,neighborTerrain);
+  assert.equal(h.stream.residentTerrain('7/112/50'),undefined);
   assert.equal(footprintUploads(),initialUploads+2*Number(edge));
   h.update(pan);
   assert.equal(terrainUploads(),2,'re-entering a cached terrain tile never re-uploads it');
