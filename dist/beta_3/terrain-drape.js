@@ -111,15 +111,16 @@ const TILE_PATH = /^wgpu-dem:\/\/tiles\/(7|8|9|10|11|12|13)\/(\d{1,4})\/(\d{1,4}
 const TILE_URL = `${PROTOCOL}://tiles/{z}/{x}/{y}`;
 const TRACKED_TILES_LIMIT = 2048;
 const REFRESH_INTERVAL = 100;
+const ERROR_RETRY_DELAYS = [250, 750, 2000];
 
 export function createTerrainDrape({map, maplibre, base, dataset, getManifest, getResidentTerrain, signal}) {
   const pages = new Map(), grids = new Map(), records = new Map(), dirty = new Set(), gridIds = new WeakMap();
-  const partial = new Set();
+  const partial = new Set(), retries = new Set();
   const rasterizer = createRasterizer(gridId);
   const empty = {data:null};
   let wanted = false, active = null, coverage = NO_TERRAIN, publishedCoverage = NO_TERRAIN;
   let cacheRevision, publishedCacheRevision;
-  let gridSequence = 0, revision = 0, refresh = 0, finalRefresh = 0;
+  let gridSequence = 0, revision = 0, refresh = 0, finalRefresh = 0, retryTimer;
 
   function gridToken(grid) {
     if (!gridIds.has(grid)) gridIds.set(grid, ++gridSequence);
@@ -157,7 +158,7 @@ export function createTerrainDrape({map, maplibre, base, dataset, getManifest, g
 
   function setContent(record, {signature, hasGaps}) {
     record.coverageRevision = revision;
-    if (record.desired !== signature) record.retryAt = 0;
+    if (record.desired !== signature) clearFailures(record);
     record.desired = signature;
     if (hasGaps) partial.add(record);
     else partial.delete(record);
@@ -165,8 +166,19 @@ export function createTerrainDrape({map, maplibre, base, dataset, getManifest, g
 
   function track(record) {
     if (record.coverageRevision !== revision) setContent(record, tileContent(record.coords));
-    if (!record.request && record.desired !== null && record.signature !== record.desired) dirty.add(record);
-    else dirty.delete(record);
+    const failures = record.failures ?? 0;
+    if (!record.request && record.desired !== null && failures <= ERROR_RETRY_DELAYS.length &&
+        (failures > 0 || record.signature !== record.desired)) {
+      dirty.add(record);
+    } else {
+      dirty.delete(record);
+    }
+  }
+
+  function clearFailures(record) {
+    record.retryAt = 0;
+    record.failures = 0;
+    retries.delete(record);
   }
 
   function remember(key, record) {
@@ -180,6 +192,7 @@ export function createTerrainDrape({map, maplibre, base, dataset, getManifest, g
         records.delete(oldKey);
         dirty.delete(old);
         partial.delete(old);
+        retries.delete(old);
         break;
       }
     }
@@ -228,6 +241,7 @@ export function createTerrainDrape({map, maplibre, base, dataset, getManifest, g
     setContent(record, content);
     remember(key, record);
     dirty.delete(record);
+    retries.delete(record);
     const requestSignal = AbortSignal.any([controller.signal, active.signal]);
     try {
       const tiles = content.tiles ?? await fallbackTiles(z, x, y, controller);
@@ -247,6 +261,7 @@ export function createTerrainDrape({map, maplibre, base, dataset, getManifest, g
       // Wait for MapLibre to finish decoding this image before refreshing the
       // tile again, even if the active grids changed while the worker ran.
       request.signature = content.signature;
+      request.hasImage = true;
       return {data:image};
     } catch (error) {
       if (records.get(key) === record && record.request === request) {
@@ -257,26 +272,87 @@ export function createTerrainDrape({map, maplibre, base, dataset, getManifest, g
     }
   }
 
-  function tileLoaded({sourceId,coord}) {
-    if (sourceId !== SOURCE || !coord) return;
+  function refreshBorder(tile, neighbor, relation, dx, dy) {
+    tile.dem.backfillBorder(neighbor.dem, dx, dy);
+    relation.backfilled = true;
+    tile.needsTerrainPrepare = true;
+    tile.needsHillshadePrepare = true;
+    tile.needsColorReliefPrepare = true;
+  }
+
+  // In MapLibre 6.13 a reload resets the incoming tile's flags, while an
+  // existing neighbor still marks its reciprocal padding as filled. Update
+  // those copies in place and keep MapLibre as the sole owner of decoded tiles.
+  function refreshNeighborBorders(record, tile) {
+    if (!tile?.dem?.backfillBorder || typeof WeakRef !== 'function') return;
+    if (record.tile?.deref() === tile && record.signature === record.request.signature) return;
+    record.tile = new WeakRef(tile);
+    const [z, x, y] = record.coords;
+    const side = 2 ** z;
+    for (let dy = -1; dy <= 1; dy++) {
+      if (y + dy < 0 || y + dy >= side) continue;
+      for (let dx = -1; dx <= 1; dx++) {
+        if (!dx && !dy) continue;
+        const neighborX = (x + dx + side) % side;
+        const neighbor = records.get(`${z}/${neighborX}/${y + dy}`)?.tile?.deref();
+        if (!neighbor?.dem?.backfillBorder || neighbor.dem.dim !== tile.dem.dim) continue;
+        const adjacent = tile.neighboringTiles?.[neighbor.tileID.key];
+        const reciprocal = neighbor.neighboringTiles?.[tile.tileID.key];
+        if (!adjacent || !reciprocal) continue;
+        if (!adjacent.backfilled) refreshBorder(tile, neighbor, adjacent, dx, dy);
+        refreshBorder(neighbor, tile, reciprocal, -dx, -dy);
+      }
+    }
+  }
+
+  function eventRecord({sourceId, tile, coord = tile?.tileID}) {
+    if (sourceId !== SOURCE || !coord?.canonical) return;
     const {z, x, y} = coord.canonical;
-    const record = records.get(`${z}/${x}/${y}`);
+    return records.get(`${z}/${x}/${y}`);
+  }
+
+  function tileLoaded(event) {
+    const record = eventRecord(event);
     if (record?.request?.signature === undefined) return;
+    if (record.request.hasImage) refreshNeighborBorders(record, event.tile);
     record.signature = record.request.signature;
     record.request = null;
-    record.retryAt = 0;
+    clearFailures(record);
     track(record);
     if (dirty.has(record)) schedule();
   }
 
-  function tileAborted({sourceId,tile,coord = tile?.tileID}) {
-    if (sourceId !== SOURCE || !coord) return;
-    const {z, x, y} = coord.canonical;
-    const record = records.get(`${z}/${x}/${y}`);
+  function tileAborted(event) {
+    const record = eventRecord(event);
     if (record) {
       record.request = null;
       track(record);
     }
+  }
+
+  function tileFailed(event) {
+    const record = eventRecord(event);
+    if (!record) return;
+    record.request = null;
+    track(record);
+    if (record.desired === null) return;
+    const failures = record.failures ?? 0;
+    const delay = ERROR_RETRY_DELAYS[failures];
+    record.failures = Math.min(failures + 1, ERROR_RETRY_DELAYS.length + 1);
+    retries.delete(record);
+    if (delay !== undefined) {
+      record.retryAt = performance.now() + delay;
+      retries.add(record);
+    }
+    track(record);
+    scheduleErrorRetry();
+  }
+
+  function scheduleErrorRetry() {
+    clearTimeout(retryTimer);
+    let earliest = Infinity;
+    for (const record of retries) earliest = Math.min(earliest, record.retryAt);
+    if (wanted && Number.isFinite(earliest)) retryTimer = setTimeout(schedule, Math.max(0, earliest - performance.now()));
   }
 
   function apply() {
@@ -312,10 +388,14 @@ export function createTerrainDrape({map, maplibre, base, dataset, getManifest, g
       for (const record of dirty) {
         if ((record.retryAt ?? 0) > now) continue;
         record.retryAt = now + REFRESH_INTERVAL;
+        // MapLibre ignores out-of-view coordinates. Do not keep scheduling a
+        // timer for them unless an actual reload reports another error.
+        retries.delete(record);
         changed.push(record.id);
       }
       if (changed.length) map.refreshTiles(SOURCE, changed);
     }
+    scheduleErrorRetry();
     if (current?.source !== SOURCE) map.setTerrain({source:SOURCE, exaggeration:1});
   }
 
@@ -339,6 +419,7 @@ export function createTerrainDrape({map, maplibre, base, dataset, getManifest, g
 
   function reset() {
     clearTimeout(finalRefresh);
+    clearTimeout(retryTimer);
     active?.abort();
     active = null;
     rasterizer.stop();
@@ -347,6 +428,7 @@ export function createTerrainDrape({map, maplibre, base, dataset, getManifest, g
     records.clear();
     dirty.clear();
     partial.clear();
+    retries.clear();
   }
 
   maplibre.addProtocol(PROTOCOL, loadTile);
@@ -355,7 +437,7 @@ export function createTerrainDrape({map, maplibre, base, dataset, getManifest, g
   map.on('sourcedata', tileLoaded);
   map.on('sourcedataabort', tileAborted);
   // DEM decoding can fail after the protocol already returned its bitmap.
-  map.on('error', tileAborted);
+  map.on('error', tileFailed);
   signal.addEventListener('abort', () => {
     if (refresh) cancelAnimationFrame(refresh);
     reset();
@@ -363,7 +445,7 @@ export function createTerrainDrape({map, maplibre, base, dataset, getManifest, g
     map.off('moveend', settle);
     map.off('sourcedata', tileLoaded);
     map.off('sourcedataabort', tileAborted);
-    map.off('error', tileAborted);
+    map.off('error', tileFailed);
     maplibre.removeProtocol(PROTOCOL);
   }, {once:true});
   return {

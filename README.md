@@ -175,3 +175,10 @@ node tests/korea-realdata-smoke.js
 BENCH_HEADLESS=1 node scripts/check-national-terrain-motion.mjs \
   http://127.0.0.1:8099/beta_3/ http://127.0.0.1:8094/beta_3/
 ```
+
+DEM 경계 갱신은 아래 명령으로 검증한다. 한쪽 타일의 고도만 바꾼 뒤 Chrome에서 이웃 경계의 높이와 타일 요청 횟수를 비교하고 화면을 저장한다. 두 번째 URL에는 DEM 경계 수정 전 버전을 사용할 수 있다.
+
+```sh
+BENCH_HEADLESS=1 BENCH_OUTPUT=reports/dem-border node scripts/check-national-dem-border.mjs \
+  http://127.0.0.1:8099/beta_3/
+```

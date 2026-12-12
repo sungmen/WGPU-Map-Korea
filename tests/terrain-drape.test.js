@@ -101,11 +101,11 @@ function drapeHarness(t, createBitmap = async () => ({close() {}}), getResidentT
     drape, refreshes, visible, map,
     get pendingFrames() {return frames.size;},
     protocol: (coords) => handler({url:'wgpu-dem://tiles/' + coords}, new AbortController()),
-    complete(z, x, y) {listeners.get('sourcedata')({sourceId:'national-dem', coord:{canonical:{z,x,y}}});},
+    complete(z, x, y, tile) {listeners.get('sourcedata')({sourceId:'national-dem', coord:{canonical:{z,x,y}}, tile});},
     error(z, x, y, sourceId = 'national-dem') {listeners.get('error')({sourceId, tile:{tileID:{canonical:{z,x,y}}}});},
     move() {listeners.get('move')();},
-    frame() {
-      clock += 101;
+    frame(elapsed = 101) {
+      clock += elapsed;
       const callbacks = [...frames.values()];
       frames.clear();
       for (const callback of callbacks) callback();
@@ -144,7 +144,8 @@ test('partial DEM coverage uses only a resident ancestor and releases it when th
   assert.equal(h.refreshes.length, 4);
 });
 
-test('a failed MapLibre decode releases the pending request without an immediate retry loop', async t => {
+test('a failed MapLibre decode retries at rest and successful loading resets the retry budget', async t => {
+  t.mock.timers.enable({apis:['setTimeout']});
   const h = drapeHarness(t);
   const coord = '12/3492/1588';
   h.visible.add(coord);
@@ -155,13 +156,103 @@ test('a failed MapLibre decode releases the pending request without an immediate
   assert.equal(h.pendingFrames, 0);
   h.error(12, 3492, 1588);
   assert.equal(h.pendingFrames, 0);
-  h.move();
-  h.frame();
+  t.mock.timers.tick(249);
+  h.frame(249);
+  assert.deepEqual(h.refreshes, [], 'an error must wait before retrying');
+  t.mock.timers.tick(1);
+  h.frame(1);
   assert.deepEqual(h.refreshes, [[{z:12,x:3492,y:1588}]]);
   await h.protocol(coord);
   h.complete(12, 3492, 1588);
   h.move();
   assert.equal(h.pendingFrames, 0);
+  h.error(12, 3492, 1588);
+  t.mock.timers.tick(250);
+  h.frame(250);
+  assert.equal(h.refreshes.length, 2, 'success restores the first retry delay');
+});
+
+test('idle DEM retries are bounded and leaving the viewport does not sustain a timer', async t => {
+  t.mock.timers.enable({apis:['setTimeout']});
+  const h = drapeHarness(t);
+  const coord = '12/3492/1588';
+  h.visible.add(coord);
+  h.drape.setEnabled(true, [grid(coord, () => 220)]);
+  for (const delay of [250, 750, 2000]) {
+    await h.protocol(coord);
+    h.error(12, 3492, 1588);
+    t.mock.timers.tick(delay);
+    h.frame(delay);
+  }
+  await h.protocol(coord);
+  h.error(12, 3492, 1588);
+  t.mock.timers.tick(10_000);
+  h.move();
+  h.frame(10_000);
+  assert.equal(h.refreshes.length, 3);
+
+  h.drape.setEnabled(true, [grid(coord, () => 280)]);
+  h.frame();
+  assert.equal(h.refreshes.length, 4, 'new content clears an exhausted retry budget');
+  await h.protocol(coord);
+  h.error(12, 3492, 1588);
+  h.visible.delete(coord);
+  t.mock.timers.tick(250);
+  h.frame(250);
+  assert.deepEqual(h.refreshes.at(-1), []);
+  t.mock.timers.tick(10_000);
+  h.frame(10_000);
+  assert.equal(h.refreshes.length, 5);
+
+  h.visible.add(coord);
+  await h.protocol(coord);
+  h.error(12, 3492, 1588);
+  h.drape.setEnabled(false, []);
+  t.mock.timers.tick(10_000);
+  h.frame(10_000);
+  assert.equal(h.refreshes.length, 5, 'disabling terrain cancels the pending retry');
+});
+
+test('a changed DEM repairs the cached neighbor edge without a second raster request', async t => {
+  const h = drapeHarness(t);
+  const aKey = '12/3492/1588', bKey = '12/3493/1588';
+  const west = grid(aKey, () => 100), east = grid(bKey, () => 200);
+  function dem(height) {
+    return {height, dim:DEM_SIZE, edges:new Map(),
+      backfillBorder(donor, dx, dy) {this.edges.set(`${dx}/${dy}`, donor.height);}};
+  }
+  function tile(x, height) {
+    return {tileID:{key:String(x)}, dem:dem(height), neighboringTiles:{}};
+  }
+  const left = tile(3492, 100), right = tile(3493, 200);
+  left.neighboringTiles['3493'] = {backfilled:true};
+  right.neighboringTiles['3492'] = {backfilled:true};
+  left.dem.backfillBorder(right.dem, 1, 0);
+  right.dem.backfillBorder(left.dem, -1, 0);
+  h.visible.add(aKey);
+  h.visible.add(bKey);
+  h.drape.setEnabled(true, [west, east]);
+  await h.protocol(aKey);
+  h.complete(12, 3492, 1588, left);
+  await h.protocol(bKey);
+  h.complete(12, 3493, 1588, right);
+  assert.equal(right.dem.edges.get('-1/0'), 100);
+  right.needsTerrainPrepare = right.needsHillshadePrepare = right.needsColorReliefPrepare = false;
+  h.visible.delete(bKey);
+  h.drape.setEnabled(true, [grid(aKey, () => 160), east]);
+  h.frame();
+  assert.deepEqual(h.refreshes, [[{z:12, x:3492, y:1588}]]);
+  await h.protocol(aKey);
+  left.dem = dem(160);
+  left.neighboringTiles['3493'] = {backfilled:false};
+  h.complete(12, 3492, 1588, left);
+  assert.equal(left.dem.edges.get('1/0'), 200);
+  assert.equal(right.dem.edges.get('-1/0'), 160);
+  assert.ok(right.needsTerrainPrepare && right.needsHillshadePrepare && right.needsColorReliefPrepare);
+  h.visible.add(bKey);
+  h.move();
+  h.frame();
+  assert.equal(h.refreshes.length, 1, 'the neighbor retains its raster and repaired edges on return');
 });
 
 test('an ancestor arriving or leaving without a camera change never publishes a partial raster', async t => {
