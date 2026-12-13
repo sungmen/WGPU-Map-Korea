@@ -17,6 +17,9 @@ from lib.public_search import SEARCH_INDEX, SHARED_SEARCH_PATH
 SCRIPT_DIR = Path(__file__).resolve().parent
 DATA_PATH = "/data/korea/"
 DATA_FOLDERS = {"nodes", "overview", "terrain", "ground", "search"}
+REFINEMENT_PATH = re.compile(
+    r"refinement/(?:gunpo/(?:overview|terrain)|nationwide/overview)/[0-9]+/[0-9]+/[A-Za-z0-9_.-]+\.gz"
+)
 DATA_FILES = {"sources.json", "quality.json", "apartment-ids.json.gz"}
 MIME = {"js": "text/javascript; charset=utf-8", "html": "text/html; charset=utf-8",
         "css": "text/css; charset=utf-8", "json": "application/geo+json"}
@@ -266,7 +269,8 @@ class PreviewHandler(SimpleHTTPRequestHandler):
             candidate = self.dataset.joinpath(*parts[1:]).resolve()
             if candidate.is_relative_to(self.dataset) and candidate.is_file():
                 relative = candidate.relative_to(self.dataset).parts
-                if relative[0] in DATA_FOLDERS or (len(relative) == 1 and relative[0] in DATA_FILES):
+                if (relative[0] in DATA_FOLDERS or (len(relative) == 1 and relative[0] in DATA_FILES)
+                        or REFINEMENT_PATH.fullmatch("/".join(relative))):
                     return str(candidate)
         return str(SCRIPT_DIR / "missing-preview-file")
 

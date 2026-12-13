@@ -210,6 +210,23 @@ class PreviewMetroTest(unittest.TestCase):
             self.assertEqual(status, 200)
             self.assertEqual(raw, get(endpoint + "?" + urlencode({"route": route["id"]}))[2])
 
+    def test_refinement_payloads_stay_inside_the_preview_allowlist(self):
+        with tempfile.TemporaryDirectory() as directory:
+            dataset = Path(directory).resolve() / "korea-lite"
+            handler = preview.PreviewHandler.__new__(preview.PreviewHandler)
+            handler.dataset = dataset
+            for path, allowed in [
+                ("refinement/nationwide/overview/13/6984/3178-0.json.gz", True),
+                ("refinement/gunpo/terrain/13/6984/3178.ground.bin.gz", True),
+                ("refinement/gunpo/subway/13/6984/3178.mesh.bin.gz", False),
+                ("refinement/gunpo/terrain/13/6984/raw.sqlite", False),
+            ]:
+                target = dataset / path
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.touch()
+                resolved = handler.translate_path(f"/data/korea/{dataset.name}/{path}")
+                self.assertEqual(Path(resolved) == target, allowed, path)
+
     def test_reversed_adjacent_track_preserves_route_sides_at_join(self):
         reversed_track = {"type": "LineString", "coordinates": [[127.02, 37.52], LINE["coordinates"][-1]]}
         output = self.display(self.feature(LINE, ROUTES[:2]), self.feature(reversed_track, ROUTES[:2]))
