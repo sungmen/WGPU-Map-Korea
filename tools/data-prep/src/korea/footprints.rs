@@ -11,6 +11,20 @@ const MAX_FEATURES: usize = 900;
 // while leaving room for sibling transitions and terrain under 128/96 MiB.
 const COARSE_REPRESENTATIVES: usize = 512;
 const TARGET_CHUNK_GEOMETRY: usize = 2 * 1024 * 1024;
+const REFRESH_FEATURES: usize = 384;
+
+pub fn index_buildings(pbf: &Path, sha256: &str, index: &Path) -> Result<()> {
+    let actual = digest(pbf)?;
+    ensure!(actual == sha256, "OSM extract SHA-256 mismatch");
+    let mut db = db_open(index)?;
+    extract(&mut db, pbf, &actual, true)?;
+    normalize_buildings(&mut db, &[], true)?;
+    db.execute(
+        "INSERT OR REPLACE INTO meta VALUES('source_bytes',?1)",
+        [fs::metadata(pbf)?.len().to_string()],
+    )?;
+    Ok(())
+}
 
 #[derive(Default)]
 struct Mesh {
@@ -196,7 +210,7 @@ fn save_chunk(out: &Path, key: Key, number: usize, chunk: &mut Chunk) -> Result<
     )
 }
 
-fn overview(db: &Connection, out: &Path, key: Key) -> Result<Vec<Value>> {
+fn overview(db: &Connection, out: &Path, key: Key, max_features: usize) -> Result<Vec<Value>> {
     let shift = LEAF_Z - key.z;
     let minx = key.x << shift;
     let miny = key.y << shift;
@@ -229,7 +243,7 @@ fn overview(db: &Connection, out: &Path, key: Key) -> Result<Vec<Value>> {
                 let estimated = serde_json::to_vec(&record.properties)?.len() + 768;
                 let mut geometry = footprint_mesh(&record, key, 1)?;
                 if !chunk.records.is_empty()
-                    && (chunk.records.len() >= MAX_FEATURES
+                    && (chunk.records.len() >= max_features
                         || chunk.mesh.vertices.len()
                             + geometry.vertices.len()
                             + (chunk.mesh.indices.len() + geometry.indices.len()) * 4
@@ -324,23 +338,34 @@ fn immutable_links(source: &Path, out: &Path) -> Result<u64> {
         if kind.is_dir() {
             count += immutable_links(&entry.path(), &target)?;
         } else if kind.is_file() {
-            if !target.exists() && fs::hard_link(entry.path(), &target).is_err() {
-                fs::copy(entry.path(), &target)?;
-            }
-            ensure!(
-                fs::metadata(entry.path())?.len() == fs::metadata(target)?.len(),
-                "Reusable dataset file length changed"
-            );
+            immutable_link(&entry.path(), &target)?;
             count += 1;
         }
     }
     Ok(count)
 }
 
+fn immutable_link(source: &Path, out: &Path) -> Result<()> {
+    if !out.exists() {
+        fs::create_dir_all(out.parent().context("Dataset output directory")?)?;
+        if fs::hard_link(source, out).is_err() {
+            fs::copy(source, out)?;
+        }
+    }
+    ensure!(
+        fs::metadata(source)?.len() == fs::metadata(out)?.len(),
+        "Reusable dataset file length changed"
+    );
+    Ok(())
+}
+
 fn page_keys(root: &Path) -> Result<Vec<Key>> {
     let mut keys = Vec::new();
     for z in ROOT_Z..=LEAF_Z {
         let directory = root.join(format!("nodes/{z}"));
+        if !directory.exists() {
+            continue;
+        }
         for x in fs::read_dir(directory)? {
             let x = x?;
             let x_value: u32 = x.file_name().to_string_lossy().parse()?;
@@ -363,6 +388,221 @@ fn page_keys(root: &Path) -> Result<Vec<Key>> {
     }
     keys.sort_by_key(|k| (std::cmp::Reverse(k.z), k.x, k.y));
     Ok(keys)
+}
+
+pub fn refresh(terrain_source: &Path, index: &Path, receipt: &Path, out: &Path) -> Result<()> {
+    let terrain_source = terrain_source.canonicalize()?;
+    fs::create_dir_all(out)?;
+    let out = out.canonicalize()?;
+    ensure!(
+        !out.starts_with(&terrain_source)
+            && !terrain_source.starts_with(&out)
+            && fs::read_dir(&out)?.next().is_none(),
+        "Use a separate, empty destination for building refresh"
+    );
+    let receipt = read_json(receipt.to_owned())?;
+    let dataset = receipt["datasetId"]
+        .as_str()
+        .context("Refresh dataset ID")?;
+    let snapshot = receipt["snapshot"].as_str().context("OSM snapshot")?;
+    ensure!(
+        out.file_name().and_then(|name| name.to_str()) == Some(dataset),
+        "Destination name does not match refresh receipt"
+    );
+    let mut manifest = read_json(terrain_source.join("manifest.json"))?;
+    ensure!(
+        manifest["datasetId"] == "korea-261009-pages-shared-v4"
+            && manifest["buildingRepresentation"] == REPRESENTATION
+            && manifest["subway"] == json!([]),
+        "Expected the compact public terrain dataset"
+    );
+    let db = Connection::open_with_flags(index, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    db.execute_batch("PRAGMA cache_size=-32768; PRAGMA temp_store=FILE;")?;
+    let meta = |key: &str| {
+        db.query_row("SELECT value FROM meta WHERE key=?1", [key], |r| {
+            r.get::<_, String>(0)
+        })
+    };
+    let pbf = &receipt["file"];
+    ensure!(
+        pbf["sha256"] == meta("source")?
+            && pbf["bytes"].as_u64() == Some(meta("source_bytes")?.parse()?)
+            && meta("normalized")? == "[]",
+        "Building index must be the complete verified OSM extract from the release receipt"
+    );
+
+    let count = db.query_row("SELECT count(*) FROM buildings", [], |row| {
+        row.get::<_, i64>(0)
+    })? as u64;
+    let failures = db.query_row("SELECT count(*) FROM failures", [], |row| {
+        row.get::<_, i64>(0)
+    })? as u64;
+    let mut provenance = read_json(terrain_source.join("sources.json"))?;
+    let files = provenance["files"].as_array_mut().context("Source list")?;
+    files.retain(|file| {
+        !file["file"]
+            .as_str()
+            .is_some_and(|name| name.ends_with(".osm.pbf"))
+    });
+    files.insert(0, pbf.clone());
+    provenance["snapshot"] = json!(snapshot);
+    provenance["osm"]["replication_timestamp"] = receipt["replication_timestamp"].clone();
+    provenance["osm"]["replication_sequence"] = receipt["replication_sequence"].clone();
+    write_json(out.join("sources.json"), &provenance)?;
+    let mut reused = BTreeSet::new();
+
+    // Every populated z13 tile belongs either to its own terrain page or to
+    // the nearest existing quadtree ancestor. New outlying root tiles have no
+    // terrain and still retain all their OSM outlines.
+    let mut keys = page_keys(&terrain_source)?
+        .into_iter()
+        .collect::<BTreeSet<_>>();
+    let mut detail = BTreeMap::<Key, Vec<Key>>::new();
+    let mut statement = db.prepare("SELECT DISTINCT x,y FROM buildings ORDER BY x,y")?;
+    for leaf in statement.query_map([], |row| {
+        Ok(Key {
+            z: LEAF_Z,
+            x: row.get(0)?,
+            y: row.get(1)?,
+        })
+    })? {
+        let leaf = leaf?;
+        let mut page = leaf;
+        while !keys.contains(&page) && page.z > ROOT_Z {
+            page = page.parent();
+        }
+        keys.insert(page);
+        if page != leaf {
+            detail.entry(page).or_default().push(leaf);
+        }
+    }
+    let mut stubs = BTreeMap::new();
+    let mut emitted = 0u64;
+    for (number, key) in keys.iter().rev().enumerate() {
+        let path = format!("nodes/{}.json", key.name());
+        let mut page = if terrain_source.join(&path).is_file() {
+            read_json(terrain_source.join(&path))?
+        } else {
+            json!({"formatVersion":2,"key":key.name(),"z":key.z,"x":key.x,"y":key.y,
+                "origin":key.origin(),"bounds":key.bounds(),"children":[]})
+        };
+        let terrain = &page["terrain"];
+        if !terrain.is_null() {
+            ensure!(
+                terrain["vertices"].is_null() && terrain["indices"].is_null(),
+                "Expected terrain height and validity grids in {path}"
+            );
+            for kind in ["ground", "validity"] {
+                let url = terrain[kind]["url"]
+                    .as_str()
+                    .context("Terrain payload URL")?;
+                let relative = Path::new(url);
+                ensure!(
+                    relative
+                        .components()
+                        .all(|c| matches!(c, std::path::Component::Normal(_))),
+                    "Terrain payload must be relative to the source dataset"
+                );
+                if reused.insert(url.to_owned()) {
+                    let input = terrain_source.join(relative).canonicalize()?;
+                    ensure!(
+                        input.starts_with(&terrain_source),
+                        "Terrain source symlink escapes the dataset"
+                    );
+                    immutable_link(&input, &out.join(relative))?;
+                }
+            }
+        }
+        let mut chunks = overview(&db, &out, *key, REFRESH_FEATURES)?;
+        let feature_count = |chunks: &[Value]| {
+            chunks
+                .iter()
+                .map(|chunk| chunk["instanceCount"].as_u64().unwrap())
+                .sum::<u64>()
+        };
+        if key.z == LEAF_Z {
+            emitted += feature_count(&chunks);
+        }
+        if let Some(leaves) = detail.get(key) {
+            for leaf in leaves {
+                let mut tile = overview(&db, &out, *leaf, REFRESH_FEATURES)?;
+                emitted += feature_count(&tile);
+                for chunk in &mut tile {
+                    chunk["detailZoom"] = json!(LEAF_Z);
+                }
+                chunks.append(&mut tile);
+            }
+        }
+        page["datasetId"] = json!(dataset);
+        page["buildingRepresentation"] = json!(REPRESENTATION);
+        page["overview"] = json!(chunks);
+        page["details"] = json!([]);
+        for child in page["children"]
+            .as_array_mut()
+            .context("Terrain page children")?
+        {
+            *child = stubs
+                .get(child["key"].as_str().context("Child key")?)
+                .cloned()
+                .context("Terrain child was not built")?;
+        }
+        let bytes = serde_json::to_vec(&page)?;
+        ensure!(
+            bytes.len() <= MAX_CHUNK,
+            "Refreshed page exceeds size limit: {path}"
+        );
+        write(out.join(&path), &bytes)?;
+        stubs.insert(key.name(), node_stub(&page, &bytes));
+        if (number + 1).is_multiple_of(400) {
+            println!(
+                "Refreshed pages {}/{} ({emitted} detailed footprints)",
+                number + 1,
+                keys.len()
+            );
+        }
+    }
+    ensure!(
+        emitted == count && count > 0,
+        "Refresh did not cover all normalized building footprints"
+    );
+    let previous = manifest["datasetId"].clone();
+    for field in [
+        "coverage",
+        "filesUrl",
+        "licenseUrl",
+        "apartmentIds",
+        "searchIndexUrl",
+        "previewCoverage",
+    ] {
+        manifest.as_object_mut().unwrap().remove(field);
+    }
+    manifest["datasetId"] = json!(dataset);
+    manifest["derivedFromDatasetId"] = previous.clone();
+    manifest["terrainSourceDatasetId"] = previous;
+    manifest["snapshot"] = json!(snapshot);
+    manifest["canonicalBuildings"] = json!(count);
+    manifest["sourceCanonicalBuildings"] = json!(count);
+    manifest["footprints"]["maxCanonicalPerResource"] = json!(REFRESH_FEATURES);
+    manifest["roots"] = json!(
+        keys.iter()
+            .filter(|key| key.z == ROOT_Z)
+            .map(|key| &stubs[&key.name()])
+            .collect::<Vec<_>>()
+    );
+    manifest["qualityUrl"] = json!("quality.json");
+    write_json(
+        out.join("quality.json"),
+        &json!({
+            "snapshot":snapshot,"detailedCanonicalBuildings": count,
+        "sourceNormalizationFailures":failures, "reusedImmutableTerrainFiles":reused.len(),
+        }),
+    )?;
+    write_json(out.join("manifest.pending.json"), &manifest)?;
+    fs::rename(out.join("manifest.pending.json"), out.join("manifest.json"))?;
+    println!(
+        "Refreshed {count} normalized OSM footprints; {failures} source geometries could not be normalized"
+    );
+    Ok(())
 }
 
 pub fn derive(source: &Path, out: &Path) -> Result<()> {
@@ -427,7 +667,7 @@ pub fn derive(source: &Path, out: &Path) -> Result<()> {
     println!("Reused {reused} immutable terrain/ground/subway files; {count} canonical footprints");
     for (number, key) in keys.iter().enumerate() {
         let mut page = read_json(source.join(format!("nodes/{}.json", key.name())))?;
-        let overview = overview(&db, &out, *key)
+        let overview = overview(&db, &out, *key, MAX_FEATURES)
             .with_context(|| format!("Original footprints in {}", key.name()))?;
         for resource in &overview {
             total_features += resource["instanceCount"].as_u64().unwrap();
@@ -784,7 +1024,7 @@ pub fn verify(dataset: &Path) -> Result<()> {
                 serde_json::from_slice(&decoded(dataset, &resource["metadata"])?)?;
             let count = validate_chunk(resource, &mesh, &indices, &instances, &metadata)? as u64;
             appearances += count;
-            if key.z == LEAF_Z {
+            if key.z == LEAF_Z || resource["detailZoom"] == LEAF_Z {
                 leaves += count;
                 leaf_vertices += (mesh.len() / 28) as u64;
                 leaf_indices += (indices.len() / 4) as u64;
@@ -993,7 +1233,7 @@ mod tests {
             let [w, n, e, s] = building.bounds;
             db.execute("INSERT INTO buildings(gid,x,y,west,north,east,south,height,area,geometry,properties) VALUES(?1,?2,?3,?4,?5,?6,?7,23,7,?8,?9)",params![format!("way/{i:05}"),KEY.x,KEY.y,w,n,e,s,building.geometry,serde_json::to_vec(&building.properties).unwrap()]).unwrap();
         }
-        let resources = overview(&db, &out, KEY).unwrap();
+        let resources = overview(&db, &out, KEY, MAX_FEATURES).unwrap();
         assert_eq!(resources.len(), 2);
         assert_eq!(
             resources

@@ -3,7 +3,7 @@ import * as maplibre from '../vendor/maplibre-gl.mjs';
 import {skyAt} from '../sky.js';
 import {QUALITY_PRESETS,qualityDimensions} from '../quality.js';
 import {createRendererLifecycle} from '../renderer-lifecycle.js';
-import {createNationalStream,DEFAULT_TERRAIN_OPACITY} from './stream.js?v=verified-terrain-grid';
+import {createNationalStream,DEFAULT_TERRAIN_OPACITY} from './stream.js?v=building-refresh';
 import {fetchPage,loadApartmentIds} from './resources.js?v=stream-validation';
 import {createNationalMetrics} from './performance.js';
 import {createFrameCamera} from './camera-frame.js?v=render-performance';
@@ -119,8 +119,8 @@ function resize(){
   Object.assign(renderSize,{width,height,quality,renderer});
 }
 async function ensureWasm(){
-  module??=await import('../pkg/korea_map.js?v=verified-terrain-grid');
-  wasmReady??=module.default({module_or_path:new URL('../pkg/korea_map_bg.wasm?v=verified-terrain-grid',import.meta.url)}).catch(error=>{wasmReady=null;throw error;});
+  module??=await import('../pkg/korea_map.js?v=building-refresh');
+  wasmReady??=module.default({module_or_path:new URL('../pkg/korea_map_bg.wasm?v=building-refresh',import.meta.url)}).catch(error=>{wasmReady=null;throw error;});
   await wasmReady;scope.signal.throwIfAborted();return module;
 }
 function ready(){if(!renderer||lifecycle.state!=='ready')return false;if(renderer.is_device_lost()){void lifecycle.recover().catch(()=>{});return false;}return true;}
@@ -189,6 +189,8 @@ async function loadData(restart=false){
     filesLink.hidden=prepared.filesHref===null;
     if(prepared.filesHref===null)filesLink.removeAttribute('href');
     else filesLink.href=prepared.filesHref;
+    $('#data-license').href=next.licenseUrl==='DATA-LICENSE.txt'?new URL(next.licenseUrl,base).href:'./DATA-LICENSE.txt';
+    $('#building-snapshot').textContent=/^\d{4}-\d{2}-\d{2}$/.test(next.snapshot)?`(${next.snapshot})`:'';
     subwayLayer.hidden=$('#subway-source').hidden=!prepared.subwayAvailable;
     $('#building-detail').textContent=prepared.buildingDetail;
     syncTerrainDrape();

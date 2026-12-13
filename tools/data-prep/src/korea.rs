@@ -412,6 +412,13 @@ fn normalize_buildings(db: &mut Connection, subset: &[f64], resume: bool) -> Res
                 &json!({"height_m":obj.tags().get("height").and_then(|h|buildings::meters(&json!(h.as_str()))),"building_levels_raw":obj.tags().get("building:levels").map(|v|v.as_str()),"min_height_raw":obj.tags().get("min_height").map(|v|v.as_str())}),
             );
             properties["globalId"] = json!(gid);
+            if obj
+                .tags()
+                .get("building")
+                .is_some_and(|v| v == "apartments")
+            {
+                properties["building"] = json!("apartments");
+            }
             properties["name"] = json!(
                 obj.tags()
                     .get("name:ko")

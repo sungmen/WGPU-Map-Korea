@@ -29,7 +29,7 @@ WebGPU 지원 브라우저에서 [전국 지도](http://127.0.0.1:8091/beta_3/)�
 
 상단 **위치 검색**에서 건물 이름, 도로명 주소와 공원·병원·박물관 등 OSM에 등록된 장소를 찾을 수 있다. 도시철도가 포함된 배포에서는 역 이름도 검색된다. 결과를 선택하면 해당 위치로 이동하고 핀을 놓는다. **즐겨찾기**에는 핀 또는 지도 중심을 저장할 수 있다. 저장한 위치는 같은 브라우저와 사이트에서 다시 열 수 있다.
 
-검색 인덱스는 경량판과 전국 상세판이 공유하는 OSM 스냅샷의 건물 이름과 주소 태그로 만든다. 주소 검색은 이 스냅샷에 등록된 범위만 제공한다. 경량판에서 일부 검색 위치는 입체 건물 없이 배경지도와 표시점으로 보인다. 각 데이터 폴더에 인덱스를 생성하려면 다음 명령의 `--dataset`에 해당 폴더를 지정한다. 필요한 경우 `--dataset`을 반복해서 지정할 수 있다.
+공용 검색 인덱스의 건물 이름과 주소는 2026-10-09 OSM 스냅샷에 등록된 범위에서 제공한다. 2026-12-12 건물 외곽선 경량판에도 이 검색을 연결할 수 있다. 각 데이터 폴더에 인덱스를 생성하려면 다음 명령의 `--dataset`에 해당 폴더를 지정한다. 필요한 경우 `--dataset`을 반복해서 지정할 수 있다.
 
 ```sh
 python3 scripts/export-place-search.py \
@@ -76,19 +76,36 @@ python3 scripts/preview-national.py --out out \
 
 ## 배포
 
-기본 경량 패키지는 전국 OSM 스냅샷의 건물 외곽선 1,360,400개와 경량 지형 타일을 포함한다. 기존 경량판의 건물과 지형을 바탕으로, 가까이 확대하면 전국 상세 건물을 현재 화면 범위에 맞춰 가져온다. 높이가 등록되지 않은 건물에는 기존 아파트·빌라·일반 건물 높이 규칙을 적용하며 선택창에는 실제 크기가 미상으로 표시된다. 최신 배경지도와 2026-10-09 건물 스냅샷 사이에는 수록 시점 차이가 있을 수 있다.
+경량판 `korea-261212-pages-shared-v5`는 Geofabrik의 2026-12-12 UTC OSM 스냅샷에서 전국 건물 외곽선을 가져온다. 건물의 이름·높이·층수 태그와 아파트 분류를 같은 원본에서 읽는다. 도시철도·검색은 별도로 검증한 2026-10-09 공개 자료를 함께 게시할 수 있고 각 자료의 출처 메뉴에 날짜를 표시한다. [원본 파일과 체크섬](scripts/korea-building-release.json)
 
-기본 패키징은 `.local-data/pages-size-2026-11-25/site/data/korea/korea-261009-pages-shared-v1/`과 같은 시점의 `../data/south-korea/derived/beta_3/korea-261009-footprint-v3/`를 사용한다. 자료 경로가 다르거나 기존 v2를 바탕으로 다시 만들 때는 `--source <경량 기본 자료 폴더>`와 `--refinement-source <같은 OSM 스냅샷의 상세 자료 폴더>`를 함께 사용한다. macOS 또는 Linux의 Python 3.9 이상, Node.js, Rust 표준 라이브러리 고지(`rustup component add rust-docs`)가 필요하다.
+경량판을 재생성하려면 공개 PBF를 받아 저장소의 SHA-256으로 검사하고, 별도 폴더에 보관한 v4 경량판의 지형 격자를 사용한다. 아래 예시는 이전 판을 `.local-data/osm-refresh-2026-12-13/korea-261009-pages-shared-v4/`에 보관한 경우다. SQLite 인덱스와 PBF는 로컬에서 빌드에 사용한다. 이미 v5 데이터 폴더가 있으면 화면 재패키징은 `bash scripts/build.sh`부터 시작한다.
 
 ```sh
+refresh=.local-data/osm-refresh-2026-12-13
+dataset="$refresh/korea-261212-pages-shared-v5"
+mkdir -p "$refresh"
+curl -fL -o "$refresh/south-korea-261212.osm.pbf" \
+  https://download.geofabrik.de/asia/south-korea/south-korea-261212.osm.pbf
+cargo build --release --locked --manifest-path tools/data-prep/Cargo.toml
+tools/data-prep/target/release/wgpu-map-data korea-building-index \
+  --pbf "$refresh/south-korea-261212.osm.pbf" \
+  --sha256 14787bf4cb1450b0f53ba2a56e310a5f336a39068d64878c8239866a8a766a12 \
+  --index "$refresh/index.sqlite"
+tools/data-prep/target/release/wgpu-map-data korea-refresh-buildings \
+  --terrain-source "$refresh/korea-261009-pages-shared-v4" \
+  --index "$refresh/index.sqlite" --receipt scripts/korea-building-release.json --out "$dataset"
+tools/data-prep/target/release/wgpu-map-data verify-footprints --dataset "$dataset"
+
 bash scripts/build.sh
-python3 scripts/package-national.py --compact-terrain \
+python3 scripts/package-national.py --source "$dataset" \
   --metro .local-data/korea-261009-osm-v1/network.geojson \
   --search-source .local-data/korea-261009-poi-search-v1
 python3 -m http.server --bind 127.0.0.1 --directory out 8094
 ```
 
-[배포본 미리보기](http://127.0.0.1:8094/beta_3/)를 연다. `--compact-terrain`은 `out/data/korea/korea-261009-pages-shared-v4/`에 지형 높이·유효성 격자를 저장한다. WebAssembly가 타일을 처음 읽을 때 기존 지형 메시와 같은 정점·인덱스를 생성한다. 패키저가 게시에 사용할 WebAssembly로 지형 격자를 전부 복원해 크기와 인덱스 수를 확인한다. v4 게시 폴더가 950,000,000바이트를 넘으면 새 폴더를 설치하기 전에 패키징이 실패한다. 기존 v4를 재패키징할 때도 같은 검사가 적용된다. 이미 만든 v3 경량판을 입력으로 사용할 때는 `--source`에 v3 데이터 폴더를 지정한다. GitHub Pages에 게시할 때는 `out/`의 내용을 게시 브랜치의 루트에 두거나, Actions의 Pages 게시 아티팩트로 `out/`을 지정한다. 패키징은 공개 manifest가 참조하는 노드와 압축 타일의 크기·SHA-256을 검증하며, 누락이나 불일치가 있으면 실패한다.
+[배포본 미리보기](http://127.0.0.1:8094/beta_3/)를 연다. 패키저는 매니페스트가 참조하는 노드와 압축 타일의 크기·SHA-256, 전국 상세 건물 ID의 중복과 수량, 지형 격자로부터 복원한 정점·인덱스를 검사한다. 전체 게시 파일이 950,000,000바이트를 초과하면 설치 전에 중단한다. GitHub Pages에는 `out/`의 내용을 게시 브랜치의 루트에 두거나, Actions의 Pages 게시 아티팩트로 `out/`을 지정한다.
+
+2026-10-09의 v4 경량 지형 자료를 다시 만들 때는 `python3 scripts/package-national.py --compact-terrain`을 사용한다. 이 명령에 `--source <v3 경량판 폴더>`를 지정하거나 기본 v1 경량 자료와 같은 시점의 전국 상세 자료를 준비한다. macOS 또는 Linux의 Python 3.9 이상, Node.js, Rust 표준 라이브러리 고지(`rustup component add rust-docs`)가 필요하다.
 
 아파트 유형 파일(`apartment-ids.json.gz`)은 데이터 폴더에 있을 때 함께 게시된다. 해당 OSM 원본으로 생성한 SQLite와 같은 스냅샷의 데이터 폴더를 지정하면 유형 파일이 생성되고 로컬 매니페스트에도 연결된다. 유형을 확인할 수 없는 건물에는 일반 건물 높이를 적용한다.
 
@@ -140,7 +157,7 @@ python3 scripts/package-national.py @.local-data/national-release.args
 
 데이터가 이미 호스팅되어 있고 화면 코드만 바뀌었다면 같은 운영 설정 파일과 `--site-only`를 함께 전달해 `out/`을 다시 만든다. 이 모드는 전국 지도 타일의 패키징을 건너뛰며, 도시철도와 통합 검색을 함께 배포할 때는 설정에 지정한 원본 파일을 읽는다. 이전에 개별 옵션을 사용했다면 처음 사용한 `--data-base`, `--full`, `--metro`, `--search-source`, `--routing-url`의 옵션과 값을 재패키징에도 전달한다. 특히 통합 검색을 사용해 최초 패키징할 때 지도 데이터 안의 검색 인덱스는 생략되므로 재패키징에도 `--search-source`가 필요하다.
 
-v4 데이터를 이미 호스팅하는 경량판은 `--site-only --dataset korea-261009-pages-shared-v4`로 앱을 다시 패키징한다. 경량 `--site-only`의 기본 버전은 `korea-261009-pages-shared-v3`다. 기존 자료를 사용하는 배포에서는 `--dataset korea-261009-pages-shared-v1` 또는 `--dataset korea-261009-pages-shared-v2`로 호스팅된 버전을 지정한다.
+v5 데이터를 이미 호스팅하는 경량판은 `--site-only --dataset korea-261212-pages-shared-v5`로 앱을 다시 패키징한다. 기존 자료를 호스팅하는 경우에는 해당 데이터 폴더의 버전을 `--dataset`으로 지정한다.
 
 ```sh
 python3 scripts/package-national.py @.local-data/national-release.args --site-only

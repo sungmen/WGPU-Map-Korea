@@ -1,0 +1,12 @@
+{
+  "datasetId": "korea-261212-pages-shared-v5",
+  "snapshot": "2026-12-12",
+  "replication_timestamp": "2026-12-12T21:21:21Z",
+  "replication_sequence": 4521,
+  "file": {
+    "file": "south-korea-261212.osm.pbf",
+    "bytes": 294084615,
+    "sha256": "14787bf4cb1450b0f53ba2a56e310a5f336a39068d64878c8239866a8a766a12",
+    "url": "https://download.geofabrik.de/asia/south-korea/south-korea-261212.osm.pbf"
+  }
+}

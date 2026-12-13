@@ -45,6 +45,26 @@ enum Command {
         #[arg(long)]
         out: PathBuf,
     },
+    /// Index a verified OSM extract for a lightweight building refresh.
+    KoreaBuildingIndex {
+        #[arg(long)]
+        pbf: PathBuf,
+        #[arg(long)]
+        sha256: String,
+        #[arg(long)]
+        index: PathBuf,
+    },
+    /// Replace all building footprints while keeping the compact terrain grid inventory.
+    KoreaRefreshBuildings {
+        #[arg(long)]
+        terrain_source: PathBuf,
+        #[arg(long)]
+        index: PathBuf,
+        #[arg(long)]
+        receipt: PathBuf,
+        #[arg(long)]
+        out: PathBuf,
+    },
     /// Validate all indexed footprint payloads and per-building LOD ranges.
     VerifyFootprints {
         #[arg(long)]
@@ -170,6 +190,15 @@ fn main() -> Result<()> {
         Command::KoreaMetro { pbf, out } => metro::export(&pbf, &out)?,
         Command::KoreaPoi { pbf, out } => poi::export(&pbf, &out)?,
         Command::KoreaFootprints { source, out } => korea::footprints::derive(&source, &out)?,
+        Command::KoreaBuildingIndex { pbf, sha256, index } => {
+            korea::footprints::index_buildings(&pbf, &sha256, &index)?
+        }
+        Command::KoreaRefreshBuildings {
+            terrain_source,
+            index,
+            receipt,
+            out,
+        } => korea::footprints::refresh(&terrain_source, &index, &receipt, &out)?,
         Command::VerifyFootprints { dataset } => korea::footprints::verify(&dataset)?,
         Command::VerifyKorea { dataset, sources } => korea_verify::verify(&dataset, &sources)?,
         Command::Serve {

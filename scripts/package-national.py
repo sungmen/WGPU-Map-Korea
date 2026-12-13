@@ -22,12 +22,16 @@ from lib.public_search import (BUILDING_TYPES, CATALOG_LIMIT, COMPRESSED_LIMIT, 
 
 ROOT = Path(__file__).resolve().parents[1]
 TERRAIN_VERIFIER = Path(__file__).resolve().parent / "lib/verify-terrain-grids.mjs"
+BUILDING_RELEASE = json.loads((ROOT / "scripts/korea-building-release.json").read_bytes())
+REFRESHED_BUILDINGS_DATASET = BUILDING_RELEASE["datasetId"]
 LITE_DATASET = "korea-261009-pages-shared-v1"
 REFINED_LITE_DATASET = "korea-261009-pages-shared-v2"
 NATIONAL_LITE_DATASET = "korea-261009-pages-shared-v3"
 COMPACT_TERRAIN_DATASET = "korea-261009-pages-shared-v4"
 PORTFOLIO_SIZE_LIMIT = 950_000_000
 FULL_DATASET = "korea-261009-footprint-v3"
+COMPACT_DATASETS = (COMPACT_TERRAIN_DATASET, REFRESHED_BUILDINGS_DATASET)
+DATASETS = (LITE_DATASET, REFINED_LITE_DATASET, NATIONAL_LITE_DATASET, *COMPACT_DATASETS, FULL_DATASET)
 MANIFEST_PATH = "manifest.json"
 DATA_LICENSE_PATH = "DATA-LICENSE.txt"
 FILE_INDEX_PATH = "files.json"
@@ -42,6 +46,20 @@ UNSPECIFIED_SIZE = object()
 
 class TerrainVerificationError(ValueError):
     pass
+
+
+def verify_refreshed_building_source(path, manifest):
+    provenance = json.loads(path.read_bytes())
+    files = [entry for entry in provenance["files"] if entry["file"].endswith(".osm.pbf")]
+    osm = provenance["osm"]
+    if (files != [BUILDING_RELEASE["file"]]
+            or provenance["snapshot"] != BUILDING_RELEASE["snapshot"]
+            or manifest.get("snapshot") != BUILDING_RELEASE["snapshot"]
+            or manifest.get("terrainSourceDatasetId") != COMPACT_TERRAIN_DATASET
+            or osm.get("license") != "ODbL 1.0" or osm.get("url") != GEOFABRIK_URL
+            or any(osm.get(key) != BUILDING_RELEASE[key]
+                   for key in ("replication_timestamp", "replication_sequence"))):
+        raise ValueError("Refreshed building provenance does not match the pinned Geofabrik receipt")
 
 
 def default_source(dataset):
@@ -146,13 +164,19 @@ def package_data(source, data_root, expected_dataset, *, refinement_staging, wit
         raise ValueError("Dataset manifest exceeds its size limit")
     manifest = json.loads(raw_manifest)
     dataset = manifest["datasetId"]
-    if dataset not in (LITE_DATASET, REFINED_LITE_DATASET, NATIONAL_LITE_DATASET, COMPACT_TERRAIN_DATASET, FULL_DATASET) or not manifest["roots"]:
+    if dataset not in DATASETS or not manifest["roots"]:
         raise ValueError("Expected a supported national footprint manifest with roots")
     if expected_dataset is not None and dataset != expected_dataset:
         raise ValueError(f"Expected dataset {expected_dataset}, found {dataset}")
     refined_pages, refined_assets = {}, {}
     building_ids = None
     expected_buildings = None
+    refreshed = dataset == REFRESHED_BUILDINGS_DATASET
+    if refreshed:
+        expected_buildings = manifest["sourceCanonicalBuildings"]
+        if type(expected_buildings) is not int or expected_buildings <= 0 or manifest["canonicalBuildings"] != expected_buildings:
+            raise ValueError("Invalid refreshed building count")
+        building_ids = set()
     if refinement_source is not None:
         if dataset not in (LITE_DATASET, REFINED_LITE_DATASET):
             raise ValueError("Refinement expects an existing v1 or v2 lightweight base dataset")
@@ -261,13 +285,21 @@ def package_data(source, data_root, expected_dataset, *, refinement_staging, wit
         if len(raw) != raw_size or hashlib.sha256(raw).hexdigest() != raw_digest:
             raise ValueError(f"Dataset uncompressed integrity mismatch: {path}")
         if count_buildings:
-            building_ids.update(building["globalId"] for building in json.loads(raw)["buildings"])
+            for building in json.loads(raw)["buildings"]:
+                building_id = building["globalId"]
+                if refreshed and building_id in building_ids:
+                    raise ValueError(f"Duplicate detailed footprint: {building_id}")
+                building_ids.add(building_id)
         verified_payloads[path] = signature
 
     sources_url = manifest["sourcesUrl"]
-    verify_sources = with_public_metro or with_shared_search or dataset == COMPACT_TERRAIN_DATASET
+    verify_sources = with_public_metro or with_shared_search or dataset in COMPACT_DATASETS
     save(sources_url, max_bytes=MAX_MANIFEST_BYTES if verify_sources else None)
-    if verify_sources:
+    if refreshed:
+        # The station and search exports are independently checked and licensed
+        # against their own source. They do not contribute building polygons.
+        verify_refreshed_building_source(destination / sources_url, manifest)
+    elif verify_sources:
         purpose = "public search" if with_shared_search else "public metro" if with_public_metro else "compact release"
         check_building_osm_snapshot(destination / sources_url, purpose)
 
@@ -301,11 +333,12 @@ def package_data(source, data_root, expected_dataset, *, refinement_staging, wit
                         or vertices["byteLength"] + indices["byteLength"] != terrain["gpuBytes"]):
                     raise ValueError(f"Invalid generated terrain mesh size: {key}")
                 omitted_meshes.update(entry["url"] for entry in (vertices, indices))
-        if terrain and dataset == COMPACT_TERRAIN_DATASET:
+        if terrain and dataset in COMPACT_DATASETS:
             if "vertices" in terrain or "indices" in terrain:
                 raise ValueError(f"Unexpected packed terrain in the compact dataset: {key}")
             grids.append((key, page["origin"], page["bounds"], terrain))
-        metadata = {chunk["metadata"]["url"] for chunk in page.get("overview", [])} if building_ids is not None else ()
+        metadata = {chunk["metadata"]["url"] for chunk in page.get("overview", [])
+                    if not refreshed or chunk.get("detailZoom", page["z"]) == manifest["leafZoom"]} if building_ids is not None else ()
         for entry in descriptors(page):
             save_payload(entry, count_buildings=entry["url"] in metadata)
         coverage.extend(coverage_records(key, page))
@@ -358,12 +391,21 @@ def package_data(source, data_root, expected_dataset, *, refinement_staging, wit
             raise ValueError(f"Expected {expected_buildings:,} canonical national footprints, found {len(building_ids):,}")
         manifest["canonicalBuildings"] = len(building_ids)
         extra_bytes = sum(files[path]["byteLength"] for path in refined_assets if path in files)
-        print(f"National footprint refinement: {len(building_ids):,} buildings, "
-              f"{len(refined_assets):,} added payloads, {extra_bytes:,} indexed bytes")
+        if refreshed:
+            print(f"Refreshed detailed footprints: {len(building_ids):,} unique OSM IDs")
+        else:
+            print(f"National footprint refinement: {len(building_ids):,} buildings, "
+                  f"{len(refined_assets):,} added payloads, {extra_bytes:,} indexed bytes")
     if omitted_meshes:
         print(f"Compact terrain: omitted {len(omitted_meshes.difference(files)):,} packed mesh files")
     write_json(destination / MANIFEST_PATH, manifest)
     shutil.copyfile(ROOT / "dist/beta_3" / DATA_LICENSE_PATH, destination / DATA_LICENSE_PATH)
+    if refreshed:
+        with (destination / DATA_LICENSE_PATH).open("a", encoding="utf-8") as notice:
+            notice.write(f"\n이 배포의 건물 원본은 {BUILDING_RELEASE['file']['file']} 추출본입니다.\n"
+                         f"OSM 복제 기준 시각 {BUILDING_RELEASE['replication_timestamp']}\n"
+                         f"원본 SHA-256 {BUILDING_RELEASE['file']['sha256']}\n"
+                         f"전체 출처와 원본 다운로드는 {sources_url}을 참조하세요.\n")
     for path in (MANIFEST_PATH, DATA_LICENSE_PATH):
         raw = (destination / path).read_bytes()
         if path == MANIFEST_PATH and len(raw) > MAX_MANIFEST_BYTES:
@@ -415,7 +457,7 @@ def main():
     parser.add_argument("--data-base", help="HTTPS parent directory for versioned datasets on a separate host")
     parser.add_argument("--site-only", action="store_true",
                         help="Package only the web app for an already hosted dataset")
-    parser.add_argument("--dataset", choices=(LITE_DATASET, REFINED_LITE_DATASET, NATIONAL_LITE_DATASET, COMPACT_TERRAIN_DATASET, FULL_DATASET),
+    parser.add_argument("--dataset", choices=DATASETS,
                         help="Select an existing hosted dataset version for --site-only")
     parser.add_argument("--metro", type=Path, help="Verified 2026-10-09 OSM metro GeoJSON to include in the site")
     parser.add_argument("--search-source", type=Path, help="Directory containing the merged OSM search index")
@@ -489,8 +531,8 @@ def main():
             if args.data_base:
                 config.write(f"deployment.dataBase = {json.dumps(args.data_base)};\n")
         (site / ".nojekyll").touch()
-        if dataset == COMPACT_TERRAIN_DATASET:
-            size = sum(asset.stat().st_size for asset in site.rglob("*") if asset.is_file())
+        if dataset in COMPACT_DATASETS:
+            size = sum(asset.stat().st_size for folder, _ in outputs for asset in folder.rglob("*") if asset.is_file())
             if size > PORTFOLIO_SIZE_LIMIT:
                 parser.error(f"Site is {size:,} bytes and exceeds the {PORTFOLIO_SIZE_LIMIT:,}-byte release budget")
             print(f"Portfolio site: {size:,} bytes")
