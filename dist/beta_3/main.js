@@ -11,7 +11,7 @@ import {connectNationalStartup,createReadyFrameHandler,disposeNationalDataset,pr
 import {createMapControlSync,mapLayerIds,syncTerrainLegends} from './control-sync.js?v=terrain-elevation';
 import {connectPlaceSearch,createPlaceSearch} from './place-search.js?v=search-dedup';
 import {MAP_VIEW_LIMITS,createMapClickMode,inMapBounds,makeViewLink,readViewLink} from './map-view-link.js';
-import {buildingDetails,createDetailList} from './feature-details.js?v=building-estimates';
+import {buildingDetails,createDetailList} from './feature-details.js?v=registered-height';
 import {connectMeasurement} from './measurement.js?v=urban-terrain';
 import {createMetroNetworkLoader} from './metro-network.js';
 import {connectDirections,routingBase} from './directions.js?v=cancel-stale';

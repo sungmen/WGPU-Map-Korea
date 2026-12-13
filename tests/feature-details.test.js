@@ -26,6 +26,14 @@ test('floor-derived height is distinguished and display-only mesh heights stay u
   assert.equal(unknown.fields.find(({key}) => key === 'area').label, '지도 외곽선 면적');
 });
 
+test('GIS building register details use the recorded height without estimating floors', () => {
+  const model = buildingDetails({globalId: 'way/862420981', source: 'vworld-building-register',
+    height: 21.1, renderHeight: 21.1, levels: null});
+  assert.equal(values(model).height, '21.1 m');
+  assert.equal(values(model)['height-source'], '국토교통부 GIS건물통합정보 등록 높이');
+  assert.equal(values(model).levels, '데이터 없음');
+});
+
 test('invalid numbers and malformed OSM identifiers cannot become details links', () => {
   assert.equal(osmElementHref('node/5863378574'), 'https://www.openstreetmap.org/node/5863378574');
   for (const id of ['https://example.test/way/7', 'way/7?x=1', 'node/7/other', 'way/0', 'way/-1',

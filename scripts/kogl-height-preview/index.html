@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>건물 높이 비교</title>
+  <style>
+    :root{font-family:system-ui,sans-serif;color:#202725;background:#f5f6f3}
+    body{margin:0;padding:20px;max-width:1600px;margin-inline:auto}
+    h1{font-size:1.5rem;margin:0}
+    header p{margin:.5rem 0}
+    nav{display:flex;flex-wrap:wrap;gap:12px;align-items:center;margin:16px 0}
+    select{padding:5px;border-radius:5px}
+    a{color:#155c45}
+    section{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+    article{min-width:0}
+    h2{font-size:1rem;margin:0 0 6px}
+    iframe{width:100%;height:min(70vh,780px);border:1px solid #ccd3cb;border-radius:8px;box-sizing:border-box;background:white}
+    footer{margin-top:10px;font-size:.875rem}
+    @media(max-width:780px){body{padding:12px}section{grid-template-columns:1fr}iframe{height:52vh}}
+  </style>
+</head>
+<body>
+  <header>
+    <h1>건물 높이 비교</h1>
+    <p>국토교통부 등록 높이가 확인된 OSM 건물을 양쪽에 표시합니다.</p>
+    <p id="counts"></p>
+  </header>
+  <nav>
+    <label for="location">비교 위치</label>
+    <select id="location">
+      <option value="127.0320,37.4996,16,-22,54">강남역 · 역삼동</option>
+      <option value="127.0390,37.5050,16,-22,54">역삼역 북동쪽</option>
+      <option value="127.0374,37.4963,16.5,-22,54">역삼로 일대</option>
+    </select>
+    <a id="release" href="http://127.0.0.1:8099/beta_3/" target="_blank" rel="noopener">기존 배포판 전체 건물</a>
+  </nav>
+  <section aria-label="같은 외곽선의 높이 비교">
+    <article>
+      <h2>기존 높이 · <a id="osm-link" target="_blank" rel="noopener">크게 보기</a></h2>
+      <iframe id="osm" title="기존 OSM 및 추정 높이" allow="webgpu"></iframe>
+    </article>
+    <article>
+      <h2>공공누리 등록 높이 · <a id="kogl-link" target="_blank" rel="noopener">크게 보기</a></h2>
+      <iframe id="kogl" title="국토교통부 등록 높이" allow="webgpu"></iframe>
+    </article>
+  </section>
+  <footer>
+    <a href="https://www.data.go.kr/data/15083092/fileData.do">국토교통부 GIS건물통합정보</a> ·
+    <a href="https://www.kogl.or.kr/info/licenseType1.do">공공누리 제1유형</a> ·
+    <a href="https://github.com/dohoon84/bumpinto-world/blob/2dd0f61a228186887f147a2ff371969fc9851db5/data/gangnam_vworld_heights.json">높이 대조표</a> ·
+    <a href="https://www.openstreetmap.org/copyright">OSM 외곽선 및 배경 출처</a>
+  </footer>
+  <script type="module">
+    const get=id=>document.getElementById(id);
+    const location=get('location');
+    function update(){
+      const params=new URLSearchParams({view:location.value,layers:'010'});
+      get('release').href='http://127.0.0.1:8099/beta_3/?'+params;
+      for(const source of ['osm','kogl']){
+        params.set('dataset','height-'+source);
+        const url='./beta_3/?'+params;
+        get(source).src=url;
+        get(source+'-link').href=url;
+      }
+    }
+    location.addEventListener('change',update);
+    update();
+    try{
+      const response=await fetch('./comparison.json');
+      if(!response.ok) throw new Error('comparison.json');
+      const {stats}=await response.json();
+      get('counts').textContent=`전체 시험 범위에서 ${stats.matched.toLocaleString()}개 건물의 높이를 비교합니다.`;
+    }catch{
+      get('counts').textContent='비교 대상 집계를 읽지 못했습니다.';
+    }
+  </script>
+</body>
+</html>
