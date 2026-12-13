@@ -24,6 +24,8 @@ ROOT = Path(__file__).resolve().parents[1]
 LITE_DATASET = "korea-261009-pages-shared-v1"
 REFINED_LITE_DATASET = "korea-261009-pages-shared-v2"
 NATIONAL_LITE_DATASET = "korea-261009-pages-shared-v3"
+COMPACT_TERRAIN_DATASET = "korea-261009-pages-shared-v4"
+PORTFOLIO_SIZE_LIMIT = 950_000_000
 FULL_DATASET = "korea-261009-footprint-v3"
 MANIFEST_PATH = "manifest.json"
 DATA_LICENSE_PATH = "DATA-LICENSE.txt"
@@ -131,7 +133,7 @@ def stage_shared_search(source, site):
 
 
 def package_data(source, data_root, expected_dataset, *, refinement_staging, with_public_metro=False,
-                 with_shared_search=False, refinement_source=None):
+                 with_shared_search=False, refinement_source=None, compact_terrain=False):
     source = source.resolve(strict=True)
     with (source / MANIFEST_PATH).open("rb") as stream:
         raw_manifest = stream.read(MAX_MANIFEST_BYTES + 1)
@@ -139,7 +141,7 @@ def package_data(source, data_root, expected_dataset, *, refinement_staging, wit
         raise ValueError("Dataset manifest exceeds its size limit")
     manifest = json.loads(raw_manifest)
     dataset = manifest["datasetId"]
-    if dataset not in (LITE_DATASET, REFINED_LITE_DATASET, NATIONAL_LITE_DATASET, FULL_DATASET) or not manifest["roots"]:
+    if dataset not in (LITE_DATASET, REFINED_LITE_DATASET, NATIONAL_LITE_DATASET, COMPACT_TERRAIN_DATASET, FULL_DATASET) or not manifest["roots"]:
         raise ValueError("Expected a supported national footprint manifest with roots")
     if expected_dataset is not None and dataset != expected_dataset:
         raise ValueError(f"Expected dataset {expected_dataset}, found {dataset}")
@@ -162,6 +164,13 @@ def package_data(source, data_root, expected_dataset, *, refinement_staging, wit
             restore_gunpo=dataset == LITE_DATASET)
         dataset = manifest["datasetId"]
         building_ids = set()
+    source_dataset = dataset
+    if compact_terrain:
+        if dataset != NATIONAL_LITE_DATASET:
+            raise ValueError("Compact terrain requires the nationwide lightweight footprint dataset")
+        dataset = COMPACT_TERRAIN_DATASET
+        manifest["datasetId"] = dataset
+        manifest["terrainSourceDatasetId"] = source_dataset
     destination = data_root / dataset
     destination.mkdir(parents=True)
     files = {}
@@ -256,6 +265,8 @@ def package_data(source, data_root, expected_dataset, *, refinement_staging, wit
     if verify_sources:
         check_building_osm_snapshot(destination / sources_url, "public search" if with_shared_search else "public metro")
 
+    pages = []
+    omitted_meshes = set()
     nodes = list(manifest["roots"])
     visited = set()
     coverage = []
@@ -268,14 +279,37 @@ def package_data(source, data_root, expected_dataset, *, refinement_staging, wit
         path = node["url"]
         save(path, node["pageBytes"], node["pageSha256"], MAX_NODE_BYTES)
         page = json.loads((destination / path).read_bytes())
-        if page["datasetId"] != dataset or page["key"] != key:
+        if page["datasetId"] != source_dataset or page["key"] != key:
             raise ValueError(f"Node {key} does not match manifest: {path}")
-        nodes.extend(page.pop("children"))
+        children = page.pop("children")
+        nodes.extend(children)
+        if compact_terrain:
+            pages.append((path, page, children))
+            terrain = page.get("terrain")
+            if terrain:
+                vertices = terrain.pop("vertices")
+                indices = terrain.pop("indices")
+                if (vertices["byteLength"] != terrain["vertexCount"] * 28
+                        or indices["byteLength"] != terrain["work"] * 4
+                        or vertices["byteLength"] + indices["byteLength"] != terrain["gpuBytes"]):
+                    raise ValueError(f"Invalid generated terrain mesh size: {key}")
+                omitted_meshes.update(entry["url"] for entry in (vertices, indices))
         metadata = {chunk["metadata"]["url"] for chunk in page.get("overview", [])} if building_ids is not None else ()
         for entry in descriptors(page):
             save_payload(entry, count_buildings=entry["url"] in metadata)
         coverage.extend(coverage_records(key, page))
 
+    if compact_terrain:
+        # Parents sign their child pages, so write from leaves to roots.
+        for path, page, children in reversed(pages):
+            page["datasetId"] = dataset
+            page["children"] = [updated_stub(child, files) for child in children]
+            write_json(destination / path, page)
+            raw = (destination / path).read_bytes()
+            if len(raw) > MAX_NODE_BYTES:
+                raise ValueError(f"Compact terrain page exceeds the node size limit: {path}")
+            files[path].update(byteLength=len(raw), sha256=hashlib.sha256(raw).hexdigest())
+        manifest["roots"] = [updated_stub(root, files) for root in manifest["roots"]]
     manifest["coverage"], coverage_bytes = encode_coverage(manifest, coverage)
     (destination / COVERAGE_PATH).write_bytes(coverage_bytes)
     files[COVERAGE_PATH] = dict(url=COVERAGE_PATH, byteLength=len(coverage_bytes),
@@ -310,9 +344,11 @@ def package_data(source, data_root, expected_dataset, *, refinement_staging, wit
         if len(building_ids) != expected_buildings:
             raise ValueError(f"Expected {expected_buildings:,} canonical national footprints, found {len(building_ids):,}")
         manifest["canonicalBuildings"] = len(building_ids)
-        extra_bytes = sum(files[path]["byteLength"] for path in refined_assets)
+        extra_bytes = sum(files[path]["byteLength"] for path in refined_assets if path in files)
         print(f"National footprint refinement: {len(building_ids):,} buildings, "
               f"{len(refined_assets):,} added payloads, {extra_bytes:,} indexed bytes")
+    if omitted_meshes:
+        print(f"Compact terrain: omitted {len(omitted_meshes.difference(files)):,} packed mesh files")
     write_json(destination / MANIFEST_PATH, manifest)
     shutil.copyfile(ROOT / "dist/beta_3" / DATA_LICENSE_PATH, destination / DATA_LICENSE_PATH)
     for path in (MANIFEST_PATH, DATA_LICENSE_PATH):
@@ -325,6 +361,11 @@ def package_data(source, data_root, expected_dataset, *, refinement_staging, wit
     print(f"{len(visited):,} nodes, {len(files):,} indexed files, "
           f"{sum(f['byteLength'] for f in files.values()):,} indexed bytes")
     return dataset
+
+
+def updated_stub(stub, files):
+    record = files[stub["url"]]
+    return dict(stub, pageBytes=record["byteLength"], pageSha256=record["sha256"])
 
 
 def https_directory(value):
@@ -348,12 +389,16 @@ def main():
     parser.add_argument("--data-base", help="HTTPS parent directory for versioned datasets on a separate host")
     parser.add_argument("--site-only", action="store_true",
                         help="Package only the web app for an already hosted dataset")
-    parser.add_argument("--dataset", choices=(LITE_DATASET, REFINED_LITE_DATASET, NATIONAL_LITE_DATASET, FULL_DATASET),
+    parser.add_argument("--dataset", choices=(LITE_DATASET, REFINED_LITE_DATASET, NATIONAL_LITE_DATASET, COMPACT_TERRAIN_DATASET, FULL_DATASET),
                         help="Select an existing hosted dataset version for --site-only")
     parser.add_argument("--metro", type=Path, help="Verified 2026-10-09 OSM metro GeoJSON to include in the site")
     parser.add_argument("--search-source", type=Path, help="Directory containing the merged OSM search index")
     parser.add_argument("--routing-url", help="HTTPS directory URL for the routing API")
+    parser.add_argument("--compact-terrain", action="store_true",
+                        help="Build the lightweight release with terrain meshes generated from verified grids")
     args = parser.parse_args()
+    if args.compact_terrain and (args.full or args.site_only):
+        parser.error("--compact-terrain requires a lightweight data build")
     if args.site_only and not args.data_base:
         parser.error("--site-only requires --data-base")
     if args.dataset and (not args.site_only or args.full):
@@ -402,7 +447,7 @@ def main():
             try:
                 dataset = package_data(source, data_root, expected_dataset, with_public_metro=metro is not None,
                                        with_shared_search=search_base is not None, refinement_source=refinement_source,
-                                       refinement_staging=Path(tmp) / "footprint-metadata")
+                                       refinement_staging=Path(tmp) / "footprint-metadata", compact_terrain=args.compact_terrain)
             except MetroPackageError as error:
                 parser.error(str(error))
             if args.data_base:
@@ -417,6 +462,11 @@ def main():
             if args.data_base:
                 config.write(f"deployment.dataBase = {json.dumps(args.data_base)};\n")
         (site / ".nojekyll").touch()
+        if args.compact_terrain:
+            size = sum(asset.stat().st_size for asset in site.rglob("*") if asset.is_file())
+            if size > PORTFOLIO_SIZE_LIMIT:
+                parser.error(f"Site is {size:,} bytes and exceeds the {PORTFOLIO_SIZE_LIMIT:,}-byte release budget")
+            print(f"Portfolio site: {size:,} bytes")
         installed, backups = [], []
         # Serialize the short rename sequence. Readers only see validated directories.
         with (ROOT / ".national-package.lock").open("a") as lock:

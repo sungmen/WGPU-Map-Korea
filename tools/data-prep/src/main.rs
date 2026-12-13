@@ -11,6 +11,8 @@ mod poi;
 mod serve;
 mod subway;
 mod terrain;
+#[path = "../../../src/terrain_geometry.rs"]
+mod terrain_geometry;
 use anyhow::Result;
 use clap::{Parser, Subcommand};
 use std::path::PathBuf;

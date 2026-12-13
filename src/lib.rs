@@ -5,6 +5,7 @@ pub use geo_core::{
     GroundField, TileIndex, building_view_policy, compose_camera, coverage_mask, local_coordinates,
 };
 pub mod cpu_mesh;
+mod terrain_geometry;
 pub mod vertex;
 pub use cpu_mesh::CpuMesh;
 pub mod footprints;

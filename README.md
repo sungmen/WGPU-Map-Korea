@@ -82,11 +82,13 @@ python3 scripts/preview-national.py --out out \
 
 ```sh
 bash scripts/build.sh
-python3 scripts/package-national.py
+python3 scripts/package-national.py --compact-terrain \
+  --metro .local-data/korea-261009-osm-v1/network.geojson \
+  --search-source .local-data/korea-261009-poi-search-v1
 python3 -m http.server --bind 127.0.0.1 --directory out 8094
 ```
 
-[배포본 미리보기](http://127.0.0.1:8094/beta_3/)를 연다. 게시 폴더 `out/`에는 앱과 `data/korea/korea-261009-pages-shared-v3/`가 들어간다. GitHub Pages에 게시할 때는 `out/`의 내용을 게시 브랜치의 루트에 두거나, Actions의 Pages 게시 아티팩트로 `out/`을 지정한다. 패키징은 공개 manifest가 참조하는 노드와 압축 타일의 크기·SHA-256을 검증하며, 누락이나 불일치가 있으면 실패한다.
+[배포본 미리보기](http://127.0.0.1:8094/beta_3/)를 연다. `--compact-terrain`은 `out/data/korea/korea-261009-pages-shared-v4/`에 지형 높이·유효성 격자를 저장한다. WebAssembly가 타일을 처음 읽을 때 기존 지형 메시와 같은 정점·인덱스를 생성한다. 실제 게시 폴더가 950,000,000바이트를 넘으면 새 폴더를 설치하기 전에 패키징이 실패한다. 이미 만든 v3 경량판을 입력으로 사용할 때는 `--source`에 v3 데이터 폴더를 지정한다. GitHub Pages에 게시할 때는 `out/`의 내용을 게시 브랜치의 루트에 두거나, Actions의 Pages 게시 아티팩트로 `out/`을 지정한다. 패키징은 공개 manifest가 참조하는 노드와 압축 타일의 크기·SHA-256을 검증하며, 누락이나 불일치가 있으면 실패한다.
 
 아파트 유형 파일(`apartment-ids.json.gz`)은 데이터 폴더에 있을 때 함께 게시된다. 해당 OSM 원본으로 생성한 SQLite와 같은 스냅샷의 데이터 폴더를 지정하면 유형 파일이 생성되고 로컬 매니페스트에도 연결된다. 유형을 확인할 수 없는 건물에는 일반 건물 높이를 적용한다.
 
@@ -136,7 +138,7 @@ python3 scripts/package-national.py @.local-data/national-release.args
 
 데이터가 이미 호스팅되어 있고 화면 코드만 바뀌었다면 같은 운영 설정 파일과 `--site-only`를 함께 전달해 `out/`을 다시 만든다. 이 모드는 전국 지도 타일의 패키징을 건너뛰며, 도시철도와 통합 검색을 함께 배포할 때는 설정에 지정한 원본 파일을 읽는다. 이전에 개별 옵션을 사용했다면 처음 사용한 `--data-base`, `--full`, `--metro`, `--search-source`, `--routing-url`의 옵션과 값을 재패키징에도 전달한다. 특히 통합 검색을 사용해 최초 패키징할 때 지도 데이터 안의 검색 인덱스는 생략되므로 재패키징에도 `--search-source`가 필요하다.
 
-경량 `--site-only`의 기본 버전은 `korea-261009-pages-shared-v3`다. 기존 자료를 사용하는 배포에서는 `--dataset korea-261009-pages-shared-v1` 또는 `--dataset korea-261009-pages-shared-v2`로 호스팅된 버전을 지정한다.
+v4 데이터를 이미 호스팅하는 경량판은 `--site-only --dataset korea-261009-pages-shared-v4`로 앱을 다시 패키징한다. 경량 `--site-only`의 기본 버전은 `korea-261009-pages-shared-v3`다. 기존 자료를 사용하는 배포에서는 `--dataset korea-261009-pages-shared-v1` 또는 `--dataset korea-261009-pages-shared-v2`로 호스팅된 버전을 지정한다.
 
 ```sh
 python3 scripts/package-national.py @.local-data/national-release.args --site-only

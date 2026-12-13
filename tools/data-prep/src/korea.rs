@@ -20,13 +20,12 @@ use std::{
 
 const ROOT_Z: u32 = 7;
 const LEAF_Z: u32 = 13;
-const GRID: usize = 129;
+use crate::terrain_geometry::{GRID, packed_vertex};
 const HALO: usize = 8;
 const MAX_CHUNK: usize = 4 * 1024 * 1024;
 const MAX_BUILDINGS: usize = 900;
 const REPRESENTATIVES: usize = 8192;
 const MAX_OBJECT_BYTES: usize = 16 * 1024 * 1024;
-const CIRCUMFERENCE: f64 = 2.0 * std::f64::consts::PI * 6371008.8;
 #[cfg(unix)]
 pub(crate) fn peak_resident_bytes() -> Option<u64> {
     // getrusage reads this process' resource counters; no process inspection or
@@ -94,9 +93,7 @@ fn mercator(lon: f64, lat: f64) -> [f64; 2] {
 fn latitude(y: f64) -> f64 {
     (std::f64::consts::PI * (1. - 2. * y)).sinh().atan()
 }
-pub(crate) fn meter_scale(y: f64) -> f64 {
-    1. / (CIRCUMFERENCE * latitude(y).cos())
-}
+pub(crate) use crate::terrain_geometry::meter_scale;
 fn leaf_at(x: f64, y: f64) -> Key {
     Key {
         z: LEAF_Z,
@@ -819,79 +816,13 @@ impl<'a> GroundCache<'a> {
         Ok(self.loaded[&key].sample(x, y))
     }
 }
-fn packed_vertex(out: &mut Vec<u8>, p: [f32; 3], color: [f32; 3], id: u32) {
-    for value in p.into_iter().chain(color) {
-        out.extend(value.to_le_bytes());
-    }
-    out.extend(id.to_le_bytes());
-}
 fn terrain_mesh(ground: &Ground) -> (Vec<u8>, Vec<u32>) {
-    let mut vertices = Vec::with_capacity((GRID * GRID + GRID * 8) * 28);
-    let mut indices = Vec::with_capacity(128 * 128 * 6 + 128 * 4 * 6);
-    let side = 1. / (1u32 << ground.key.z) as f64;
-    for r in 0..GRID {
-        for c in 0..GRID {
-            let y = ground.values[r * GRID + c];
-            let physical = y as f64 / meter_scale(ground.key.origin()[2] + r as f64 / 128. * side);
-            let t = (physical / 1800.).clamp(0., 1.) as f32;
-            packed_vertex(
-                &mut vertices,
-                [
-                    (c as f64 / 128. * side) as f32,
-                    y,
-                    (r as f64 / 128. * side) as f32,
-                ],
-                [0.30 + 0.28 * t, 0.49 + 0.10 * t, 0.34 + 0.15 * t],
-                0,
-            );
-        }
-    }
-    for r in 0..128 {
-        for c in 0..128 {
-            let nw = (r * GRID + c) as u32;
-            let sw = nw + GRID as u32;
-            let ne = nw + 1;
-            let se = sw + 1;
-            for tri in [[nw, sw, ne], [ne, sw, se]] {
-                if tri.iter().all(|i| ground.valid[*i as usize] != 0) {
-                    indices.extend(tri);
-                }
-            }
-        }
-    }
-    // Skirts only close rendered edges. Ground samplers above ignore skirt Y.
-    let skirt_meters = (side / meter_scale(ground.key.origin()[2]) / 128. * 2.).max(60.);
-    for edge in 0..4 {
-        for i in 0..128 {
-            let (a, b) = match edge {
-                0 => (i, i + 1),
-                1 => (i * GRID + 128, (i + 1) * GRID + 128),
-                2 => (128 * GRID + i, 128 * GRID + i + 1),
-                _ => (i * GRID, (i + 1) * GRID),
-            };
-            if ground.valid[a] == 0 || ground.valid[b] == 0 {
-                continue;
-            }
-            let start = (vertices.len() / 28) as u32;
-            for index in [a, b] {
-                let c = index % GRID;
-                let r = index / GRID;
-                let world_y = ground.key.origin()[2] + r as f64 / 128. * side;
-                packed_vertex(
-                    &mut vertices,
-                    [
-                        (c as f64 / 128. * side) as f32,
-                        ground.values[index] - (skirt_meters * meter_scale(world_y)) as f32,
-                        (r as f64 / 128. * side) as f32,
-                    ],
-                    [0.28, 0.40, 0.29],
-                    0,
-                );
-            }
-            indices.extend([a as u32, b as u32, start, start, b as u32, start + 1]);
-        }
-    }
-    (vertices, indices)
+    crate::terrain_geometry::terrain_mesh(
+        &ground.values,
+        &ground.valid,
+        ground.key.origin()[2],
+        1. / (1u32 << ground.key.z) as f64,
+    )
 }
 fn payload(out: &Path, url: &str, raw: &[u8]) -> Result<Value> {
     let compressed = gzip(raw, 6)?;

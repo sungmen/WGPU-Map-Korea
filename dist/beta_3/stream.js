@@ -184,12 +184,16 @@ export function createNationalStream({module,runtime,atlas,base,onChange=()=>{},
           runtime.register_candidates_json(metadataText,bytes);
         } else {
           const bytes=decoded.vertices??decoded.mesh;
-          const vertexCount=bytes.byteLength/28;
           if(request.kind==='terrain'){
-            if(!decoded.indices||decoded.indices.byteLength%4)throw new Error('지형 인덱스 용량이 유효하지 않습니다.');
-            const indices=new Uint32Array(decoded.indices.buffer,decoded.indices.byteOffset,decoded.indices.byteLength/4);
-            owner=module.CpuMesh.from_indexed_surface(bytes,bytes.byteLength,vertexCount,4*MIB,new Uint32Array(),indices,129*129,request.origin[2]);
             const values=new Float32Array(decoded.ground.buffer,decoded.ground.byteOffset,decoded.ground.byteLength/4);
+            if(bytes){
+              if(!decoded.indices||decoded.indices.byteLength%4)throw new Error('지형 인덱스 용량이 유효하지 않습니다.');
+              const indices=new Uint32Array(decoded.indices.buffer,decoded.indices.byteOffset,decoded.indices.byteLength/4);
+              owner=module.CpuMesh.from_indexed_surface(bytes,bytes.byteLength,bytes.byteLength/28,4*MIB,new Uint32Array(),indices,129*129,request.origin[2]);
+            }else{
+              owner=module.CpuMesh.from_terrain_grid(values,decoded.validity,request.origin[2],
+                request.bounds[2]-request.bounds[0],request.work,request.gpuBytes);
+            }
             groundBytes=atlas.insert(request.key,values,decoded.validity,request.origin[0],request.origin[2],request.bounds[2]-request.bounds[0]);
             groundInserted=true;
             if(footprints)runtime.register_ground(request.key,request.origin,request.bounds,values,decoded.validity);
@@ -199,7 +203,7 @@ export function createNationalStream({module,runtime,atlas,base,onChange=()=>{},
             terrain={key:request.key,bounds:request.bounds,heights:values,validity:decoded.validity,signature};
             // The runtime reserves this browser-owned grid from the payload lengths.
             groundBytes+=values.byteLength+decoded.validity.byteLength;
-          }else owner=importMesh(module,bytes,decoded.indices,metadata,{byteLength:bytes.byteLength,vertexCount});
+          }else owner=importMesh(module,bytes,decoded.indices,metadata,{byteLength:bytes.byteLength,vertexCount:bytes.byteLength/28});
         }
         const ownerBytes=owner.cpu_bytes(),metadataBytes=decoded.metadata?.byteLength??0;
         // Native candidate strings/catalogs are charged separately by Rust.

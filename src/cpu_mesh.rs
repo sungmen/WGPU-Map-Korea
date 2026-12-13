@@ -140,6 +140,45 @@ impl CpuMesh {
         }
         Ok(mesh)
     }
+    /// Build the same indexed surface and skirts as the terrain packager.
+    pub fn from_terrain_grid(
+        heights: Vec<f32>,
+        validity: Vec<u8>,
+        origin_z: f64,
+        side: f64,
+        expected_indices: usize,
+        expected_bytes: usize,
+    ) -> Result<CpuMesh, String> {
+        use crate::terrain_geometry::{GRID, terrain_mesh};
+        if heights.len() != GRID * GRID
+            || validity.len() != heights.len()
+            || heights.iter().any(|height| !height.is_finite())
+            || validity.iter().any(|valid| *valid > 1)
+            || !side.is_finite()
+            || side <= 0.
+            || !(0. ..=1.).contains(&origin_z)
+            || origin_z + side > 1.
+        {
+            return Err("Invalid terrain grid".into());
+        }
+        let (vertices, indices) = terrain_mesh(&heights, &validity, origin_z, side);
+        if indices.len() != expected_indices || vertices.len() + indices.len() * 4 != expected_bytes
+        {
+            return Err("Generated terrain does not match the reserved mesh".into());
+        }
+        let length = vertices.len();
+        Self::from_indexed_surface(
+            vertices,
+            length,
+            length / 28,
+            expected_bytes,
+            Vec::new(),
+            indices,
+            GRID * GRID,
+            origin_z,
+        )
+    }
+
     fn decode_packed(
         bytes: Vec<u8>,
         expected_bytes: usize,
@@ -815,6 +854,50 @@ mod tests {
     const CAMERA: [f32; 16] = [
         1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.,
     ];
+    #[test]
+    fn terrain_grid_reproduces_the_packed_surface_with_a_missing_sample() {
+        use crate::terrain_geometry::{GRID, terrain_mesh};
+
+        let heights = vec![0.000_01; GRID * GRID];
+        let mut validity = vec![1; GRID * GRID];
+        validity[4] = 0;
+        let origin = 0.375;
+        let side = 1. / 128.;
+        let (vertices, indices) = terrain_mesh(&heights, &validity, origin, side);
+        let work = indices.len();
+        let vertex_bytes = vertices.len();
+        let mesh_bytes = vertex_bytes + work * 4;
+        let packed = CpuMesh::from_indexed_surface(
+            vertices,
+            vertex_bytes,
+            vertex_bytes / 28,
+            mesh_bytes,
+            Vec::new(),
+            indices,
+            GRID * GRID,
+            origin,
+        )
+        .unwrap();
+        let generated = CpuMesh::from_terrain_grid(
+            heights.clone(),
+            validity.clone(),
+            origin,
+            side,
+            work,
+            mesh_bytes,
+        )
+        .unwrap();
+        assert_eq!(generated.indices, packed.indices);
+        assert_eq!(
+            bytemuck::cast_slice::<_, u8>(&generated.vertices),
+            bytemuck::cast_slice::<_, u8>(&packed.vertices),
+        );
+        assert!(
+            CpuMesh::from_terrain_grid(heights, validity, origin, side, work + 3, mesh_bytes)
+                .is_err()
+        );
+    }
+
     #[test]
     fn validates_before_admission() {
         assert!(CpuMesh::new(triangle(1., 0.4), 120, 3, 119, vec![1]).is_err());

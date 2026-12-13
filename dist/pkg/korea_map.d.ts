@@ -43,6 +43,10 @@ export class CpuMesh {
      * Normals are derived in Rust, keeping browser adapters out of geometry work.
      */
     static from_packed(bytes: Uint8Array, expected_bytes: number, expected_vertices: number, max_bytes: number, ids: Uint32Array): CpuMesh;
+    /**
+     * Build the same indexed surface and skirts as the terrain packager.
+     */
+    static from_terrain_grid(heights: Float32Array, validity: Uint8Array, origin_z: number, side: number, expected_indices: number, expected_bytes: number): CpuMesh;
     index_count(): number;
     length(): number;
     constructor(values: Float32Array, expected_bytes: number, expected_vertices: number, max_bytes: number, ids: Uint32Array);
@@ -284,6 +288,7 @@ export interface InitOutput {
     readonly cpumesh_from_indexed_packed: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => [number, number, number];
     readonly cpumesh_from_indexed_surface: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number) => [number, number, number];
     readonly cpumesh_from_packed: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number, number];
+    readonly cpumesh_from_terrain_grid: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number, number];
     readonly cpumesh_index_count: (a: number) => number;
     readonly cpumesh_length: (a: number) => number;
     readonly cpumesh_new: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number, number];
@@ -374,8 +379,8 @@ export interface InitOutput {
     readonly wasm_memory_bytes: () => number;
     readonly wasm_bindgen__convert__closures_____invoke__h0c2763978005ce60: (a: number, b: number, c: any, d: any) => void;
     readonly wasm_bindgen__convert__closures_____invoke__h42ce7dfe5b11e720: (a: number, b: number, c: any) => [number, number];
-    readonly wasm_bindgen__convert__closures_____invoke__h42ce7dfe5b11e720_111: (a: number, b: number, c: any) => [number, number];
     readonly wasm_bindgen__convert__closures_____invoke__h42ce7dfe5b11e720_112: (a: number, b: number, c: any) => [number, number];
+    readonly wasm_bindgen__convert__closures_____invoke__h42ce7dfe5b11e720_113: (a: number, b: number, c: any) => [number, number];
     readonly wasm_bindgen__convert__closures_____invoke__hd23dfb0583d52efd: (a: number, b: number, c: any) => [number, number];
     readonly wasm_bindgen__convert__closures_____invoke__h00ade1c8e5931b54: (a: number, b: number, c: any) => void;
     readonly __wbindgen_malloc: (a: number, b: number) => number;

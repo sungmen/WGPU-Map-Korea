@@ -116,8 +116,8 @@ struct SubwayPage {
 #[serde(rename_all = "camelCase")]
 struct TerrainPage {
     key: String,
-    vertices: Payload,
-    indices: Payload,
+    vertices: Option<Payload>,
+    indices: Option<Payload>,
     ground: Payload,
     validity: Payload,
     cpu_bytes: u64,
@@ -2753,13 +2753,38 @@ fn validate_node(node: &NodePage) -> Result<(), String> {
             return Err("Children do not cover the four quadtree quadrants".into());
         }
     }
-    if let Some(t) = &node.terrain
-        && (t.grid_size != 129
-            || !t.indices.byte_length.is_multiple_of(4)
-            || !t.vertices.byte_length.is_multiple_of(28)
-            || t.work != t.indices.byte_length / 4)
-    {
-        return Err("Invalid indexed terrain payload contract".into());
+    if let Some(t) = &node.terrain {
+        let grid_bytes = (crate::terrain_geometry::GRID as u64).pow(2);
+        let valid_mesh = match (&t.vertices, &t.indices) {
+            (Some(vertices), Some(indices)) => {
+                indices.byte_length.is_multiple_of(4)
+                    && vertices.byte_length.is_multiple_of(28)
+                    && t.work == indices.byte_length / 4
+            }
+            (None, None) => {
+                let max_vertices = grid_bytes + 4 * 128 * 2;
+                let index_bytes = t.work.saturating_mul(4);
+                let vertex_bytes = t.gpu_bytes.saturating_sub(index_bytes);
+                t.work > 0
+                    && t.work.is_multiple_of(3)
+                    && t.work <= (128 * 128 + 4 * 128) * 6
+                    && (grid_bytes * 28..=max_vertices * 28).contains(&vertex_bytes)
+                    && vertex_bytes.is_multiple_of(28)
+                    && t.ground.byte_length == grid_bytes * 4
+                    && t.validity.byte_length == grid_bytes
+                    && t.transient_bytes
+                        >= (t.gpu_bytes + 5 * grid_bytes) * 4
+                            + 2 * t
+                                .ground
+                                .compressed_byte_length
+                                .saturating_add(t.validity.compressed_byte_length)
+                                .min(u64::MAX / 4)
+            }
+            _ => false,
+        };
+        if t.grid_size != crate::terrain_geometry::GRID as u32 || !valid_mesh {
+            return Err("Invalid indexed terrain payload contract".into());
+        }
     }
     for o in &node.overview {
         if !valid_origin(&o.origin)
@@ -2843,10 +2868,19 @@ fn node_specs(node: &NodePage) -> Vec<ResourceSpec> {
         };
         // Old manifests already account for the atlas and, for footprints,
         // the native admission grid. The browser now retains one grid as well.
+        let mut payloads = Vec::with_capacity(4);
+        let mesh_bytes = if let (Some(vertices), Some(indices)) = (&t.vertices, &t.indices) {
+            payloads.extend([payload("vertices", vertices), payload("indices", indices)]);
+            vertices.byte_length.saturating_add(indices.byte_length)
+        } else {
+            t.gpu_bytes
+        };
+        payloads.extend([
+            payload("ground", &t.ground),
+            payload("validity", &t.validity),
+        ]);
         let terrain_cpu = t.cpu_bytes.saturating_add(grid_bytes).max(
-            t.vertices
-                .byte_length
-                .saturating_add(t.indices.byte_length)
+            mesh_bytes
                 .saturating_add(grid_bytes.saturating_mul(grids))
                 .saturating_add(TERRAIN_OWNER_OVERHEAD),
         );
@@ -2857,12 +2891,7 @@ fn node_specs(node: &NodePage) -> Vec<ResourceSpec> {
             detail_zoom: None,
             origin: node.origin,
             bounds: node.bounds,
-            payloads: vec![
-                payload("vertices", &t.vertices),
-                payload("indices", &t.indices),
-                payload("ground", &t.ground),
-                payload("validity", &t.validity),
-            ],
+            payloads,
             terrain_keys: Vec::new(),
             cpu: terrain_cpu,
             gpu: t.gpu_bytes,
