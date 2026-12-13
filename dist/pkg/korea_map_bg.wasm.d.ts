@@ -37,6 +37,7 @@ export const cpumesh_pick: (a: number, b: number, c: number, d: number, e: numbe
 export const cpumesh_pick_stats: (a: number) => [number, number];
 export const cpumesh_scale_mercator: (a: number, b: number) => [number, number];
 export const cpumesh_vertex_count: (a: number) => number;
+export const footprintmesh_anchored_cpu_limit: (a: number) => number;
 export const footprintmesh_byte_length: (a: number) => number;
 export const footprintmesh_count: (a: number) => number;
 export const footprintmesh_cpu_bytes: (a: number) => number;
@@ -120,8 +121,8 @@ export const tileindex_visible_stable: (a: number, b: number, c: number, d: numb
 export const wasm_memory_bytes: () => number;
 export const wasm_bindgen__convert__closures_____invoke__h0c2763978005ce60: (a: number, b: number, c: any, d: any) => void;
 export const wasm_bindgen__convert__closures_____invoke__h42ce7dfe5b11e720: (a: number, b: number, c: any) => [number, number];
-export const wasm_bindgen__convert__closures_____invoke__h42ce7dfe5b11e720_112: (a: number, b: number, c: any) => [number, number];
 export const wasm_bindgen__convert__closures_____invoke__h42ce7dfe5b11e720_113: (a: number, b: number, c: any) => [number, number];
+export const wasm_bindgen__convert__closures_____invoke__h42ce7dfe5b11e720_114: (a: number, b: number, c: any) => [number, number];
 export const wasm_bindgen__convert__closures_____invoke__hd23dfb0583d52efd: (a: number, b: number, c: any) => [number, number];
 export const wasm_bindgen__convert__closures_____invoke__h00ade1c8e5931b54: (a: number, b: number, c: any) => void;
 export const __wbindgen_malloc: (a: number, b: number) => number;

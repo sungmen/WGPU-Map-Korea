@@ -67,6 +67,7 @@ export class FootprintMesh {
     private constructor();
     free(): void;
     [Symbol.dispose](): void;
+    anchored_cpu_limit(): number;
     byte_length(): number;
     count(): number;
     cpu_bytes(): number;
@@ -296,6 +297,7 @@ export interface InitOutput {
     readonly cpumesh_pick_stats: (a: number) => [number, number];
     readonly cpumesh_scale_mercator: (a: number, b: number) => [number, number];
     readonly cpumesh_vertex_count: (a: number) => number;
+    readonly footprintmesh_anchored_cpu_limit: (a: number) => number;
     readonly footprintmesh_byte_length: (a: number) => number;
     readonly footprintmesh_count: (a: number) => number;
     readonly footprintmesh_cpu_bytes: (a: number) => number;
@@ -379,8 +381,8 @@ export interface InitOutput {
     readonly wasm_memory_bytes: () => number;
     readonly wasm_bindgen__convert__closures_____invoke__h0c2763978005ce60: (a: number, b: number, c: any, d: any) => void;
     readonly wasm_bindgen__convert__closures_____invoke__h42ce7dfe5b11e720: (a: number, b: number, c: any) => [number, number];
-    readonly wasm_bindgen__convert__closures_____invoke__h42ce7dfe5b11e720_112: (a: number, b: number, c: any) => [number, number];
     readonly wasm_bindgen__convert__closures_____invoke__h42ce7dfe5b11e720_113: (a: number, b: number, c: any) => [number, number];
+    readonly wasm_bindgen__convert__closures_____invoke__h42ce7dfe5b11e720_114: (a: number, b: number, c: any) => [number, number];
     readonly wasm_bindgen__convert__closures_____invoke__hd23dfb0583d52efd: (a: number, b: number, c: any) => [number, number];
     readonly wasm_bindgen__convert__closures_____invoke__h00ade1c8e5931b54: (a: number, b: number, c: any) => void;
     readonly __wbindgen_malloc: (a: number, b: number) => number;

@@ -424,6 +424,18 @@ impl CpuMesh {
             + self.picker.as_ref().map_or(0, Picker::heap_bytes)
             + std::mem::size_of::<Self>()
     }
+    pub(crate) fn contiguous_footprint_bytes(
+        vertices: usize,
+        indices: usize,
+        features: usize,
+    ) -> usize {
+        // Footprint triangles are emitted feature by feature. The picker never
+        // allocates its scattered-triangle arrays for these meshes.
+        vertices * STRIDE
+            + indices * 4
+            + features * std::mem::size_of::<Feature>()
+            + std::mem::size_of::<Self>()
+    }
     /// Result pairs are [ID, nearest WebGPU depth]. All overlapping IDs remain.
     pub fn pick(&mut self, matrix: &[f32], x: f64, y: f64, width: f64, height: f64) -> Vec<f64> {
         self.picker.as_mut().map_or_else(Vec::new, |p| {

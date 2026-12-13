@@ -29,9 +29,16 @@ struct Metadata {
     buildings: Vec<Feature>,
 }
 
+// Normals and per-vertex IDs only exist in the anchored upload. The original
+// geometry is already divided into validated, contiguous feature ranges.
+struct SourceVertex {
+    position: [f32; 3],
+    color: [u8; 4],
+}
+
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
 pub struct FootprintMesh {
-    vertices: Vec<GpuVertex>,
+    vertices: Vec<SourceVertex>,
     indices: Vec<u32>,
     features: Vec<Feature>,
 }
@@ -127,12 +134,7 @@ impl FootprintMesh {
                     }
                     previous_color = Some(rgb);
                 }
-                vertices.push(GpuVertex {
-                    position,
-                    normal: [0; 4],
-                    color,
-                    feature_id: f.id as f32,
-                });
+                vertices.push(SourceVertex { position, color });
             }
         }
         if vertex_end != vertex_count || index_end != indices.len() {
@@ -145,13 +147,20 @@ impl FootprintMesh {
         })
     }
     pub fn cpu_bytes(&self) -> usize {
-        self.vertices.capacity() * STRIDE
+        self.vertices.capacity() * std::mem::size_of::<SourceVertex>()
             + self.indices.capacity() * 4
             + self.features.capacity() * std::mem::size_of::<Feature>()
             + std::mem::size_of::<Self>()
     }
     pub fn byte_length(&self) -> usize {
         self.vertices.len() * STRIDE + self.indices.len() * 4
+    }
+    pub fn anchored_cpu_limit(&self) -> usize {
+        CpuMesh::contiguous_footprint_bytes(
+            self.vertices.len(),
+            self.indices.len(),
+            self.features.len(),
+        )
     }
     pub fn count(&self) -> usize {
         self.features.len()
@@ -237,7 +246,13 @@ impl FootprintMesh {
                 if remap[local] == u32::MAX {
                     remap[local] =
                         u32::try_from(vertices.len()).map_err(|_| "Footprint index overflow")?;
-                    let mut vertex = source[local];
+                    let original = &source[local];
+                    let mut vertex = GpuVertex {
+                        position: original.position,
+                        normal: [0; 4],
+                        color: original.color,
+                        feature_id: f.id as f32,
+                    };
                     if atlas.is_some() {
                         vertex.position[1] = grounded_heights[local];
                     } else if f.min_height > 0. {
@@ -323,6 +338,8 @@ mod tests {
         assert_eq!(full.feature_ids(), [7]);
         assert_eq!(roof.feature_ids(), [7]);
         assert!(roof.cpu_bytes() < full.cpu_bytes());
+        assert_eq!(full.cpu_bytes(), original.anchored_cpu_limit());
+        assert_eq!(full.vertices()[0].color, [255, 128, 0, 255]);
         for v in roof.vertices() {
             assert!(full.vertices().iter().any(|a| a.position == v.position));
         }

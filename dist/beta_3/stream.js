@@ -29,6 +29,24 @@ function changedGroundBounds(previous,next) {
   for(const tile of remaining.values())changed.push(tile.bounds);
   return changed;
 }
+function footprintDetails(buildings) {
+  // Retain just the fields used by a click or selection. Offsets avoid keeping
+  // hundreds of parsed geometry metadata objects in each resident tile.
+  const ids=new Uint32Array(buildings.length);
+  const offsets=new Uint32Array(buildings.length+1);
+  const records=[],globalIds=[];
+  let length=0,idBytes=0;
+  for(let i=0;i<buildings.length;i++){
+    const {id,globalId,name,source,height,levels,areaMeters2}=buildings[i];
+    ids[i]=id;
+    globalIds.push(globalId);idBytes+=32+globalId.length*2;
+    const record=JSON.stringify({name,source,height,levels,areaMeters2});
+    records.push(record);length+=record.length;offsets[i+1]=length;
+  }
+  const data=records.join('');
+  return {ids,globalIds,bytes:ids.byteLength+offsets.byteLength+data.length*2+idBytes+256,
+    get(i){return {id:ids[i],globalId:globalIds[i],...JSON.parse(data.slice(offsets[i],offsets[i+1]))};}};
+}
 export function createNationalStream({module,runtime,atlas,base,onChange=()=>{},onError=()=>{},metrics,footprints=false,isApartment,
   transport={fetchPageBytes,fetchCompressed,decodePayload}}) {
   const resources=new Map(),pending=new Map(),decoder=createSerialDecoder();
@@ -60,8 +78,13 @@ export function createNationalStream({module,runtime,atlas,base,onChange=()=>{},
     // device recovery. In-place geometry updates keep its existing flags.
     const previous=fresh?EMPTY:resource.layerSelection;
     const ids=selectedIds.size?[]:EMPTY;
-    if(selectedIds.size)for(const building of resource.metadata?.buildings??[]){
-      if(selectedIds.has(building.globalId))ids.push(building.id);
+    if(selectedIds.size){
+      const details=resource.footprintDetails;
+      if(details){
+        for(let i=0;i<details.ids.length;i++)if(selectedIds.has(details.globalIds[i]))ids.push(details.ids[i]);
+      }else for(const building of resource.metadata?.buildings??[]){
+        if(selectedIds.has(building.globalId))ids.push(building.id);
+      }
     }
     if(!sameList(previous,ids))renderer.set_layer_selected_features(resource.gpuId,new Uint32Array(ids));
     resource.layerSelection=ids.length?ids:EMPTY;
@@ -218,7 +241,11 @@ export function createNationalStream({module,runtime,atlas,base,onChange=()=>{},
         // Source + worst-case compact picking mesh stay resident. One shared
         // workspace in the manifest covers serial anchor scratch, rather than
         // reserving that temporary peak again for every cached chunk.
-        if(footprint)resource.cpuBytes=ownerBytes+owner.byte_length()+metadataBytes*3+metadata.buildings.length*512;
+        if(footprint){
+          resource.footprintDetails=footprintDetails(metadata.buildings);
+          resource.metadata=null;
+          resource.cpuBytes=ownerBytes+owner.anchored_cpu_limit()+resource.footprintDetails.bytes;
+        }
         markReady(resource);
         if(terrain)terrainCacheRevision++;
         resources.set(request.key,resource);owner=null;
@@ -273,7 +300,7 @@ export function createNationalStream({module,runtime,atlas,base,onChange=()=>{},
           resource.visibleCount=shown.length;
           if(roofOnly?.includes(true)){
             const ids=new Set(shown);
-            resource.roofCount=indices.reduce((n,index,i)=>n+(roofOnly[i]&&ids.has(resource.metadata.buildings[index].id)?1:0),0);
+            resource.roofCount=indices.reduce((n,index,i)=>n+(roofOnly[i]&&ids.has(resource.footprintDetails.ids[index])?1:0),0);
           }
           resource.compactBytes=compact.cpu_bytes();
           resource.compact=compact;
@@ -454,9 +481,10 @@ export function createNationalStream({module,runtime,atlas,base,onChange=()=>{},
         if(!r?.layerVisible||r.installedRenderer!==renderer||!(r.kind==='detail'||r.footprint&&r.compact))continue;
         const pairs=renderer.pick_layer_cpu(r.gpuId,r.compact??r.owner,x,y,width,height);
         if(!pairs.length)continue;
-        const byId=new Map(r.metadata.buildings.map(building=>[building.id,building]));
+        const byId=r.footprintDetails?null:new Map(r.metadata.buildings.map(building=>[building.id,building]));
         for(let i=0;i<pairs.length;i+=2){
-          const building=byId.get(pairs[i]);
+          const index=r.footprintDetails?.ids.indexOf(pairs[i]);
+          const building=byId?byId.get(pairs[i]):index>=0?r.footprintDetails.get(index):null;
           if(building)hits.push({building,depth:pairs[i+1]});
         }
       }
