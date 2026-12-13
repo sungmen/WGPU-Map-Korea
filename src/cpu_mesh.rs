@@ -161,11 +161,14 @@ impl CpuMesh {
         {
             return Err("Invalid terrain grid".into());
         }
-        let (vertices, indices) = terrain_mesh(&heights, &validity, origin_z, side);
+        let (vertices, mut indices) = terrain_mesh(&heights, &validity, origin_z, side);
         if indices.len() != expected_indices || vertices.len() + indices.len() * 4 != expected_bytes
         {
             return Err("Generated terrain does not match the reserved mesh".into());
         }
+        // The generator reserves for a complete tile. Invalid cells can leave
+        // most of that capacity unused, so keep only the generated indices.
+        indices.shrink_to_fit();
         let length = vertices.len();
         Self::from_indexed_surface(
             vertices,
@@ -859,8 +862,10 @@ mod tests {
         use crate::terrain_geometry::{GRID, terrain_mesh};
 
         let heights = vec![0.000_01; GRID * GRID];
-        let mut validity = vec![1; GRID * GRID];
-        validity[4] = 0;
+        let mut validity = vec![0; GRID * GRID];
+        for row in 1..4 {
+            validity[row * GRID + 1..row * GRID + 4].fill(1);
+        }
         let origin = 0.375;
         let side = 1. / 128.;
         let (vertices, indices) = terrain_mesh(&heights, &validity, origin, side);
@@ -888,6 +893,10 @@ mod tests {
         )
         .unwrap();
         assert_eq!(generated.indices, packed.indices);
+        assert_eq!(
+            generated.cpu_bytes(),
+            generated.byte_length() + std::mem::size_of::<CpuMesh>(),
+        );
         assert_eq!(
             bytemuck::cast_slice::<_, u8>(&generated.vertices),
             bytemuck::cast_slice::<_, u8>(&packed.vertices),

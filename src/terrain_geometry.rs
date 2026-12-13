@@ -23,17 +23,15 @@ pub(crate) fn terrain_mesh(
     let mut vertices = Vec::with_capacity((GRID * GRID + GRID * 8) * 28);
     let mut indices = Vec::with_capacity(128 * 128 * 6 + 128 * 4 * 6);
     for r in 0..GRID {
+        let local_z = r as f64 / 128. * side;
+        let scale = meter_scale(origin_z + local_z);
         for c in 0..GRID {
             let y = values[r * GRID + c];
-            let physical = y as f64 / meter_scale(origin_z + r as f64 / 128. * side);
+            let physical = y as f64 / scale;
             let t = (physical / 1800.).clamp(0., 1.) as f32;
             packed_vertex(
                 &mut vertices,
-                [
-                    (c as f64 / 128. * side) as f32,
-                    y,
-                    (r as f64 / 128. * side) as f32,
-                ],
+                [(c as f64 / 128. * side) as f32, y, local_z as f32],
                 [0.30 + 0.28 * t, 0.49 + 0.10 * t, 0.34 + 0.15 * t],
                 0,
             );

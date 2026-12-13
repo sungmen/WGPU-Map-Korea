@@ -34,7 +34,7 @@ rustversion 1.0.23 — MIT OR Apache-2.0
 serde 1.0.229 — MIT OR Apache-2.0
 serde_core 1.0.229 — MIT OR Apache-2.0
 serde_derive 1.0.229 — MIT OR Apache-2.0
-serde_json 1.0.154 — MIT OR Apache-2.0
+serde_json 1.0.157 — MIT OR Apache-2.0
 slab 0.4.12 — MIT
 static_assertions 1.1.0 — MIT OR Apache-2.0
 syn 3.0.6 — MIT OR Apache-2.0
@@ -1228,7 +1228,7 @@ rustversion 1.0.23 / LICENSE-APACHE
 serde 1.0.229 / LICENSE-APACHE
 serde_core 1.0.229 / LICENSE-APACHE
 serde_derive 1.0.229 / LICENSE-APACHE
-serde_json 1.0.154 / LICENSE-APACHE
+serde_json 1.0.157 / LICENSE-APACHE
 syn 3.0.6 / LICENSE-APACHE
 thiserror 2.0.21 / LICENSE-APACHE
 thiserror-impl 2.0.21 / LICENSE-APACHE
@@ -1422,7 +1422,7 @@ rustversion 1.0.23 / LICENSE-MIT
 serde 1.0.229 / LICENSE-MIT
 serde_core 1.0.229 / LICENSE-MIT
 serde_derive 1.0.229 / LICENSE-MIT
-serde_json 1.0.154 / LICENSE-MIT
+serde_json 1.0.157 / LICENSE-MIT
 syn 3.0.6 / LICENSE-MIT
 thiserror 2.0.21 / LICENSE-MIT
 thiserror-impl 2.0.21 / LICENSE-MIT

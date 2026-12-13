@@ -21,6 +21,7 @@ from lib.public_search import (BUILDING_TYPES, CATALOG_LIMIT, COMPRESSED_LIMIT, 
                                SHARED_SEARCH_PATH, decode_shard, read_search_file, validate_catalog)
 
 ROOT = Path(__file__).resolve().parents[1]
+TERRAIN_VERIFIER = Path(__file__).resolve().parent / "lib/verify-terrain-grids.mjs"
 LITE_DATASET = "korea-261009-pages-shared-v1"
 REFINED_LITE_DATASET = "korea-261009-pages-shared-v2"
 NATIONAL_LITE_DATASET = "korea-261009-pages-shared-v3"
@@ -37,6 +38,10 @@ MAX_MANIFEST_BYTES = 256 * 1024
 MAX_PAYLOAD_BYTES = 4 * 1024 * 1024
 MAX_COMPRESSED_PAYLOAD_BYTES = MAX_PAYLOAD_BYTES + 65536
 UNSPECIFIED_SIZE = object()
+
+
+class TerrainVerificationError(ValueError):
+    pass
 
 
 def default_source(dataset):
@@ -133,7 +138,7 @@ def stage_shared_search(source, site):
 
 
 def package_data(source, data_root, expected_dataset, *, refinement_staging, with_public_metro=False,
-                 with_shared_search=False, refinement_source=None, compact_terrain=False):
+                 with_shared_search=False, refinement_source=None, compact_terrain=False, wasm_package=None):
     source = source.resolve(strict=True)
     with (source / MANIFEST_PATH).open("rb") as stream:
         raw_manifest = stream.read(MAX_MANIFEST_BYTES + 1)
@@ -260,12 +265,14 @@ def package_data(source, data_root, expected_dataset, *, refinement_staging, wit
         verified_payloads[path] = signature
 
     sources_url = manifest["sourcesUrl"]
-    verify_sources = with_public_metro or with_shared_search
+    verify_sources = with_public_metro or with_shared_search or dataset == COMPACT_TERRAIN_DATASET
     save(sources_url, max_bytes=MAX_MANIFEST_BYTES if verify_sources else None)
     if verify_sources:
-        check_building_osm_snapshot(destination / sources_url, "public search" if with_shared_search else "public metro")
+        purpose = "public search" if with_shared_search else "public metro" if with_public_metro else "compact release"
+        check_building_osm_snapshot(destination / sources_url, purpose)
 
     pages = []
+    grids = []
     omitted_meshes = set()
     nodes = list(manifest["roots"])
     visited = set()
@@ -283,9 +290,9 @@ def package_data(source, data_root, expected_dataset, *, refinement_staging, wit
             raise ValueError(f"Node {key} does not match manifest: {path}")
         children = page.pop("children")
         nodes.extend(children)
+        terrain = page.get("terrain")
         if compact_terrain:
             pages.append((path, page, children))
-            terrain = page.get("terrain")
             if terrain:
                 vertices = terrain.pop("vertices")
                 indices = terrain.pop("indices")
@@ -294,11 +301,17 @@ def package_data(source, data_root, expected_dataset, *, refinement_staging, wit
                         or vertices["byteLength"] + indices["byteLength"] != terrain["gpuBytes"]):
                     raise ValueError(f"Invalid generated terrain mesh size: {key}")
                 omitted_meshes.update(entry["url"] for entry in (vertices, indices))
+        if terrain and dataset == COMPACT_TERRAIN_DATASET:
+            if "vertices" in terrain or "indices" in terrain:
+                raise ValueError(f"Unexpected packed terrain in the compact dataset: {key}")
+            grids.append((key, page["origin"], page["bounds"], terrain))
         metadata = {chunk["metadata"]["url"] for chunk in page.get("overview", [])} if building_ids is not None else ()
         for entry in descriptors(page):
             save_payload(entry, count_buildings=entry["url"] in metadata)
         coverage.extend(coverage_records(key, page))
 
+    if grids:
+        verify_terrain_grids(destination, grids, wasm_package or ROOT / "dist/pkg")
     if compact_terrain:
         # Parents sign their child pages, so write from leaves to roots.
         for path, page, children in reversed(pages):
@@ -361,6 +374,19 @@ def package_data(source, data_root, expected_dataset, *, refinement_staging, wit
     print(f"{len(visited):,} nodes, {len(files):,} indexed files, "
           f"{sum(f['byteLength'] for f in files.values()):,} indexed bytes")
     return dataset
+
+
+def verify_terrain_grids(destination, grids, wasm_package):
+    try:
+        result = subprocess.run(
+            ["node", str(TERRAIN_VERIFIER), str(destination), wasm_package.resolve().as_uri() + "/"],
+            input=json.dumps(grids), text=True, capture_output=True,
+        )
+    except FileNotFoundError as error:
+        raise TerrainVerificationError("Node.js is required to validate the compact terrain") from error
+    if result.returncode:
+        raise TerrainVerificationError("Compact terrain verification failed: " + result.stderr.strip())
+    print(f"Compact terrain: {len(grids):,} grids verified with the release WASM")
 
 
 def updated_stub(stub, files):
@@ -447,8 +473,9 @@ def main():
             try:
                 dataset = package_data(source, data_root, expected_dataset, with_public_metro=metro is not None,
                                        with_shared_search=search_base is not None, refinement_source=refinement_source,
-                                       refinement_staging=Path(tmp) / "footprint-metadata", compact_terrain=args.compact_terrain)
-            except MetroPackageError as error:
+                                       refinement_staging=Path(tmp) / "footprint-metadata",
+                                       compact_terrain=args.compact_terrain, wasm_package=site / "pkg")
+            except (MetroPackageError, TerrainVerificationError) as error:
                 parser.error(str(error))
             if args.data_base:
                 outputs.insert(0, (data_root, ROOT / "release-data"))
@@ -462,7 +489,7 @@ def main():
             if args.data_base:
                 config.write(f"deployment.dataBase = {json.dumps(args.data_base)};\n")
         (site / ".nojekyll").touch()
-        if args.compact_terrain:
+        if dataset == COMPACT_TERRAIN_DATASET:
             size = sum(asset.stat().st_size for asset in site.rglob("*") if asset.is_file())
             if size > PORTFOLIO_SIZE_LIMIT:
                 parser.error(f"Site is {size:,} bytes and exceeds the {PORTFOLIO_SIZE_LIMIT:,}-byte release budget")

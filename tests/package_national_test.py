@@ -152,6 +152,70 @@ class NationalPackageTest(unittest.TestCase):
         self.assertFalse((dataset_root / "subway").exists())
         self.assertFalse((dataset_root / "station-catalog.json").exists())
 
+    def test_compact_grid_is_reconstructed_before_install_and_repack_is_capped(self):
+        source = self.lite_source
+        self.write_dataset(source, package.NATIONAL_LITE_DATASET)
+        (source / "sources.json").write_text(json.dumps({
+            "snapshot": public_metro.OSM_SNAPSHOT,
+            "files": [{"file": public_metro.OSM_FILE, "sha256": public_metro.OSM_SHA256}],
+        }))
+        asset_root = Path(__file__).resolve().parents[1]
+        (self.root / "package.json").write_text('{"type":"module"}')
+        (self.app.parent / "pkg").mkdir()
+        for name in ("korea_map.js", "korea_map_bg.wasm"):
+            (self.app.parent / "pkg" / name).write_bytes((asset_root / "dist/pkg" / name).read_bytes())
+        subprocess.run(["git", "add", "dist/pkg"], cwd=self.root, check=True)
+
+        def payload(name, raw):
+            compressed = gzip.compress(raw, mtime=0)
+            (source / name).write_bytes(compressed)
+            return dict(url=name, byteLength=len(raw), compressedByteLength=len(compressed),
+                        sha256=hashlib.sha256(compressed).hexdigest(), uncompressedSha256=hashlib.sha256(raw).hexdigest())
+
+        grid = payload("ground.gz", bytes(129 ** 2 * 4))
+        valid = bytearray(129 ** 2)
+        for sample in (130, 131, 259):
+            valid[sample] = 1
+        manifest_path = source / "manifest.json"
+        manifest = json.loads(manifest_path.read_text())
+        stub = manifest["roots"][0]
+        origin = [110 / 128, 0, 50 / 128]
+        bounds = [origin[0], origin[2], 111 / 128, 51 / 128]
+        vertex_count = 129 ** 2
+        mesh_bytes = vertex_count * 28 + 12
+
+        def configure(mask):
+            terrain = dict(key="terrain:7/110/50", origin=origin, bounds=bounds, gridSize=129,
+                           vertexStride=28, vertexCount=vertex_count, indexCount=3, work=3, gpuBytes=mesh_bytes,
+                           transientBytes=4_000_000, cpuBytes=mesh_bytes, ground=grid,
+                           validity=payload("validity.gz", mask),
+                           vertices=dict(url="unused-vertices.gz", byteLength=vertex_count * 28),
+                           indices=dict(url="unused-indices.gz", byteLength=12))
+            raw = json.dumps(dict(key=stub["key"], datasetId=manifest["datasetId"], origin=origin,
+                                  bounds=bounds, children=[], terrain=terrain)).encode()
+            (source / stub["url"]).write_bytes(raw)
+            stub.update(pageBytes=len(raw), pageSha256=hashlib.sha256(raw).hexdigest())
+            manifest_path.write_text(json.dumps(manifest))
+
+        configure(valid)
+        self.package_lite("--compact-terrain")
+        self.assert_selected(package.COMPACT_TERRAIN_DATASET)
+        old_config = self.config.read_bytes()
+        v4 = self.root / "out" / "data/korea" / package.COMPACT_TERRAIN_DATASET
+        v4_node = json.loads((v4 / stub["url"]).read_bytes())
+        self.assertNotIn("indices", v4_node["terrain"])
+        self.assertEqual(v4_node["datasetId"], package.COMPACT_TERRAIN_DATASET)
+        with patch.object(package, "PORTFOLIO_SIZE_LIMIT", 1), contextlib.redirect_stderr(io.StringIO()) as failure:
+            with self.assertRaises(SystemExit):
+                self.package("--source", str(v4))
+            self.assertIn("release budget", failure.getvalue())
+        configure(bytes(len(valid)))
+        with contextlib.redirect_stderr(io.StringIO()) as failure:
+            with self.assertRaises(SystemExit):
+                self.package_lite("--compact-terrain")
+            self.assertIn("Generated terrain does not match the reserved mesh", failure.getvalue())
+        self.assertEqual(self.config.read_bytes(), old_config)
+
     def test_default_lite_adds_national_footprints_and_preserves_gunpo_terrain(self):
         self.write_refinement_dataset(self.lite_source, package.LITE_DATASET, detail=False)
         self.write_refinement_dataset(self.full_source, package.FULL_DATASET, detail=True)

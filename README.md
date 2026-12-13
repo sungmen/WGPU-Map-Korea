@@ -78,7 +78,7 @@ python3 scripts/preview-national.py --out out \
 
 기본 경량 패키지는 전국 OSM 스냅샷의 건물 외곽선 1,360,400개와 경량 지형 타일을 포함한다. 기존 경량판의 건물과 지형을 바탕으로, 가까이 확대하면 전국 상세 건물을 현재 화면 범위에 맞춰 가져온다. 높이가 등록되지 않은 건물에는 기존 아파트·빌라·일반 건물 높이 규칙을 적용하며 선택창에는 실제 크기가 미상으로 표시된다. 최신 배경지도와 2026-10-09 건물 스냅샷 사이에는 수록 시점 차이가 있을 수 있다.
 
-기본 패키징은 `.local-data/pages-size-2026-11-25/site/data/korea/korea-261009-pages-shared-v1/`과 같은 시점의 `../data/south-korea/derived/beta_3/korea-261009-footprint-v3/`를 사용한다. 자료 경로가 다르거나 기존 v2를 바탕으로 다시 만들 때는 `--source <경량 기본 자료 폴더>`와 `--refinement-source <같은 OSM 스냅샷의 상세 자료 폴더>`를 함께 사용한다. macOS 또는 Linux의 Python 3.9 이상과 Rust 표준 라이브러리 고지(`rustup component add rust-docs`)가 필요하다.
+기본 패키징은 `.local-data/pages-size-2026-11-25/site/data/korea/korea-261009-pages-shared-v1/`과 같은 시점의 `../data/south-korea/derived/beta_3/korea-261009-footprint-v3/`를 사용한다. 자료 경로가 다르거나 기존 v2를 바탕으로 다시 만들 때는 `--source <경량 기본 자료 폴더>`와 `--refinement-source <같은 OSM 스냅샷의 상세 자료 폴더>`를 함께 사용한다. macOS 또는 Linux의 Python 3.9 이상, Node.js, Rust 표준 라이브러리 고지(`rustup component add rust-docs`)가 필요하다.
 
 ```sh
 bash scripts/build.sh
@@ -88,13 +88,15 @@ python3 scripts/package-national.py --compact-terrain \
 python3 -m http.server --bind 127.0.0.1 --directory out 8094
 ```
 
-[배포본 미리보기](http://127.0.0.1:8094/beta_3/)를 연다. `--compact-terrain`은 `out/data/korea/korea-261009-pages-shared-v4/`에 지형 높이·유효성 격자를 저장한다. WebAssembly가 타일을 처음 읽을 때 기존 지형 메시와 같은 정점·인덱스를 생성한다. 실제 게시 폴더가 950,000,000바이트를 넘으면 새 폴더를 설치하기 전에 패키징이 실패한다. 이미 만든 v3 경량판을 입력으로 사용할 때는 `--source`에 v3 데이터 폴더를 지정한다. GitHub Pages에 게시할 때는 `out/`의 내용을 게시 브랜치의 루트에 두거나, Actions의 Pages 게시 아티팩트로 `out/`을 지정한다. 패키징은 공개 manifest가 참조하는 노드와 압축 타일의 크기·SHA-256을 검증하며, 누락이나 불일치가 있으면 실패한다.
+[배포본 미리보기](http://127.0.0.1:8094/beta_3/)를 연다. `--compact-terrain`은 `out/data/korea/korea-261009-pages-shared-v4/`에 지형 높이·유효성 격자를 저장한다. WebAssembly가 타일을 처음 읽을 때 기존 지형 메시와 같은 정점·인덱스를 생성한다. 패키저가 게시에 사용할 WebAssembly로 지형 격자를 전부 복원해 크기와 인덱스 수를 확인한다. v4 게시 폴더가 950,000,000바이트를 넘으면 새 폴더를 설치하기 전에 패키징이 실패한다. 기존 v4를 재패키징할 때도 같은 검사가 적용된다. 이미 만든 v3 경량판을 입력으로 사용할 때는 `--source`에 v3 데이터 폴더를 지정한다. GitHub Pages에 게시할 때는 `out/`의 내용을 게시 브랜치의 루트에 두거나, Actions의 Pages 게시 아티팩트로 `out/`을 지정한다. 패키징은 공개 manifest가 참조하는 노드와 압축 타일의 크기·SHA-256을 검증하며, 누락이나 불일치가 있으면 실패한다.
 
 아파트 유형 파일(`apartment-ids.json.gz`)은 데이터 폴더에 있을 때 함께 게시된다. 해당 OSM 원본으로 생성한 SQLite와 같은 스냅샷의 데이터 폴더를 지정하면 유형 파일이 생성되고 로컬 매니페스트에도 연결된다. 유형을 확인할 수 없는 건물에는 일반 건물 높이를 적용한다.
 
 ```sh
 python3 scripts/export-apartment-ids.py --index <V2-index.sqlite> --dataset <데이터-폴더>
 ```
+
+로컬 개발용 서울 지하철 심도·위치 근사에는 서울교통공사 자료, OSM, Copernicus 지형을 사용한다. [서울교통공사 역사 심도](https://www.data.go.kr/data/15071319/fileData.do) · [서울교통공사 역사 좌표](https://www.data.go.kr/data/15099316/fileData.do)
 
 공개 패키지는 역 심도 기반 서울 지하철 파일을 제외한다. OSM 평면 도시철도는 `--metro`로 추가한다. 이 경우 지도에서 36개 호선을 기본 표시하며 출처 메뉴에서 GeoJSON 원본과 ODbL 고지를 열 수 있다. 자료는 2026-10-09 OSM 스냅샷 기준이며 운행 정보와 역 표기는 수록 범위에 따른다. [OpenStreetMap 이용 조건](https://www.openstreetmap.org/copyright) · [ODbL 1.0](https://opendatacommons.org/licenses/odbl/1-0/)
 
