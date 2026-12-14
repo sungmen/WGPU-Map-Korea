@@ -38,7 +38,7 @@ def height(value):
 def open_osm(index):
     with sqlite3.connect(index.resolve().as_uri() + "?mode=ro", uri=True) as database:
         source = database.execute("SELECT value FROM meta WHERE key='source'").fetchone()[0]
-        ids, direct, geometry = [], {}, []
+        ids, direct, levels, geometry = [], {}, {}, []
         rows = database.execute("SELECT gid,geometry,properties FROM buildings ORDER BY gid")
         for batch in iter(lambda: list(islice(rows, 8192)), []):
             offset = len(ids)
@@ -49,8 +49,10 @@ def open_osm(index):
             ))
             for i, (_, _, raw) in enumerate(batch, offset):
                 props = json.loads(raw)
-                if props["source"] == "OSM height" and height(props.get("height")) is not None:
-                    direct[i] = props["height"]
+                recorded = height(props.get("height"))
+                if props["source"] == "OSM height" and recorded is not None:
+                    direct[i] = recorded
+                    levels[i] = height(props.get("levels"))
     geometries = np.asarray(geometry, dtype=object)
     if not len(ids):
         raise ValueError("Expected a populated OSM footprint index")
@@ -58,7 +60,7 @@ def open_osm(index):
     geometries[invalid] = shapely.make_valid(geometries[invalid])
     unusable = ~np.isin(shapely.get_type_id(geometries), (3, 6)) | (shapely.area(geometries) <= 0)
     geometries[unusable] = None
-    return source, ids, direct, geometries, int(invalid.sum()), int(unusable.sum())
+    return source, ids, direct, levels, geometries, int(invalid.sum()), int(unusable.sum())
 
 
 def shapefiles(root):
@@ -93,12 +95,16 @@ def registered_shapes(path, member):
         selected = [fields[key] for key in HEIGHT_FIELDS if key in fields]
         if len(selected) != 1:
             raise ValueError(f"Cannot identify one building height column in {member or path.name}")
+        level_field = fields.get("A26")
+        if level_field is not None:
+            selected.append(level_field)
         for row in reader.iterShapeRecords(fields=selected):
             try:
                 geometry = shape(row.shape.__geo_interface__)
             except ValueError:
                 geometry = None
-            yield geometry, height(row.record[0]), projection
+            levels = height(row.record[level_field]) if level_field is not None else None
+            yield geometry, height(row.record[selected[0]]), levels, projection
 
 
 def scan(tree, areas, shapes, matched, ambiguous):
@@ -106,7 +112,7 @@ def scan(tree, areas, shapes, matched, ambiguous):
     for batch in iter(lambda: list(islice(shapes, 2048)), []):
         counts["rows"] += len(batch)
         counts["positiveHeightRows"] += sum(row[1] is not None for row in batch)
-        projection = batch[0][2]
+        projection = batch[0][3]
         official = shapely.transform([row[0] for row in batch], projection.transform, interleaved=False)
         invalid = ~shapely.is_valid(official)
         repair = invalid & ~shapely.is_missing(official) & np.isfinite(shapely.bounds(official)).all(axis=1)
@@ -123,8 +129,27 @@ def scan(tree, areas, shapes, matched, ambiguous):
         for feature, osm in zip(incoming.tolist(), old.tolist()):
             if incoming_counts[feature] != 1 or osm in matched:
                 ambiguous.add(osm)
-            matched[osm] = batch[feature][1]
+            matched[osm] = batch[feature][1:3]
     return counts
+
+
+def major_difference(first, second, minimum_difference):
+    lower, higher = sorted((first, second))
+    return higher - lower >= minimum_difference and higher >= 2 * lower
+
+
+def height_conflicts(candidates, direct, levels):
+    conflicts = {}
+    for i in direct.keys() & candidates.keys():
+        public_height, public_levels = candidates[i]
+        osm_height, osm_levels = direct[i], levels[i]
+        if (public_levels is not None and osm_levels is not None
+                and (public_height > osm_height) == (public_levels > osm_levels)
+                and major_difference(public_height, osm_height, 10)
+                and major_difference(public_levels, osm_levels, 3)):
+            conflicts[i] = {"osmHeight": osm_height, "officialHeight": public_height,
+                            "osmLevels": osm_levels, "officialLevels": public_levels}
+    return conflicts
 
 
 def main():
@@ -136,7 +161,7 @@ def main():
     layers = list(shapefiles(args.shp_directory))
     if not layers:
         parser.error("Expected VWorld full SHP files or ZIP archives")
-    source, ids, direct, geometry, invalid_osm, unusable_osm = open_osm(args.index)
+    source, ids, direct, levels, geometry, invalid_osm, unusable_osm = open_osm(args.index)
     tree = shapely.STRtree(geometry)
     areas = shapely.area(geometry)
     counts, matched, ambiguous = {}, {}, set()
@@ -146,13 +171,16 @@ def main():
         counts[name] = scan(tree, areas, registered_shapes(path, member), matched, ambiguous)
         print(name, dict(counts[name]), flush=True)
     unique = matched.keys() - ambiguous
-    positive = {i: matched[i] for i in unique if matched[i] is not None}
-    differences = [positive[i] - direct[i] for i in direct.keys() & positive.keys()]
+    candidates = {i: matched[i] for i in unique if matched[i][0] is not None}
+    conflicts = height_conflicts(candidates, direct, levels)
+    positive = {i: values[0] for i, values in candidates.items() if i not in conflicts}
+    differences = [candidates[i][0] - direct[i] for i in direct.keys() & candidates.keys()]
     absolute = sorted(map(abs, differences))
     stats = {
         "osmFootprints": len(ids), "osmDirectHeight": len(direct), "minimumIoU": MIN_IOU,
         "invalidOsmGeometry": invalid_osm, "unusableOsmGeometry": unusable_osm,
         "oneToOne": len(unique), "ambiguousOsm": len(ambiguous), "heightApplied": len(positive),
+        "heightConflictsRetained": len(conflicts),
         "retainingExistingHeight": len(ids) - len(positive),
         "oneToOneRate": len(unique) / len(ids), "heightAppliedRate": len(positive) / len(ids),
         "matchedOsmDirectHeight": len(absolute),
@@ -162,10 +190,13 @@ def main():
         "withinOneMeter": sum(value <= 1 for value in absolute),
         "atLeastFiveMeters": sum(value >= 5 for value in absolute),
         "maximumAbsoluteMeters": absolute[-1] if absolute else None,
+        "maximumAppliedAbsoluteMeters": max((abs(positive[i] - direct[i])
+                                             for i in direct.keys() & positive.keys()), default=None),
     }
     for name, count in stats.items():
         print(name, count)
     report(args.report, {"osmSourceSha256": source, "officialLayers": counts, "stats": stats,
+                         "heightConflicts": {ids[i]: entry for i, entry in sorted(conflicts.items())},
                          "matches": {ids[i]: {"height": h} for i, h in sorted(positive.items())}})
 
 
