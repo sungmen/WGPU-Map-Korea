@@ -155,8 +155,9 @@ function harness(t,options={}) {
     set_active(...args){return atlasOwner.set_active(...args);},generation(){return atlasOwner.generation();},
     set_terrain_enabled(value){atlasOwner.set_terrain_enabled(value);},
     anchor_footprints(...args){return track(atlasOwner.anchor_footprints(...args),'anchored footprint',compacts);}};
-  const transport={async fetchPageBytes(_base,path,signal){signal.throwIfAborted();downloads.push(path);return data.files.get(path).raw.slice();},
+  const direct={async fetchPageBytes(_base,path,signal){signal.throwIfAborted();downloads.push(path);return data.files.get(path).raw.slice();},
     async fetchCompressed(_base,descriptor,signal){signal.throwIfAborted();validateDescriptor(descriptor);downloads.push(descriptor.url);return data.files.get(descriptor.url).compressed.slice();},decodePayload};
+  const transport=options.wrapTransport?.(direct)??direct;
   let renderer=fakeRenderer();renderer.setView(data.view);
   const stream=createNationalStream({module,runtime,atlas,base:'http://localhost/data/korea/footprint-stream-test/',footprints:true,
     transport,onError:(error,request)=>errors.push({error,request}),onChange:()=>changes.push(stream.hasPlan)});
@@ -196,6 +197,17 @@ test('roof and full LOD retain the original L silhouette and never issue instanc
   assert.equal(h.stream.pick(380,420,800,800)[0]?.globalId,'way/12345');
   assert.deepEqual(h.stream.pick(420,420,800,800),[],'the missing L quarter must remain empty');
   const usage=h.assertBudget();assert.ok(usage.groundBytes>0,'runtime SSE owns actual active terrain grids');
+  assert.equal(h.errors.length,0);
+});
+
+test('the payloads of one chunk bundle are fetched together instead of one round trip each',async t=>{
+  let active=0,peak=0;
+  const h=harness(t,{wrapTransport:base=>({...base,async fetchCompressed(...args){
+    active++;peak=Math.max(peak,active);
+    try{await new Promise(resolve=>setTimeout(resolve,5));return await base.fetchCompressed(...args);}finally{active--;}
+  }})});
+  await h.load();
+  assert.ok(peak>=3,`overview instances, metadata, mesh and indices overlap (peak ${peak})`);
   assert.equal(h.errors.length,0);
 });
 

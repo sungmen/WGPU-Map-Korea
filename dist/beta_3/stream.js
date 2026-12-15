@@ -159,13 +159,14 @@ export function createNationalStream({module,runtime,atlas,base,onChange=()=>{},
         item.compressed={page:bytes};metrics?.transfer(bytes.byteLength);
       } else {
         item.compressed={};
-        // Each bundle is one reserved runtime request; sequential payloads keep
-        // four bundles from opening more than four network transfers at once.
-        for(const {role,payload} of request.payloads){
-          const bytes=await transport.fetchCompressed(base,payload,controller.signal);
-          if(!ownsRequest(item))return;
-          item.compressed[role]=bytes;metrics?.transfer(payload.compressedByteLength);
-        }
+        // Each bundle is one reserved runtime request. Its few small payloads
+        // are fetched together, so a chunk costs one round trip instead of one
+        // per file; the planner still starts at most `network` bundles at once.
+        const fetched=await Promise.all(request.payloads.map(({payload})=>transport.fetchCompressed(base,payload,controller.signal)));
+        if(!ownsRequest(item))return;
+        request.payloads.forEach(({role,payload},index)=>{
+          item.compressed[role]=fetched[index];metrics?.transfer(payload.compressedByteLength);
+        });
       }
       if(!ownsRequest(item))return;
       item.downloaded=true;
