@@ -107,6 +107,7 @@ def stage_app(base, preview, dataset_id):
 
     shutil.copytree(base, preview, ignore=ignore)
     app = preview / "beta_3"
+    shutil.copytree(ROOT / "dist/pkg", preview / "pkg", dirs_exist_ok=True)
     for name in ("feature-details.js", "startup.js"):
         shutil.copyfile(ROOT / "dist/beta_3" / name, app / name)
     config = app / "deployment.js"

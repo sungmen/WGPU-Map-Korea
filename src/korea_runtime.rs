@@ -1867,13 +1867,16 @@ impl KoreaRuntime {
                 // Ready ancestors retain actual polygon fallback during
                 // independent child downloads. Do not start loading unused
                 // intermediate ancestors anew.
+                // Resident chunks stay while their view box overlaps, even hidden
+                // beside the camera, so panning back never re-uploads them. Only a
+                // chunk that is not loaded yet must be in the camera frustum.
+                let resident = matches!(
+                    resource.state,
+                    State::Ready | State::CachedCpu | State::Reupload
+                );
                 if resource.spec.detail_visible_at(view.zoom)
                     && intersects(&overview.bounds, &view.bounds)
-                    && (rendering
-                        || matches!(
-                            resource.state,
-                            State::Ready | State::CachedCpu | State::Reupload
-                        ))
+                    && (resident || (rendering && frustum_sees(view, &overview.bounds)))
                 {
                     visible.insert(resource.spec.key.as_str(), resource);
                 }
@@ -1895,6 +1898,10 @@ impl KoreaRuntime {
             if !matches!(resource.state, State::Dormant | State::Failed)
                 && resource.spec.detail_visible_at(view.zoom)
                 && intersects(&resource.spec.bounds, &view.bounds)
+                && (matches!(
+                    resource.state,
+                    State::Ready | State::CachedCpu | State::Reupload
+                ) || frustum_sees(view, &resource.spec.bounds))
                 && !visible.contains_key(resource.spec.key.as_str())
                 && terrain_bounds
                     .iter()
@@ -2703,6 +2710,48 @@ fn valid_bounds(b: &[f64; 4]) -> bool {
 fn intersects(a: &[f64; 4], b: &[f64; 4]) -> bool {
     a[0] <= b[2] && a[2] >= b[0] && a[1] <= b[3] && a[3] >= b[1]
 }
+/// Highest ground plus building the frustum test must allow for.
+const FRUSTUM_MAX_METERS: f64 = 2_500.;
+/// `view.bounds` is the axis-aligned box of a pitched camera's ground quad, so
+/// it reaches far toward the horizon. This keeps only boxes the camera can see
+/// (left/right/top/bottom planes widened by `VIEW_GUARD_BAND`, and in front of
+/// the camera). Depth planes are skipped, which only ever keeps extra boxes.
+fn frustum_sees(view: &View, bounds: &[f64; 4]) -> bool {
+    let latitude = (std::f64::consts::PI * (1. - 2. * (bounds[1] + bounds[3]) * 0.5))
+        .sinh()
+        .atan();
+    let ceiling = FRUSTUM_MAX_METERS / (EARTH_CIRCUMFERENCE * latitude.cos().max(0.05));
+    let margin = 1. + VIEW_GUARD_BAND;
+    let mut outside = [true; 5];
+    for corner in 0..8 {
+        let position = [
+            if corner & 1 == 0 { bounds[0] } else { bounds[2] },
+            if corner & 2 == 0 { bounds[1] } else { bounds[3] },
+            if corner & 4 == 0 { 0. } else { ceiling },
+            1.,
+        ];
+        let clip: [f64; 4] = std::array::from_fn(|row| {
+            (0..4)
+                .map(|column| view.matrix[column * 4 + row] * position[column])
+                .sum()
+        });
+        if clip.iter().any(|value| !value.is_finite()) {
+            return true;
+        }
+        let w = clip[3];
+        let planes = [
+            clip[0] + w * margin,
+            w * margin - clip[0],
+            clip[1] + w * margin,
+            w * margin - clip[1],
+            w - 1e-10,
+        ];
+        for (flag, plane) in outside.iter_mut().zip(planes) {
+            *flag &= plane < 0.;
+        }
+    }
+    !outside.into_iter().any(|flag| flag)
+}
 fn parse_key(key: &str) -> Result<(u32, u32, u32), String> {
     let mut parts = key.split('/');
     let mut coordinate = || parts.next().and_then(|part| part.parse::<u32>().ok());
@@ -3282,6 +3331,46 @@ mod tests {
         json!({"formatVersion":2,"datasetId":"test-v2","bounds":[0.,0.,1.,1.],"roots":roots})
             .to_string()
     }
+    /// A camera over (0.5, 0.5) that sees |x-0.5|,|y-0.5| <= 1/40 before the guard band.
+    fn flat_view(w: f64) -> View {
+        let mut matrix = [0.; 16];
+        matrix[0] = 40.;
+        matrix[5] = 40.;
+        matrix[10] = 1.;
+        matrix[12] = -20.;
+        matrix[13] = -20.;
+        matrix[15] = w;
+        View {
+            bounds: [0.4, 0.4, 0.6, 0.6],
+            zoom: 16.,
+            matrix,
+            width: 800.,
+            height: 600.,
+            other_work: 0,
+            buildings: true,
+            ground: true,
+            subway: false,
+        }
+    }
+
+    #[test]
+    fn frustum_keeps_visible_chunks_and_drops_ones_beside_or_behind_the_camera() {
+        let view = flat_view(1.);
+        assert!(frustum_sees(&view, &[0.49, 0.49, 0.51, 0.51]));
+        // Straddling the edge, or inside the 20% guard band, stays loaded.
+        assert!(frustum_sees(&view, &[0.52, 0.49, 0.53, 0.51]));
+        assert!(frustum_sees(&view, &[0.529, 0.49, 0.54, 0.51]));
+        // Inside the view's bounding box but outside the camera's planes.
+        assert!(!frustum_sees(&view, &[0.56, 0.49, 0.58, 0.51]));
+        assert!(!frustum_sees(&view, &[0.49, 0.42, 0.51, 0.44]));
+        // Every corner behind the camera is never requested.
+        assert!(!frustum_sees(&flat_view(-1.), &[0.49, 0.49, 0.51, 0.51]));
+        // A non-finite matrix cannot prove anything, so nothing is culled.
+        let mut broken = flat_view(1.);
+        broken.matrix[0] = f64::NAN;
+        assert!(frustum_sees(&broken, &[0.7, 0.7, 0.8, 0.8]));
+    }
+
     fn view(bounds: Value, zoom: f64) -> String {
         let b: [f64; 4] = serde_json::from_value(bounds.clone()).unwrap();
         let dx = b[2] - b[0];
