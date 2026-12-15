@@ -225,6 +225,8 @@ struct ResourceSpec {
     gpu: u64,
     transient: u64,
     work: u64,
+    /// Buildings in an overview chunk; zero for every other resource.
+    instances: u32,
 }
 
 impl ResourceSpec {
@@ -1792,6 +1794,7 @@ impl KoreaRuntime {
             // JS raw+UTF16 text, WASM UTF8 handoff and parsing temporary.
             transient: page_bytes.saturating_mul(6),
             work: 0,
+            instances: 0,
         })
     }
 
@@ -1876,7 +1879,10 @@ impl KoreaRuntime {
                 );
                 if resource.spec.detail_visible_at(view.zoom)
                     && intersects(&overview.bounds, &view.bounds)
-                    && (resident || (rendering && frustum_sees(view, &overview.bounds)))
+                    && (resident
+                        || (rendering
+                            && frustum_sees(view, &overview.bounds)
+                            && dense_enough(view, &resource.spec)))
                 {
                     visible.insert(resource.spec.key.as_str(), resource);
                 }
@@ -1901,7 +1907,8 @@ impl KoreaRuntime {
                 && (matches!(
                     resource.state,
                     State::Ready | State::CachedCpu | State::Reupload
-                ) || frustum_sees(view, &resource.spec.bounds))
+                ) || (frustum_sees(view, &resource.spec.bounds)
+                    && dense_enough(view, &resource.spec)))
                 && !visible.contains_key(resource.spec.key.as_str())
                 && terrain_bounds
                     .iter()
@@ -2725,8 +2732,16 @@ fn frustum_sees(view: &View, bounds: &[f64; 4]) -> bool {
     let mut outside = [true; 5];
     for corner in 0..8 {
         let position = [
-            if corner & 1 == 0 { bounds[0] } else { bounds[2] },
-            if corner & 2 == 0 { bounds[1] } else { bounds[3] },
+            if corner & 1 == 0 {
+                bounds[0]
+            } else {
+                bounds[2]
+            },
+            if corner & 2 == 0 {
+                bounds[1]
+            } else {
+                bounds[3]
+            },
             if corner & 4 == 0 { 0. } else { ceiling },
             1.,
         ];
@@ -2751,6 +2766,54 @@ fn frustum_sees(view: &View, bounds: &[f64; 4]) -> bool {
         }
     }
     !outside.into_iter().any(|flag| flag)
+}
+/// Deepest quadtree level; its chunks hold every building of the tile.
+const LEAF_ZOOM: u32 = 13;
+/// Fewest screen pixels per building worth downloading a leaf chunk for.
+/// Below this the chunk is a speck: its buildings are a few pixels each, the 8x8
+/// admission grid draws only a handful per cell anyway, and the coarser ancestor
+/// chunks keep covering the area. Measured on the Seoul GIS site at pitch 54-70
+/// this roughly halves what a cold start requests with the picture unchanged;
+/// 60 and above visibly thins the mid-field.
+const MIN_PIXELS_PER_BUILDING: f64 = 30.;
+/// Whether a leaf chunk covers enough screen to be worth loading.
+/// A horizon-side chunk of a pitched camera shrinks to a few pixels while still
+/// holding hundreds of buildings. Coarser chunks always pass.
+fn dense_enough(view: &View, spec: &ResourceSpec) -> bool {
+    if spec.footprint_zoom() < LEAF_ZOOM || spec.instances == 0 {
+        return true;
+    }
+    let b = spec.bounds;
+    let mut corners = [[0.; 2]; 4];
+    for (corner, (x, y)) in
+        corners
+            .iter_mut()
+            .zip([(b[0], b[1]), (b[2], b[1]), (b[2], b[3]), (b[0], b[3])])
+    {
+        let position = [x, y, 0., 1.];
+        let clip: [f64; 4] = std::array::from_fn(|row| {
+            (0..4)
+                .map(|column| view.matrix[column * 4 + row] * position[column])
+                .sum()
+        });
+        // A corner at or behind the camera plane has no finite size to judge.
+        if clip[3] <= 1e-10 || clip.iter().any(|value| !value.is_finite()) {
+            return true;
+        }
+        *corner = [
+            clip[0] / clip[3] * view.width * 0.5,
+            clip[1] / clip[3] * view.height * 0.5,
+        ];
+    }
+    let area = (0..4)
+        .map(|i| {
+            let (a, b) = (corners[i], corners[(i + 1) % 4]);
+            a[0] * b[1] - b[0] * a[1]
+        })
+        .sum::<f64>()
+        .abs()
+        * 0.5;
+    area >= f64::from(spec.instances) * MIN_PIXELS_PER_BUILDING
 }
 fn parse_key(key: &str) -> Result<(u32, u32, u32), String> {
     let mut parts = key.split('/');
@@ -2904,6 +2967,7 @@ fn subway_spec(subway: &SubwayPage) -> ResourceSpec {
         gpu: subway.gpu_bytes,
         transient: subway.transient_bytes,
         work: subway.work,
+        instances: 0,
     }
 }
 fn node_specs(node: &NodePage) -> Vec<ResourceSpec> {
@@ -2946,6 +3010,7 @@ fn node_specs(node: &NodePage) -> Vec<ResourceSpec> {
             gpu: t.gpu_bytes,
             transient: t.transient_bytes,
             work: t.work,
+            instances: 0,
         });
     }
     for o in &node.overview {
@@ -2972,6 +3037,7 @@ fn node_specs(node: &NodePage) -> Vec<ResourceSpec> {
             gpu: o.gpu_bytes,
             transient: o.transient_bytes,
             work: o.work,
+            instances: o.instance_count,
         });
     }
     for d in &node.details {
@@ -2988,6 +3054,7 @@ fn node_specs(node: &NodePage) -> Vec<ResourceSpec> {
             gpu: d.gpu_bytes,
             transient: d.transient_bytes,
             work: d.work,
+            instances: 0,
         });
     }
     result
@@ -3369,6 +3436,46 @@ mod tests {
         let mut broken = flat_view(1.);
         broken.matrix[0] = f64::NAN;
         assert!(frustum_sees(&broken, &[0.7, 0.7, 0.8, 0.8]));
+    }
+
+    #[test]
+    fn horizon_leaf_chunks_are_too_small_to_load_but_coarse_ones_always_are() {
+        let spec =
+            |detail_zoom: Option<u32>, node: &str, bounds: [f64; 4], instances| ResourceSpec {
+                key: "overview:x".into(),
+                kind: Kind::Overview,
+                node: node.into(),
+                detail_zoom,
+                origin: [0.; 3],
+                bounds,
+                payloads: Vec::new(),
+                terrain_keys: Vec::new(),
+                cpu: 0,
+                gpu: 0,
+                transient: 0,
+                work: 0,
+                instances,
+            };
+        let view = flat_view(1.);
+        // flat_view maps 1/40 of the world to 400 px: a 0.0125-wide box is 200 px.
+        let near = [0.49, 0.49, 0.5025, 0.5025];
+        let pixels = 200. * 200.;
+        let roomy = (pixels / (MIN_PIXELS_PER_BUILDING * 1.5)) as u32;
+        let crowded = (pixels / (MIN_PIXELS_PER_BUILDING * 0.5)) as u32;
+        assert!(dense_enough(&view, &spec(None, "13/0/0", near, roomy)));
+        assert!(!dense_enough(&view, &spec(None, "13/0/0", near, crowded)));
+        assert!(!dense_enough(
+            &view,
+            &spec(Some(13), "12/0/0", near, crowded)
+        ));
+        // Coarser ancestors and empty descriptors are never skipped.
+        assert!(dense_enough(&view, &spec(None, "12/0/0", near, crowded)));
+        assert!(dense_enough(&view, &spec(None, "13/0/0", near, 0)));
+        // A corner behind the camera has no finite size to judge.
+        assert!(dense_enough(
+            &flat_view(-1.),
+            &spec(None, "13/0/0", near, crowded)
+        ));
     }
 
     fn view(bounds: Value, zoom: f64) -> String {
