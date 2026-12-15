@@ -1,4 +1,5 @@
 import {MIB,fetchPageBytes,fetchCompressed,decodePayload,verifyPageBytes,createSerialDecoder,importMesh} from './resources.js?v=stream-validation';
+import {createDataCache} from './data-cache.js?v=stream-validation';
 import {applyEstimatedBuildingHeights} from './estimated-buildings.js?v=building-estimates';
 // The native runtime makes coverage, LOD, admission and budget decisions. This
 // bridge owns asynchronous browser requests and the corresponding WASM handles.
@@ -48,7 +49,7 @@ function footprintDetails(buildings) {
     get(i){return {id:ids[i],globalId:globalIds[i],...JSON.parse(data.slice(offsets[i],offsets[i+1]))};}};
 }
 export function createNationalStream({module,runtime,atlas,base,onChange=()=>{},onError=()=>{},metrics,footprints=false,isApartment,
-  transport={fetchPageBytes,fetchCompressed,decodePayload}}) {
+  transport={fetchPageBytes,fetchCompressed,decodePayload},cache=createDataCache({namespace:base})}) {
   const resources=new Map(),pending=new Map(),decoder=createSerialDecoder();
   const nextId={terrain:100,overview:1000000,detail:2000000,subway:3000000};
   let renderer=null,closed=false,view=null,lastPlan=null,lastAdmission=null,admissionSignature=null,pumping=false,again=false;
@@ -152,21 +153,30 @@ export function createNationalStream({module,runtime,atlas,base,onChange=()=>{},
     try {
       if(request.kind==='page') {
         const d=request.payloads[0].payload;
-        const bytes=await transport.fetchPageBytes(base,d.url,controller.signal,Math.min(4*MIB,d.byteLength));
+        // Pages already seen come from the local cache; only a miss is counted as a transfer.
+        const bytes=await cache.load(d.sha256,async()=>{
+          const fresh=await transport.fetchPageBytes(base,d.url,controller.signal,Math.min(4*MIB,d.byteLength));
+          await verifyPageBytes(fresh,d.byteLength,d.sha256,controller.signal);
+          metrics?.transfer(fresh.byteLength);
+          return fresh;
+        },controller.signal);
         if(!ownsRequest(item))return;
         await verifyPageBytes(bytes,d.byteLength,d.sha256,controller.signal);
         if(!ownsRequest(item))return;
-        item.compressed={page:bytes};metrics?.transfer(bytes.byteLength);
+        item.compressed={page:bytes};
       } else {
         item.compressed={};
         // Each bundle is one reserved runtime request. Its few small payloads
         // are fetched together, so a chunk costs one round trip instead of one
         // per file; the planner still starts at most `network` bundles at once.
-        const fetched=await Promise.all(request.payloads.map(({payload})=>transport.fetchCompressed(base,payload,controller.signal)));
+        // Files seen before are read from the local cache instead of the network.
+        const fetched=await Promise.all(request.payloads.map(({payload})=>cache.load(payload.sha256,async()=>{
+          const fresh=await transport.fetchCompressed(base,payload,controller.signal);
+          metrics?.transfer(payload.compressedByteLength);
+          return fresh;
+        },controller.signal)));
         if(!ownsRequest(item))return;
-        request.payloads.forEach(({role,payload},index)=>{
-          item.compressed[role]=fetched[index];metrics?.transfer(payload.compressedByteLength);
-        });
+        request.payloads.forEach(({role},index)=>{item.compressed[role]=fetched[index];});
       }
       if(!ownsRequest(item))return;
       item.downloaded=true;
