@@ -17,8 +17,9 @@ export function buildingDetails(building) {
     ? numberFormat.format(building.height) + ' m' : missing;
   const levels = positiveNumber(building.levels) ? numberFormat.format(building.levels) + '층' : missing;
   const area = positiveNumber(building.areaMeters2) ? numberFormat.format(building.areaMeters2) + ' m²' : missing;
+  const gis = typeof building.globalId === 'string' && building.globalId.startsWith('gis/');
   const fields = [
-    {key: 'id', label: 'OSM ID', value: typeof building.globalId === 'string' && building.globalId ? building.globalId : missing,
+    {key: 'id', label: gis ? 'GIS 도형 ID' : 'OSM ID', value: typeof building.globalId === 'string' && building.globalId ? building.globalId : missing,
       href: osmElementHref(building.globalId)},
     {key: 'height', label: '높이', value: height},
     {key: 'height-source', label: '높이 근거', value: height === missing ? missing : heightSource},

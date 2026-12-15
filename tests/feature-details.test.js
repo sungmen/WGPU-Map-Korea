@@ -41,3 +41,14 @@ test('invalid numbers and malformed OSM identifiers cannot become details links'
   const invalid = buildingDetails({source: 'OSM height', height: NaN, renderHeight: 12, levels: '3', areaMeters2: -10});
   assert.ok(Object.values(values(invalid)).every(value => value === '데이터 없음'));
 });
+
+test('GIS footprints are labelled as GIS shapes and have no OSM link', () => {
+  const model = buildingDetails({globalId: 'gis/1204', source: 'unknown', height: null, renderHeight: 1.5,
+    areaMeters2: 88});
+  assert.equal(model.fields[0].label, 'GIS 도형 ID');
+  assert.equal(model.fields[0].href, null);
+  assert.equal(values(model)['actual-size'], '데이터 없음');
+  const floors = buildingDetails({globalId: 'gis/7', source: 'building:levels', levels: 5, height: 15});
+  assert.equal(values(floors)['height-source'], '층수 × 3m 추정');
+  assert.equal(buildingDetails({globalId: 'way/7', source: 'unknown'}).fields[0].label, 'OSM ID');
+});

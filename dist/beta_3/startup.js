@@ -13,9 +13,11 @@ export function prepareNationalDataset({module,manifest,dataset,base,renderer,cr
   if(!Number.isSafeInteger(count)||count<0)throw new Error('건물 개수 명세가 유효하지 않습니다.');
   const filesHref=manifest.filesUrl?datasetUrl(base,manifest.filesUrl):null;
   const regions=Object.keys(manifest.previewCoverage?.regions??{});
-  const buildingDetail=regions.length
-    ?`수록 ${count.toLocaleString()}개 · 전국 기본 · ${regions.join('·')} 상세`
-    :`전국 ${count.toLocaleString()}개 · 원본 외곽선 · 가까이서 선택`;
+  const buildingDetail=manifest.buildingCoverage==='seoul-vworld'
+    ?`서울 ${count.toLocaleString()}개 · 브이월드 외곽선`
+    :regions.length
+      ?`수록 ${count.toLocaleString()}개 · 전국 기본 · ${regions.join('·')} 상세`
+      :`전국 ${count.toLocaleString()}개 · 원본 외곽선 · 가까이서 선택`;
   const prepared={filesHref,buildingDetail,subwayAvailable};
   try{
     prepared.runtime=new module.KoreaRuntime();

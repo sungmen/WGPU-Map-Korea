@@ -41,6 +41,13 @@ function fakeDatasetStartup() {
   return {events,options};
 }
 
+test('a Seoul GIS dataset is described by its building source instead of a national coverage',()=>{
+  const {options}=fakeDatasetStartup();
+  const ready=prepareNationalDataset({...options,manifest:{...options.manifest,canonicalBuildings:695789,buildingCoverage:'seoul-vworld'}});
+  assert.equal(ready.buildingDetail,'서울 695,789개 · 브이월드 외곽선');
+  disposeNationalDataset(ready);
+});
+
 test('an invalid manifest is rejected before startup reserves any native dataset resources',()=>{
   const {events,options}=fakeDatasetStartup();
   const {manifest}=options;

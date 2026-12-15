@@ -404,7 +404,12 @@ pub fn refresh(terrain_source: &Path, index: &Path, receipt: &Path, out: &Path) 
     let dataset = receipt["datasetId"]
         .as_str()
         .context("Refresh dataset ID")?;
-    let snapshot = receipt["snapshot"].as_str().context("OSM snapshot")?;
+    let snapshot = receipt["snapshot"].as_str().context("Building snapshot")?;
+    let gis_source = match receipt.get("sourceKind") {
+        None => false,
+        Some(kind) if kind == "vworld-gis" => true,
+        _ => bail!("Unsupported building source"),
+    };
     ensure!(
         out.file_name().and_then(|name| name.to_str()) == Some(dataset),
         "Destination name does not match refresh receipt"
@@ -423,12 +428,17 @@ pub fn refresh(terrain_source: &Path, index: &Path, receipt: &Path, out: &Path) 
             r.get::<_, String>(0)
         })
     };
-    let pbf = &receipt["file"];
+    let file = &receipt["file"];
+    let expected_suffix = if gis_source { ".zip" } else { ".osm.pbf" };
     ensure!(
-        pbf["sha256"] == meta("source")?
-            && pbf["bytes"].as_u64() == Some(meta("source_bytes")?.parse()?)
-            && meta("normalized")? == "[]",
-        "Building index must be the complete verified OSM extract from the release receipt"
+        file["file"]
+            .as_str()
+            .is_some_and(|name| name.ends_with(expected_suffix))
+            && file["sha256"] == meta("source")?
+            && file["bytes"].as_u64() == Some(meta("source_bytes")?.parse()?)
+            && meta("normalized")? == "[]"
+            && (!gis_source || meta("source_kind")? == "vworld-gis"),
+        "Building index does not match the verified source in the release receipt"
     );
 
     let count = db.query_row("SELECT count(*) FROM buildings", [], |row| {
@@ -444,10 +454,15 @@ pub fn refresh(terrain_source: &Path, index: &Path, receipt: &Path, out: &Path) 
             .as_str()
             .is_some_and(|name| name.ends_with(".osm.pbf"))
     });
-    files.insert(0, pbf.clone());
+    files.insert(0, file.clone());
     provenance["snapshot"] = json!(snapshot);
-    provenance["osm"]["replication_timestamp"] = receipt["replication_timestamp"].clone();
-    provenance["osm"]["replication_sequence"] = receipt["replication_sequence"].clone();
+    if gis_source {
+        provenance.as_object_mut().unwrap().remove("osm");
+        provenance["buildings"] = receipt["buildings"].clone();
+    } else {
+        provenance["osm"]["replication_timestamp"] = receipt["replication_timestamp"].clone();
+        provenance["osm"]["replication_sequence"] = receipt["replication_sequence"].clone();
+    }
     write_json(out.join("sources.json"), &provenance)?;
     let mut reused = BTreeSet::new();
 
@@ -580,6 +595,11 @@ pub fn refresh(terrain_source: &Path, index: &Path, receipt: &Path, out: &Path) 
     manifest["derivedFromDatasetId"] = previous.clone();
     manifest["terrainSourceDatasetId"] = previous;
     manifest["snapshot"] = json!(snapshot);
+    if gis_source {
+        manifest["buildingCoverage"] = json!("seoul-vworld");
+        manifest["heightPolicy"] =
+            json!("VWorld A16 registered height; else floors*3m; else unknown 1.5m marker");
+    }
     manifest["canonicalBuildings"] = json!(count);
     manifest["sourceCanonicalBuildings"] = json!(count);
     manifest["footprints"]["maxCanonicalPerResource"] = json!(REFRESH_FEATURES);
@@ -600,7 +620,7 @@ pub fn refresh(terrain_source: &Path, index: &Path, receipt: &Path, out: &Path) 
     write_json(out.join("manifest.pending.json"), &manifest)?;
     fs::rename(out.join("manifest.pending.json"), out.join("manifest.json"))?;
     println!(
-        "Refreshed {count} normalized OSM footprints; {failures} source geometries could not be normalized"
+        "Refreshed {count} normalized footprints; {failures} source geometries could not be normalized"
     );
     Ok(())
 }
