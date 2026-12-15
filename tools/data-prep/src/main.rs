@@ -1,6 +1,8 @@
 mod buildings;
 mod common;
 mod country;
+#[path = "../../../src/footprint_codec.rs"]
+mod footprint_codec;
 mod korea;
 mod korea_subway;
 mod korea_verify;
@@ -11,8 +13,6 @@ mod poi;
 mod serve;
 mod subway;
 mod terrain;
-#[path = "../../../src/footprint_codec.rs"]
-mod footprint_codec;
 #[path = "../../../src/terrain_geometry.rs"]
 mod terrain_geometry;
 use anyhow::Result;
@@ -66,6 +66,10 @@ enum Command {
         receipt: PathBuf,
         #[arg(long)]
         out: PathBuf,
+        /// Write each building chunk as one compact outline file instead of
+        /// packed mesh, index, instance and metadata files.
+        #[arg(long)]
+        outline_chunks: bool,
     },
     /// Validate all indexed footprint payloads and per-building LOD ranges.
     VerifyFootprints {
@@ -212,7 +216,8 @@ fn main() -> Result<()> {
             index,
             receipt,
             out,
-        } => korea::footprints::refresh(&terrain_source, &index, &receipt, &out)?,
+            outline_chunks,
+        } => korea::footprints::refresh(&terrain_source, &index, &receipt, &out, outline_chunks)?,
         Command::VerifyFootprints { dataset } => korea::footprints::verify(&dataset)?,
         Command::CompactTrial {
             dataset,

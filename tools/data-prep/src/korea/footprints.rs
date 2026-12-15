@@ -2,6 +2,7 @@
 //! Every canonical feature is complete inside one bounded resource. The old
 //! index and terrain remain immutable; a manifest is published only at the end.
 use super::*;
+use crate::footprint_codec::{self, CodecBuilding};
 use geo::Geometry;
 use rusqlite::OpenFlags;
 
@@ -122,11 +123,139 @@ struct Chunk {
     instances: Vec<u8>,
     records: Vec<Value>,
     metadata_size: usize,
+    /// Filled only when chunks are written as compact outlines.
+    outlines: Vec<CodecBuilding>,
+}
+
+/// Attributes an outline chunk keeps; everything else in a record is derived.
+const OUTLINE_PROPERTIES: [&str; 6] = [
+    "name",
+    "source",
+    "height",
+    "levels",
+    "minHeight",
+    "renderHeight",
+];
+
+fn codec_building(building: &Building, earcut: &mut earcut::Earcut<f64>) -> Result<CodecBuilding> {
+    let properties = building
+        .properties
+        .as_object()
+        .context("Building properties")?;
+    if let Some(extra) = properties
+        .keys()
+        .find(|k| !OUTLINE_PROPERTIES.contains(&k.as_str()))
+    {
+        bail!("Outline chunks cannot keep the building property {extra}");
+    }
+    let number = |key: &str| properties.get(key).and_then(Value::as_f64);
+    let polygons: Vec<Vec<Vec<[f64; 2]>>> = original_geometry(&building.geometry)?
+        .0
+        .iter()
+        .map(|polygon| {
+            std::iter::once(polygon.exterior())
+                .chain(polygon.interiors())
+                .map(|ring| {
+                    ring.0[..ring.0.len().saturating_sub(1)]
+                        .iter()
+                        .map(|c| [c.x, c.y])
+                        .collect()
+                })
+                .collect()
+        })
+        .collect();
+    // The source triangles, as the packed mesh draws them; the encoder keeps
+    // them only where earcut on the rounded outline would differ.
+    let roofs = polygons
+        .iter()
+        .map(|polygon: &Vec<Vec<[f64; 2]>>| Some(footprint_codec::roof_triangles(polygon, earcut)))
+        .collect();
+    Ok(CodecBuilding {
+        global_id: building.gid.clone(),
+        name: properties
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        source: properties
+            .get("source")
+            .and_then(Value::as_str)
+            .context("Building source")?
+            .to_owned(),
+        height: number("height"),
+        levels: number("levels"),
+        min_height: number("minHeight").unwrap_or(0.),
+        render_height: number("renderHeight").context("Roof")?,
+        area_meters2: (building.area * 100.).round() / 100.,
+        polygons,
+        roofs,
+    })
+}
+
+/// Writes a chunk as one compact outline file. The runtime rebuilds the
+/// packed buffers with the same code, so every count here is exact.
+fn save_outline_chunk(
+    out: &Path,
+    key: Key,
+    resource: &str,
+    stem: &str,
+    chunk: &Chunk,
+) -> Result<Value> {
+    let origin = key.origin();
+    let compact = footprint_codec::encode(origin, &chunk.outlines).map_err(anyhow::Error::msg)?;
+    let built = footprint_codec::decode(origin, &compact)
+        .and_then(|buildings| footprint_codec::build(resource, origin, &buildings))
+        .map_err(anyhow::Error::msg)?;
+    let document: Value = serde_json::from_str(&built.metadata)?;
+    let outlines = payload(out, &format!("{stem}.outlines.bin.gz"), &compact)?;
+    let geometry = built.vertices.len() + built.indices.len() * 4;
+    let meta = built.metadata.len();
+    let count = chunk.outlines.len();
+    let cpu = geometry * 4 + built.instances.len() + meta * 4 + count * 512;
+    let compressed = outlines["compressedByteLength"].as_u64().unwrap() as usize;
+    let transient = cpu + geometry * 2 + meta * 3 + built.instances.len() * 2 + compressed * 2;
+    ensure!(
+        geometry <= MAX_CHUNK && meta <= MAX_CHUNK,
+        "Outline chunk exceeds 4 MiB once rebuilt"
+    );
+    ensure!(
+        transient <= 32 * 1024 * 1024,
+        "Outline chunk exceeds transient budget"
+    );
+    let records = document["buildings"]
+        .as_array()
+        .context("Rebuilt buildings")?;
+    let max_feature = records
+        .iter()
+        .filter_map(|v| v["vertexRange"][1].as_u64())
+        .max()
+        .unwrap_or(0);
+    let [ox, _, oy] = origin;
+    let edge = |i: usize, offset: f64, pick: fn(f64, f64) -> f64, start: f64| {
+        records
+            .iter()
+            .map(|v| v["bounds"][i].as_f64().unwrap() + offset)
+            .fold(start, pick)
+    };
+    let bounds = [
+        edge(0, ox, f64::min, f64::INFINITY),
+        edge(1, oy, f64::min, f64::INFINITY),
+        edge(2, ox, f64::max, f64::NEG_INFINITY),
+        edge(3, oy, f64::max, f64::NEG_INFINITY),
+    ];
+    Ok(
+        json!({"key":resource,"origin":origin,"bounds":bounds,"buildingRepresentation":REPRESENTATION,
+        "outlines":outlines,"instanceStride":56,"instanceCount":count,"vertexStride":28,
+        "vertexCount":built.vertices.len()/28,"indexCount":built.indices.len(),"cpuBytes":cpu,
+        "gpuBytes":geometry,"transientBytes":transient,"work":built.indices.len(),"maxFeatureVertexCount":max_feature}),
+    )
 }
 
 fn save_chunk(out: &Path, key: Key, number: usize, chunk: &mut Chunk) -> Result<Value> {
     let resource = format!("overview:{}:{number}", key.name());
     let stem = format!("overview/{}-{number}", key.name());
+    if !chunk.outlines.is_empty() {
+        return save_outline_chunk(out, key, &resource, &stem, chunk);
+    }
     let slots: BTreeMap<String, u32> = chunk
         .records
         .iter()
@@ -245,7 +374,14 @@ fn round_sig(value: f64, digits: i32) -> f64 {
     (value * scale).round() / scale
 }
 
-fn overview(db: &Connection, out: &Path, key: Key, max_features: usize) -> Result<Vec<Value>> {
+fn overview(
+    db: &Connection,
+    out: &Path,
+    key: Key,
+    max_features: usize,
+    outlines: bool,
+) -> Result<Vec<Value>> {
+    let mut earcut = earcut::Earcut::new();
     let shift = LEAF_Z - key.z;
     let minx = key.x << shift;
     let miny = key.y << shift;
@@ -277,10 +413,16 @@ fn overview(db: &Connection, out: &Path, key: Key, max_features: usize) -> Resul
                 .query_map(params![x, x + span, y, y + span, quota], row_building)?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             if key.z == LEAF_Z {
-                records.sort_by_cached_key(|record| (hilbert_order(record, key), record.gid.clone()));
+                records
+                    .sort_by_cached_key(|record| (hilbert_order(record, key), record.gid.clone()));
             }
             for record in records {
                 let estimated = serde_json::to_vec(&record.properties)?.len() + 768;
+                let outline = if outlines {
+                    Some(codec_building(&record, &mut earcut)?)
+                } else {
+                    None
+                };
                 let mut geometry = footprint_mesh(&record, key, 1)?;
                 if !chunk.records.is_empty()
                     && (chunk.records.len() >= max_features
@@ -363,6 +505,7 @@ fn overview(db: &Connection, out: &Path, key: Key, max_features: usize) -> Resul
                 }
                 metadata["areaMeters2"] = json!((record.area * 100.).round() / 100.);
                 chunk.records.push(metadata);
+                chunk.outlines.extend(outline);
                 chunk.metadata_size += estimated;
             }
         }
@@ -439,7 +582,13 @@ fn page_keys(root: &Path) -> Result<Vec<Key>> {
     Ok(keys)
 }
 
-pub fn refresh(terrain_source: &Path, index: &Path, receipt: &Path, out: &Path) -> Result<()> {
+pub fn refresh(
+    terrain_source: &Path,
+    index: &Path,
+    receipt: &Path,
+    out: &Path,
+    outlines: bool,
+) -> Result<()> {
     let terrain_source = terrain_source.canonicalize()?;
     fs::create_dir_all(out)?;
     let out = out.canonicalize()?;
@@ -577,7 +726,7 @@ pub fn refresh(terrain_source: &Path, index: &Path, receipt: &Path, out: &Path) 
                 }
             }
         }
-        let mut chunks = overview(&db, &out, *key, REFRESH_FEATURES)?;
+        let mut chunks = overview(&db, &out, *key, REFRESH_FEATURES, outlines)?;
         let feature_count = |chunks: &[Value]| {
             chunks
                 .iter()
@@ -589,7 +738,7 @@ pub fn refresh(terrain_source: &Path, index: &Path, receipt: &Path, out: &Path) 
         }
         if let Some(leaves) = detail.get(key) {
             for leaf in leaves {
-                let mut tile = overview(&db, &out, *leaf, REFRESH_FEATURES)?;
+                let mut tile = overview(&db, &out, *leaf, REFRESH_FEATURES, outlines)?;
                 emitted += feature_count(&tile);
                 for chunk in &mut tile {
                     chunk["detailZoom"] = json!(LEAF_Z);
@@ -736,7 +885,7 @@ pub fn derive(source: &Path, out: &Path) -> Result<()> {
     println!("Reused {reused} immutable terrain/ground/subway files; {count} canonical footprints");
     for (number, key) in keys.iter().enumerate() {
         let mut page = read_json(source.join(format!("nodes/{}.json", key.name())))?;
-        let overview = overview(&db, &out, *key, MAX_FEATURES)
+        let overview = overview(&db, &out, *key, MAX_FEATURES, false)
             .with_context(|| format!("Original footprints in {}", key.name()))?;
         for resource in &overview {
             total_features += resource["instanceCount"].as_u64().unwrap();
@@ -892,6 +1041,7 @@ fn validate_chunk(
     indices: &[u8],
     instances: &[u8],
     document: &Value,
+    outline: bool,
 ) -> Result<usize> {
     ensure!(
         mesh.len().is_multiple_of(28)
@@ -969,13 +1119,16 @@ fn validate_chunk(
             document["sourceSlots"][global] == id,
             "Canonical source slot mapping mismatch"
         );
-        let source_sha = b["footprintSha256"]
-            .as_str()
-            .context("Original footprint digest")?;
-        ensure!(
-            source_sha.len() == 64 && source_sha.bytes().all(|c| c.is_ascii_hexdigit()),
-            "Invalid original footprint digest"
-        );
+        // Outline chunks carry the outline itself, checked by the chunk digest.
+        if !outline {
+            let source_sha = b["footprintSha256"]
+                .as_str()
+                .context("Original footprint digest")?;
+            ensure!(
+                source_sha.len() == 64 && source_sha.bytes().all(|c| c.is_ascii_hexdigit()),
+                "Invalid original footprint digest"
+            );
+        }
         ensure!(
             b["terrainKeys"] == json!([]) && b["detailPieceKeys"] == json!([]),
             "Footprints retain old shard dependencies"
@@ -1086,12 +1239,28 @@ pub fn verify(dataset: &Path) -> Result<()> {
         );
         let mut node_cpu = page["terrain"]["cpuBytes"].as_u64().unwrap_or(0);
         for resource in page["overview"].as_array().context("Overview resources")? {
-            let mesh = decoded(dataset, &resource["mesh"])?;
-            let indices = decoded(dataset, &resource["indices"])?;
-            let instances = decoded(dataset, &resource["instances"])?;
-            let metadata: Value =
-                serde_json::from_slice(&decoded(dataset, &resource["metadata"])?)?;
-            let count = validate_chunk(resource, &mesh, &indices, &instances, &metadata)? as u64;
+            let outline = resource.get("outlines").is_some();
+            let (mesh, indices, instances, metadata) = if outline {
+                // Rebuild exactly what the browser will draw, then check that.
+                let origin: [f64; 3] = serde_json::from_value(resource["origin"].clone())?;
+                let key = resource["key"].as_str().context("Resource key")?;
+                let built =
+                    footprint_codec::decode(origin, &decoded(dataset, &resource["outlines"])?)
+                        .and_then(|buildings| footprint_codec::build(key, origin, &buildings))
+                        .map_err(anyhow::Error::msg)?;
+                let indices: Vec<u8> = built.indices.iter().flat_map(|i| i.to_le_bytes()).collect();
+                let metadata: Value = serde_json::from_str(&built.metadata)?;
+                (built.vertices, indices, built.instances, metadata)
+            } else {
+                (
+                    decoded(dataset, &resource["mesh"])?,
+                    decoded(dataset, &resource["indices"])?,
+                    decoded(dataset, &resource["instances"])?,
+                    serde_json::from_slice(&decoded(dataset, &resource["metadata"])?)?,
+                )
+            };
+            let count =
+                validate_chunk(resource, &mesh, &indices, &instances, &metadata, outline)? as u64;
             appearances += count;
             if key.z == LEAF_Z || resource["detailZoom"] == LEAF_Z {
                 leaves += count;
@@ -1113,8 +1282,10 @@ pub fn verify(dataset: &Path) -> Result<()> {
             }
             resources += 1;
             geometry += (mesh.len() + indices.len()) as u64;
-            for field in ["mesh", "indices", "instances", "metadata"] {
-                compressed += resource[field]["compressedByteLength"].as_u64().unwrap();
+            for field in ["mesh", "indices", "instances", "metadata", "outlines"] {
+                compressed += resource[field]["compressedByteLength"]
+                    .as_u64()
+                    .unwrap_or(0);
             }
             let cpu = resource["cpuBytes"].as_u64().unwrap();
             node_cpu += cpu;
@@ -1162,7 +1333,10 @@ mod tests {
 
     fn at(x: f64, y: f64) -> Building {
         let tiles = f64::from(1u32 << LEAF_Z);
-        let (cx, cy) = ((f64::from(KEY.x) + x) / tiles, (f64::from(KEY.y) + y) / tiles);
+        let (cx, cy) = (
+            (f64::from(KEY.x) + x) / tiles,
+            (f64::from(KEY.y) + y) / tiles,
+        );
         Building {
             gid: String::new(),
             bounds: [cx, cy, cx, cy],
@@ -1184,7 +1358,14 @@ mod tests {
             let mut grid: Vec<_> = (0..SIDE)
                 .flat_map(|row| {
                     (0..SIDE).map(move |col| {
-                        (col, row, at((col as f64 + 0.5) / SIDE as f64, (row as f64 + 0.5) / SIDE as f64))
+                        (
+                            col,
+                            row,
+                            at(
+                                (col as f64 + 0.5) / SIDE as f64,
+                                (row as f64 + 0.5) / SIDE as f64,
+                            ),
+                        )
                     })
                 })
                 .collect();
@@ -1218,8 +1399,13 @@ mod tests {
             total
         };
         let hilbert = fetched(&cells(&|b| hilbert_order(b, KEY)));
-        let strips = fetched(&cells(&|b| (b.bounds[0] * 1e9) as u64 * 1_000_000_000 + (b.bounds[1] * 1e9) as u64));
-        assert!(hilbert * 4 < strips * 3, "hilbert {hilbert} vs strips {strips}");
+        let strips = fetched(&cells(&|b| {
+            (b.bounds[0] * 1e9) as u64 * 1_000_000_000 + (b.bounds[1] * 1e9) as u64
+        }));
+        assert!(
+            hilbert * 4 < strips * 3,
+            "hilbert {hilbert} vs strips {strips}"
+        );
         assert_eq!(hilbert_order(&at(0., 0.), KEY), 0);
     }
 
@@ -1373,7 +1559,7 @@ mod tests {
             let [w, n, e, s] = building.bounds;
             db.execute("INSERT INTO buildings(gid,x,y,west,north,east,south,height,area,geometry,properties) VALUES(?1,?2,?3,?4,?5,?6,?7,23,7,?8,?9)",params![format!("way/{i:05}"),KEY.x,KEY.y,w,n,e,s,building.geometry,serde_json::to_vec(&building.properties).unwrap()]).unwrap();
         }
-        let resources = overview(&db, &out, KEY, MAX_FEATURES).unwrap();
+        let resources = overview(&db, &out, KEY, MAX_FEATURES, false).unwrap();
         assert_eq!(resources.len(), 2);
         assert_eq!(
             resources
@@ -1388,7 +1574,7 @@ mod tests {
             let instances = decoded(&out, &resource["instances"]).unwrap();
             let mut metadata: Value =
                 serde_json::from_slice(&decoded(&out, &resource["metadata"]).unwrap()).unwrap();
-            validate_chunk(&resource, &mesh, &indices, &instances, &metadata).unwrap();
+            validate_chunk(&resource, &mesh, &indices, &instances, &metadata, false).unwrap();
             // Chunk metadata carries no unread fields and no f64 digit noise.
             let first = &metadata["buildings"][0];
             assert!(first.get("center").is_none());
@@ -1402,17 +1588,109 @@ mod tests {
             let next_vertex = metadata["buildings"][1]["vertexRange"][0].as_u64().unwrap() as u32;
             cross_feature[..4].copy_from_slice(&next_vertex.to_le_bytes());
             assert!(
-                validate_chunk(&resource, &mesh, &cross_feature, &instances, &metadata).is_err()
+                validate_chunk(
+                    &resource,
+                    &mesh,
+                    &cross_feature,
+                    &instances,
+                    &metadata,
+                    false
+                )
+                .is_err()
             );
             let mut missing_range = metadata.clone();
             missing_range["buildings"][0]["indexRange"][1] = json!(3);
             assert!(
-                validate_chunk(&resource, &mesh, &indices, &instances, &missing_range).is_err()
+                validate_chunk(
+                    &resource,
+                    &mesh,
+                    &indices,
+                    &instances,
+                    &missing_range,
+                    false
+                )
+                .is_err()
             );
             metadata["buildings"][0]["roofIndexCount"] = json!(0);
-            assert!(validate_chunk(&resource, &mesh, &indices, &instances, &metadata).is_err());
+            assert!(
+                validate_chunk(&resource, &mesh, &indices, &instances, &metadata, false).is_err()
+            );
         }
         fs::remove_dir_all(out).unwrap();
+    }
+    #[test]
+    fn outline_chunks_rebuild_the_packed_chunk_counts_and_pass_validation() {
+        let root = std::env::temp_dir().join(format!("wgpu-outline-chunks-{}", std::process::id()));
+        let db = db_open(Path::new(":memory:")).unwrap();
+        let building = fixture(vec![Polygon::new(
+            ring(&[
+                [0., 0.],
+                [4., 0.],
+                [4., 1.],
+                [1., 1.],
+                [1., 4.],
+                [0., 4.],
+                [0., 0.],
+            ]),
+            vec![],
+        )]);
+        for i in 0..400 {
+            let [w, n, e, s] = building.bounds;
+            db.execute("INSERT INTO buildings(gid,x,y,west,north,east,south,height,area,geometry,properties) VALUES(?1,?2,?3,?4,?5,?6,?7,23,7,?8,?9)",params![format!("gis/{i}"),KEY.x,KEY.y,w,n,e,s,building.geometry,serde_json::to_vec(&building.properties).unwrap()]).unwrap();
+        }
+        let [packed_out, outline_out] = ["packed", "outline"].map(|name| root.join(name));
+        for dir in [&packed_out, &outline_out] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        let packed = overview(&db, &packed_out, KEY, REFRESH_FEATURES, false).unwrap();
+        let outlines = overview(&db, &outline_out, KEY, REFRESH_FEATURES, true).unwrap();
+        assert_eq!(packed.len(), outlines.len());
+        for (packed, outline) in packed.iter().zip(&outlines) {
+            for field in [
+                "key",
+                "instanceCount",
+                "vertexCount",
+                "indexCount",
+                "work",
+                "gpuBytes",
+            ] {
+                assert_eq!(packed[field], outline[field], "{field}");
+            }
+            assert!(outline.get("mesh").is_none() && outline.get("metadata").is_none());
+            let origin: [f64; 3] = serde_json::from_value(outline["origin"].clone()).unwrap();
+            let key = outline["key"].as_str().unwrap();
+            let bytes = decoded(&outline_out, &outline["outlines"]).unwrap();
+            let built = footprint_codec::build(
+                key,
+                origin,
+                &footprint_codec::decode(origin, &bytes).unwrap(),
+            )
+            .unwrap();
+            let indices: Vec<u8> = built.indices.iter().flat_map(|i| i.to_le_bytes()).collect();
+            assert_eq!(indices, decoded(&packed_out, &packed["indices"]).unwrap());
+            let metadata: Value = serde_json::from_str(&built.metadata).unwrap();
+            validate_chunk(
+                outline,
+                &built.vertices,
+                &indices,
+                &built.instances,
+                &metadata,
+                true,
+            )
+            .unwrap();
+            assert!(
+                validate_chunk(
+                    outline,
+                    &built.vertices,
+                    &indices,
+                    &built.instances,
+                    &metadata,
+                    false
+                )
+                .is_err()
+            );
+        }
+        fs::remove_dir_all(root).unwrap();
     }
     #[test]
     fn relative_extrusion_is_independent_of_ground_lod() {

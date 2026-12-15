@@ -108,7 +108,7 @@ def stage_app(base, preview, dataset_id):
     shutil.copytree(base, preview, ignore=ignore)
     app = preview / "beta_3"
     shutil.copytree(ROOT / "dist/pkg", preview / "pkg", dirs_exist_ok=True)
-    for name in ("feature-details.js", "startup.js"):
+    for name in ("feature-details.js", "startup.js", "stream.js", "data-cache.js"):
         shutil.copyfile(ROOT / "dist/beta_3" / name, app / name)
     config = app / "deployment.js"
     text, count = re.subn(r'deployment\.defaultDataset = "[^"]+";',
@@ -150,7 +150,8 @@ def build(args):
         stage_app(base, preview, dataset_id)
         dataset = preview / "data/korea" / dataset_id
         subprocess.run([args.tool, "korea-refresh-buildings", "--terrain-source", args.terrain,
-                        "--index", index, "--receipt", receipt, "--out", dataset], check=True)
+                        "--index", index, "--receipt", receipt, "--out", dataset,
+                        *(["--outline-chunks"] if args.outline_chunks else [])], check=True)
         subprocess.run([args.tool, "verify-footprints", "--dataset", dataset], check=True)
         shutil.copyfile(ROOT / "dist/beta_3/DATA-LICENSE.txt", dataset / "DATA-LICENSE.txt")
         with (dataset / "DATA-LICENSE.txt").open("a", encoding="utf-8") as notice:
@@ -177,6 +178,8 @@ def main():
         parser.add_argument("--" + name, required=True, type=Path)
     parser.add_argument("--site", type=Path, default=ROOT / "out")
     parser.add_argument("--tool", type=Path, default=ROOT / "tools/data-prep/target/release/wgpu-map-data")
+    parser.add_argument("--outline-chunks", action="store_true",
+                        help="store each building chunk as one compact outline file")
     build(parser.parse_args())
 
 

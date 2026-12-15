@@ -7,6 +7,8 @@
 use crate::terrain_geometry::meter_scale;
 use serde::Serialize;
 use std::collections::BTreeMap;
+#[cfg(target_arch = "wasm32")]
+use wasm_bindgen::prelude::*;
 
 const MAGIC: &[u8; 4] = b"WGF1";
 /// Outline coordinates are stored in steps of 2^-30 normalized Mercator,
@@ -632,6 +634,37 @@ pub fn build(
     };
     out.metadata = serde_json::to_string(&document).map_err(|e| e.to_string())?;
     Ok(out)
+}
+
+/// One outline chunk rebuilt for the browser. Each buffer can be taken once;
+/// the browser then decodes it exactly as it decodes a packed chunk.
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
+pub struct OutlineChunk {
+    built: BuiltChunk,
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
+impl OutlineChunk {
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(constructor))]
+    pub fn new(key: &str, origin: Vec<f64>, bytes: &[u8]) -> Result<OutlineChunk, String> {
+        let origin: [f64; 3] = origin
+            .try_into()
+            .map_err(|_| "Outline chunk origin needs three values".to_string())?;
+        let built = build(key, origin, &decode(origin, bytes)?)?;
+        Ok(Self { built })
+    }
+    pub fn take_vertices(&mut self) -> Vec<u8> {
+        std::mem::take(&mut self.built.vertices)
+    }
+    pub fn take_indices(&mut self) -> Vec<u32> {
+        std::mem::take(&mut self.built.indices)
+    }
+    pub fn take_instances(&mut self) -> Vec<u8> {
+        std::mem::take(&mut self.built.instances)
+    }
+    pub fn take_metadata(&mut self) -> String {
+        std::mem::take(&mut self.built.metadata)
+    }
 }
 
 #[cfg(test)]

@@ -217,6 +217,20 @@ export class MapRenderer {
     upload_layer(id: number, values: Float32Array, opacity: number, emissive: boolean): void;
 }
 
+/**
+ * One outline chunk rebuilt for the browser. Each buffer can be taken once;
+ * the browser then decodes it exactly as it decodes a packed chunk.
+ */
+export class OutlineChunk {
+    free(): void;
+    [Symbol.dispose](): void;
+    constructor(key: string, origin: Float64Array, bytes: Uint8Array);
+    take_indices(): Uint32Array;
+    take_instances(): Uint8Array;
+    take_metadata(): string;
+    take_vertices(): Uint8Array;
+}
+
 export class TileIndex {
     free(): void;
     [Symbol.dispose](): void;
@@ -269,6 +283,7 @@ export interface InitOutput {
     readonly __wbg_groundfield_free: (a: number, b: number) => void;
     readonly __wbg_korearuntime_free: (a: number, b: number) => void;
     readonly __wbg_maprenderer_free: (a: number, b: number) => void;
+    readonly __wbg_outlinechunk_free: (a: number, b: number) => void;
     readonly __wbg_tileindex_free: (a: number, b: number) => void;
     readonly building_view_policy: (a: number, b: number) => [number, number, number];
     readonly building_view_policy_stable: (a: number, b: number, c: number) => [number, number, number];
@@ -374,6 +389,11 @@ export interface InitOutput {
     readonly maprenderer_upload_cpu_layer: (a: number, b: number, c: number, d: number, e: number) => [number, number];
     readonly maprenderer_upload_layer: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number];
     readonly mercator_from_lng_lat: (a: number, b: number) => [number, number, number, number];
+    readonly outlinechunk_new: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number];
+    readonly outlinechunk_take_indices: (a: number) => [number, number];
+    readonly outlinechunk_take_instances: (a: number) => [number, number];
+    readonly outlinechunk_take_metadata: (a: number) => [number, number];
+    readonly outlinechunk_take_vertices: (a: number) => [number, number];
     readonly tileindex_cpu_bytes: (a: number) => number;
     readonly tileindex_new: (a: number, b: number, c: number, d: number) => [number, number, number];
     readonly tileindex_visible: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
@@ -381,8 +401,8 @@ export interface InitOutput {
     readonly wasm_memory_bytes: () => number;
     readonly wasm_bindgen__convert__closures_____invoke__h0c2763978005ce60: (a: number, b: number, c: any, d: any) => void;
     readonly wasm_bindgen__convert__closures_____invoke__h42ce7dfe5b11e720: (a: number, b: number, c: any) => [number, number];
-    readonly wasm_bindgen__convert__closures_____invoke__h42ce7dfe5b11e720_113: (a: number, b: number, c: any) => [number, number];
-    readonly wasm_bindgen__convert__closures_____invoke__h42ce7dfe5b11e720_114: (a: number, b: number, c: any) => [number, number];
+    readonly wasm_bindgen__convert__closures_____invoke__h42ce7dfe5b11e720_118: (a: number, b: number, c: any) => [number, number];
+    readonly wasm_bindgen__convert__closures_____invoke__h42ce7dfe5b11e720_119: (a: number, b: number, c: any) => [number, number];
     readonly wasm_bindgen__convert__closures_____invoke__hd23dfb0583d52efd: (a: number, b: number, c: any) => [number, number];
     readonly wasm_bindgen__convert__closures_____invoke__h00ade1c8e5931b54: (a: number, b: number, c: any) => void;
     readonly __wbindgen_malloc: (a: number, b: number) => number;

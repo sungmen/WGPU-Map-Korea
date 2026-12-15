@@ -138,8 +138,14 @@ struct OverviewPage {
     origin: [f64; 3],
     bounds: [f64; 4],
     detail_zoom: Option<u32>,
-    instances: Payload,
-    metadata: Payload,
+    /// Packed chunks carry instances and metadata (and mesh/indices for
+    /// footprints); compact chunks carry only `outlines`.
+    #[serde(default)]
+    instances: Option<Payload>,
+    #[serde(default)]
+    metadata: Option<Payload>,
+    #[serde(default)]
+    outlines: Option<Payload>,
     #[serde(default)]
     mesh: Option<Payload>,
     #[serde(default)]
@@ -227,6 +233,8 @@ struct ResourceSpec {
     work: u64,
     /// Buildings in an overview chunk; zero for every other resource.
     instances: u32,
+    /// Vertex and index counts of a footprint overview chunk's mesh.
+    geometry: [u32; 2],
 }
 
 impl ResourceSpec {
@@ -665,19 +673,13 @@ impl KoreaRuntime {
         if resource.spec.kind != Kind::Overview || resource.spec.origin != metadata.origin {
             return Err("Candidate origin differs from overview resource".into());
         }
-        let footprint = resource.spec.payloads.iter().any(|p| p.role == "mesh");
-        let vertex_count = resource
+        let footprint = resource
             .spec
             .payloads
             .iter()
-            .find(|p| p.role == "mesh")
-            .map_or(0, |p| p.payload.byte_length / 28);
-        let index_count = resource
-            .spec
-            .payloads
-            .iter()
-            .find(|p| p.role == "indices")
-            .map_or(0, |p| p.payload.byte_length / 4);
+            .any(|p| p.role == "mesh" || p.role == "outlines");
+        // Validated page counts; equal to the packed payload lengths.
+        let [vertex_count, index_count] = resource.spec.geometry.map(u64::from);
         // Transfer hysteresis by canonical ID when a quadtree chunk replaces
         // another chunk. This temporary index only covers incoming IDs; state
         // remains inline in the budgeted resident Candidate structures.
@@ -1795,6 +1797,7 @@ impl KoreaRuntime {
             transient: page_bytes.saturating_mul(6),
             work: 0,
             instances: 0,
+            geometry: [0, 0],
         })
     }
 
@@ -2902,9 +2905,37 @@ fn validate_node(node: &NodePage) -> Result<(), String> {
         if !valid_origin(&o.origin)
             || !valid_bounds(&o.bounds)
             || o.detail_zoom.is_some_and(|z| !(node.z..=13).contains(&z))
-            || o.instances.byte_length > PAGE_LIMIT as u64
-            || o.instances.byte_length != o.instance_count as u64 * INSTANCE_STRIDE as u64
         {
+            return Err("Invalid bounded overview payload contract".into());
+        }
+        let instance_bytes = o.instance_count as u64 * INSTANCE_STRIDE as u64;
+        if let Some(outlines) = &o.outlines {
+            // One compact file; the browser rebuilds the packed buffers whose
+            // sizes the page declares, and the runtime checks them on arrival.
+            let geometry = o.vertex_count as u64 * 28 + o.index_count as u64 * 4;
+            if o.instances.is_some()
+                || o.metadata.is_some()
+                || o.mesh.is_some()
+                || o.indices.is_some()
+                || node.building_representation != FOOTPRINT_REPRESENTATION
+                || outlines.byte_length > PAGE_LIMIT as u64
+                || o.instance_count == 0
+                || instance_bytes > PAGE_LIMIT as u64
+                || o.vertex_count < 3
+                || o.index_count == 0
+                || !o.index_count.is_multiple_of(3)
+                || o.work != o.index_count as u64
+                || o.gpu_bytes < geometry
+                || o.cpu_bytes < geometry + instance_bytes
+            {
+                return Err("Invalid compact outline payload contract".into());
+            }
+            continue;
+        }
+        let (Some(instances), Some(_)) = (&o.instances, &o.metadata) else {
+            return Err("Invalid bounded overview payload contract".into());
+        };
+        if instances.byte_length > PAGE_LIMIT as u64 || instances.byte_length != instance_bytes {
             return Err("Invalid bounded overview payload contract".into());
         }
         match (&o.mesh, &o.indices) {
@@ -2924,7 +2955,7 @@ fn validate_node(node: &NodePage) -> Result<(), String> {
                     && o.work == o.index_count as u64
                     && o.gpu_bytes >= mesh.byte_length + indices.byte_length
                     && o.cpu_bytes
-                        >= mesh.byte_length + indices.byte_length + o.instances.byte_length => {}
+                        >= mesh.byte_length + indices.byte_length + instances.byte_length => {}
             _ => return Err("Invalid complete indexed footprint payload contract".into()),
         }
     }
@@ -2968,6 +2999,7 @@ fn subway_spec(subway: &SubwayPage) -> ResourceSpec {
         transient: subway.transient_bytes,
         work: subway.work,
         instances: 0,
+        geometry: [0, 0],
     }
 }
 fn node_specs(node: &NodePage) -> Vec<ResourceSpec> {
@@ -3011,13 +3043,20 @@ fn node_specs(node: &NodePage) -> Vec<ResourceSpec> {
             transient: t.transient_bytes,
             work: t.work,
             instances: 0,
+            geometry: [0, 0],
         });
     }
     for o in &node.overview {
-        let mut payloads = vec![
-            payload("instances", &o.instances),
-            payload("metadata", &o.metadata),
-        ];
+        let mut payloads = Vec::with_capacity(4);
+        if let Some(outlines) = &o.outlines {
+            payloads.push(payload("outlines", outlines));
+        }
+        if let (Some(instances), Some(metadata)) = (&o.instances, &o.metadata) {
+            payloads.extend([
+                payload("instances", instances),
+                payload("metadata", metadata),
+            ]);
+        }
         if let Some(mesh) = &o.mesh {
             payloads.push(payload("mesh", mesh));
         }
@@ -3038,6 +3077,7 @@ fn node_specs(node: &NodePage) -> Vec<ResourceSpec> {
             transient: o.transient_bytes,
             work: o.work,
             instances: o.instance_count,
+            geometry: [o.vertex_count, o.index_count],
         });
     }
     for d in &node.details {
@@ -3055,6 +3095,7 @@ fn node_specs(node: &NodePage) -> Vec<ResourceSpec> {
             transient: d.transient_bytes,
             work: d.work,
             instances: 0,
+            geometry: [0, 0],
         });
     }
     result
@@ -3455,6 +3496,7 @@ mod tests {
                 transient: 0,
                 work: 0,
                 instances,
+                geometry: [0, 0],
             };
         let view = flat_view(1.);
         // flat_view maps 1/40 of the world to 400 px: a 0.0125-wide box is 200 px.
@@ -3878,6 +3920,35 @@ mod tests {
             overview["transientBytes"] = json!((mesh + indices + costs.len() as u64 * 56) * 4);
         }
         n
+    }
+
+    #[test]
+    fn outline_chunks_request_one_file_and_reject_mixed_payloads() {
+        let s = stub(7, 112, 50);
+        let mut root: Value = serde_json::from_str(&manifest(vec![s])).unwrap();
+        root["buildingRepresentation"] = json!(FOOTPRINT_REPRESENTATION);
+        let page = |keep_mesh: bool| {
+            let mut n = footprint_page(7, 112, 50, false, &[30, 60]);
+            let overview = n["overview"][0].as_object_mut().unwrap();
+            for role in ["mesh", "indices", "instances", "metadata"] {
+                if !(keep_mesh && role == "mesh") {
+                    overview.remove(role);
+                }
+            }
+            overview.insert("outlines".into(), payload_value("/outlines", 512));
+            n.to_string()
+        };
+        let mut runtime = KoreaRuntime::new();
+        runtime.register_manifest_json(&root.to_string()).unwrap();
+        runtime.register_node_json(&page(false)).unwrap();
+        let spec = &runtime.resources["overview:7/112/50:0"].spec;
+        let roles: Vec<_> = spec.payloads.iter().map(|p| p.role.as_str()).collect();
+        assert_eq!(roles, ["outlines"]);
+        assert_eq!(spec.geometry, [40, 90]);
+
+        let mut runtime = KoreaRuntime::new();
+        runtime.register_manifest_json(&root.to_string()).unwrap();
+        assert!(runtime.register_node_json(&page(true)).is_err());
     }
 
     fn footprint_setup(costs: &[u32]) -> (KoreaRuntime, Value, String) {

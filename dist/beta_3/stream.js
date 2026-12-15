@@ -206,6 +206,15 @@ export function createNationalStream({module,runtime,atlas,base,onChange=()=>{},
           controller.signal.throwIfAborted();
         }
         let metadataText=decoded.metadata?new TextDecoder('utf-8',{fatal:true}).decode(decoded.metadata):null;
+        if(decoded.outlines){
+          // One compact outline file; Rust rebuilds the packed chunk buffers.
+          const chunk=new module.OutlineChunk(request.key,request.origin,decoded.outlines);
+          try{
+            decoded.mesh=chunk.take_vertices();decoded.indices=chunk.take_indices();
+            decoded.instances=chunk.take_instances();metadataText=chunk.take_metadata();
+          }finally{chunk.free();}
+          decoded.outlines=null;
+        }
         const metadata=metadataText?JSON.parse(metadataText):null;
         let groundBytes=0,terrain;
         const footprint=request.kind==='overview'&&!!decoded.mesh;

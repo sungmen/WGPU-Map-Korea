@@ -15,7 +15,26 @@ const scaleAt=y=>2*Math.PI*6371008.8/Math.cosh(Math.PI*(1-2*y));
 
 // The fixture is an L-shaped original footprint. Its missing southeast quarter
 // detects any accidental bbox render/pick fallback, including the roof LOD.
-function fixture({overlap=false,noData=false,minHeight=0,neighbor=false,edge=false}={}) {
+// Writes src/footprint_codec.rs's format for one registered-height building.
+function outlineChunk(origin,building,ring){
+  const out=[],varint=v=>{v=BigInt(v);while(v>=0x80n){out.push(Number(v&0x7fn)|0x80);v>>=7n;}out.push(Number(v));};
+  const text=t=>{const b=Buffer.from(t);varint(b.length);out.push(...b);};
+  const attributes=[];out.length=0;
+  out.push(0b1000_0100);// HEIGHT_IS_RENDER | HAS_NAME, source 0 (building register)
+  text(building.globalId);text(building.name);varint(Math.round(building.renderHeight*1000)*2);
+  varint(Math.round(building.areaMeters2*100));attributes.push(...out.splice(0));
+  varint(1);varint(1<<1);varint(ring.length);
+  let cursor=[0,0];
+  for(const point of ring)for(const axis of [0,1]){
+    const q=Math.round(point[axis]*2**30),d=q-cursor[axis];cursor[axis]=q;
+    varint(d<0?-2*d-1:2*d);
+  }
+  const geometry=out.splice(0);
+  varint(1);varint(attributes.length);
+  return Uint8Array.from([...Buffer.from('WGF1'),...out,...attributes,...geometry]);
+}
+
+function fixture({overlap=false,noData=false,minHeight=0,neighbor=false,edge=false,outlines=false}={}) {
   const key='7/110/50',side=1/128,origin=[110/128,0,50/128];
   const bounds=[origin[0],origin[2],origin[0]+side,origin[2]+side];
   const terrainKey=`terrain:${key}`,overviewKey=`overview:${key}:0`,files=new Map();
@@ -81,6 +100,15 @@ function fixture({overlap=false,noData=false,minHeight=0,neighbor=false,edge=fal
     instanceStride:56,instanceCount:buildings.length,vertexStride:28,vertexCount:points.length,indexCount:faces.length,
     cpuBytes:65536,gpuBytes:mesh.byteLength+footprintIndices.byteLength,
     transientBytes:peak([mesh,footprintIndices,instances,metadata])+65536,work:faces.length};
+  if(outlines){
+    // The same L as one compact file; the browser rebuilds the packed buffers.
+    for(const role of ['mesh','indices','instances','metadata'])delete overview[role];
+    buildings[0].source='vworld-building-register';
+    const bytes=outlineChunk(origin,buildings[0],ring),rebuilt=new native.OutlineChunk(overviewKey,origin,bytes);
+    const vertexCount=rebuilt.take_vertices().byteLength/28,indexCount=rebuilt.take_indices().length;rebuilt.free();
+    overview.outlines=payload('overview/outlines.gz',bytes);
+    Object.assign(overview,{vertexCount,indexCount,work:indexCount,gpuBytes:vertexCount*28+indexCount*4});
+  }
   const page={formatVersion:2,datasetId:'footprint-stream-test',buildingRepresentation:'footprint-v3',key,z:7,x:110,y:50,
     origin,bounds,children:[],terrain,overview:[overview],details:[]};
   function pageReference(node){
@@ -197,6 +225,17 @@ test('roof and full LOD retain the original L silhouette and never issue instanc
   assert.equal(h.stream.pick(380,420,800,800)[0]?.globalId,'way/12345');
   assert.deepEqual(h.stream.pick(420,420,800,800),[],'the missing L quarter must remain empty');
   const usage=h.assertBudget();assert.ok(usage.groundBytes>0,'runtime SSE owns actual active terrain grids');
+  assert.equal(h.errors.length,0);
+});
+
+test('a compact outline chunk rebuilds the same L footprint, roof and picking',async t=>{
+  const h=harness(t,{outlines:true});await h.load();
+  assert.deepEqual(h.downloads.filter(path=>path.startsWith('overview/')),['overview/outlines.gz'],'one file per chunk');
+  assert.equal(h.stream.stats.overviewCount,1);
+  assert.equal(h.renderer.events.filter(e=>e[0]==='footprint').at(-1)[3],12,'roof submits the original polygon triangles');
+  assert.equal(h.stream.pick(380,420,800,800)[0]?.globalId,'way/12345');
+  assert.deepEqual(h.stream.pick(420,420,800,800),[],'the missing L quarter must remain empty');
+  h.assertBudget();
   assert.equal(h.errors.length,0);
 });
 
