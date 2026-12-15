@@ -210,14 +210,51 @@ fn save_chunk(out: &Path, key: Key, number: usize, chunk: &mut Chunk) -> Result<
     )
 }
 
+/// Hilbert-curve rank of a building's center inside its leaf tile. Unlike a
+/// Z-order jump, every contiguous run of ranks stays spatially connected, so a
+/// chunk's bounding box stays small.
+fn hilbert_order(building: &Building, key: Key) -> u64 {
+    let tiles = f64::from(1u32 << LEAF_Z);
+    let [w, n, e, s] = building.bounds;
+    let cell = |center: f64, origin: u32| {
+        ((center * tiles - f64::from(origin)).clamp(0., 0.999_999) * 65536.) as u64
+    };
+    let (mut x, mut y) = (cell((w + e) / 2., key.x), cell((n + s) / 2., key.y));
+    let (mut rank, mut step) = (0u64, 32768u64);
+    while step > 0 {
+        let (rx, ry) = (u64::from(x & step > 0), u64::from(y & step > 0));
+        rank += step * step * ((3 * rx) ^ ry);
+        if ry == 0 {
+            if rx == 1 {
+                x = 65535 - x;
+                y = 65535 - y;
+            }
+            std::mem::swap(&mut x, &mut y);
+        }
+        step /= 2;
+    }
+    rank
+}
+
+/// Keep significant digits only; metadata does not need f64 noise.
+fn round_sig(value: f64, digits: i32) -> f64 {
+    if value == 0. || !value.is_finite() {
+        return value;
+    }
+    let scale = 10f64.powi(digits - 1 - value.abs().log10().floor() as i32);
+    (value * scale).round() / scale
+}
+
 fn overview(db: &Connection, out: &Path, key: Key, max_features: usize) -> Result<Vec<Value>> {
     let shift = LEAF_Z - key.z;
     let minx = key.x << shift;
     let miny = key.y << shift;
     let bins = (1u32 << shift).min(8);
     let span = (1u32 << shift) / bins;
+    // Leaf tiles are cut into chunks after a Hilbert sort below, so a viewport
+    // needs a few compact chunks instead of long north-south strips.
     let order = if key.z == LEAF_Z {
-        "(west+east)/2,(north+south)/2,gid"
+        "gid"
     } else {
         "height DESC,area DESC,gid"
     };
@@ -236,10 +273,13 @@ fn overview(db: &Connection, out: &Path, key: Key, max_features: usize) -> Resul
             } else {
                 (COARSE_REPRESENTATIVES / (bins * bins) as usize) as i64
             };
-            for record in
-                statement.query_map(params![x, x + span, y, y + span, quota], row_building)?
-            {
-                let record = record?;
+            let mut records = statement
+                .query_map(params![x, x + span, y, y + span, quota], row_building)?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            if key.z == LEAF_Z {
+                records.sort_by_cached_key(|record| (hilbert_order(record, key), record.gid.clone()));
+            }
+            for record in records {
                 let estimated = serde_json::to_vec(&record.properties)?.len() + 768;
                 let mut geometry = footprint_mesh(&record, key, 1)?;
                 if !chunk.records.is_empty()
@@ -312,7 +352,16 @@ fn overview(db: &Connection, out: &Path, key: Key, max_features: usize) -> Resul
                 metadata["fullWork"] = json!(index_count);
                 metadata["roofWork"] = json!(geometry.roof);
                 metadata["geometricErrorMeters"] = json!(roof - floor);
+                // The verifier reads footprintSha256, so keep it. `center` has no reader.
                 metadata["footprintSha256"] = json!(sha(&record.geometry));
+                let fields = metadata.as_object_mut().context("Building metadata")?;
+                fields.remove("center");
+                if let Some(bounds) = fields.get_mut("bounds").and_then(Value::as_array_mut) {
+                    for value in bounds {
+                        *value = json!(round_sig(value.as_f64().context("Bounds")?, 9));
+                    }
+                }
+                metadata["areaMeters2"] = json!((record.area * 100.).round() / 100.);
                 chunk.records.push(metadata);
                 chunk.metadata_size += estimated;
             }
@@ -1111,6 +1160,77 @@ mod tests {
         y: 3000,
     };
 
+    fn at(x: f64, y: f64) -> Building {
+        let tiles = f64::from(1u32 << LEAF_Z);
+        let (cx, cy) = ((f64::from(KEY.x) + x) / tiles, (f64::from(KEY.y) + y) / tiles);
+        Building {
+            gid: String::new(),
+            bounds: [cx, cy, cx, cy],
+            geometry: Vec::new(),
+            properties: Value::Null,
+            detail_keys: Vec::new(),
+            terrain_keys: Vec::new(),
+            source_key: String::new(),
+            area: 0.,
+        }
+    }
+
+    #[test]
+    fn leaf_order_reads_fewer_buildings_for_a_small_view_than_north_south_strips() {
+        const SIDE: usize = 128;
+        const CHUNK: usize = 384;
+        const VIEW: usize = 20;
+        let cells = |order: &dyn Fn(&Building) -> u64| {
+            let mut grid: Vec<_> = (0..SIDE)
+                .flat_map(|row| {
+                    (0..SIDE).map(move |col| {
+                        (col, row, at((col as f64 + 0.5) / SIDE as f64, (row as f64 + 0.5) / SIDE as f64))
+                    })
+                })
+                .collect();
+            grid.sort_by_key(|(_, _, building)| order(building));
+            grid.chunks(CHUNK)
+                .map(|chunk| {
+                    let range = |pick: fn(&(usize, usize, Building)) -> usize| {
+                        (
+                            chunk.iter().map(pick).min().unwrap(),
+                            chunk.iter().map(pick).max().unwrap(),
+                        )
+                    };
+                    (range(|c| c.0), range(|c| c.1), chunk.len())
+                })
+                .collect::<Vec<_>>()
+        };
+        // Buildings downloaded for every view window: all chunks touching it.
+        let fetched = |chunks: &[((usize, usize), (usize, usize), usize)]| {
+            let mut total = 0;
+            for x in (0..=SIDE - VIEW).step_by(4) {
+                for y in (0..=SIDE - VIEW).step_by(4) {
+                    total += chunks
+                        .iter()
+                        .filter(|(cx, cy, _)| {
+                            cx.0 < x + VIEW && cx.1 >= x && cy.0 < y + VIEW && cy.1 >= y
+                        })
+                        .map(|chunk| chunk.2)
+                        .sum::<usize>();
+                }
+            }
+            total
+        };
+        let hilbert = fetched(&cells(&|b| hilbert_order(b, KEY)));
+        let strips = fetched(&cells(&|b| (b.bounds[0] * 1e9) as u64 * 1_000_000_000 + (b.bounds[1] * 1e9) as u64));
+        assert!(hilbert * 4 < strips * 3, "hilbert {hilbert} vs strips {strips}");
+        assert_eq!(hilbert_order(&at(0., 0.), KEY), 0);
+    }
+
+    #[test]
+    fn metadata_numbers_keep_only_meaningful_digits() {
+        assert_eq!(round_sig(2.7763147260939647e-5, 9), 2.77631473e-5);
+        assert_eq!(round_sig(0., 9), 0.);
+        assert_eq!(round_sig(-123.456789, 3), -123.);
+        assert!(round_sig(f64::NAN, 9).is_nan());
+    }
+
     fn ring(points: &[[f64; 2]]) -> LineString<f64> {
         let [ox, _, oy] = KEY.origin();
         let scale = meter_scale(oy);
@@ -1269,6 +1389,15 @@ mod tests {
             let mut metadata: Value =
                 serde_json::from_slice(&decoded(&out, &resource["metadata"]).unwrap()).unwrap();
             validate_chunk(&resource, &mesh, &indices, &instances, &metadata).unwrap();
+            // Chunk metadata carries no unread fields and no f64 digit noise.
+            let first = &metadata["buildings"][0];
+            assert!(first.get("center").is_none());
+            assert!(first["footprintSha256"].is_string());
+            assert!(first["bounds"].as_array().unwrap().iter().all(|v| {
+                let value = v.as_f64().unwrap();
+                value == round_sig(value, 9)
+            }));
+            assert_eq!(first["areaMeters2"], json!(7.));
             let mut cross_feature = indices.clone();
             let next_vertex = metadata["buildings"][1]["vertexRange"][0].as_u64().unwrap() as u32;
             cross_feature[..4].copy_from_slice(&next_vertex.to_le_bytes());

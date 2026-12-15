@@ -27,7 +27,9 @@ ROOT = Path(__file__).resolve().parents[1]
 SOURCE = "https://www.data.go.kr/data/15083092/fileData.do"
 PORTAL = "https://www.vworld.kr/dtmk/dtmk_ntads_s002.do?svcCde=NA&dsId=18"
 LICENSE = "https://www.kogl.or.kr/info/licenseType1.do"
+# GitHub Pages: published site under 1 GB, each file under 100 MB.
 MAX_SITE_BYTES = 950_000_000
+MAX_FILE_BYTES = 99_000_000
 WORLD_WIDTH = 2 * math.pi * 6378137
 LEAF_TILES = 2**13
 MARKER_HEIGHT = 1.5
@@ -155,12 +157,15 @@ def build(args):
         manifest = read_json(dataset / "manifest.json")
         manifest["licenseUrl"] = "DATA-LICENSE.txt"
         write(dataset / "manifest.json", json_bytes(manifest))
-        site_bytes = sum(path.stat().st_size for path in preview.rglob("*") if path.is_file())
+        sizes = [path.stat().st_size for path in preview.rglob("*") if path.is_file()]
+        site_bytes = sum(sizes)
         if site_bytes > MAX_SITE_BYTES:
-            raise ValueError(f"Seoul GIS test site exceeds budget: {site_bytes:,} bytes")
+            raise ValueError(f"Seoul GIS test site exceeds the GitHub Pages budget: {site_bytes:,} bytes")
+        if max(sizes) > MAX_FILE_BYTES:
+            raise ValueError(f"A file exceeds the GitHub Pages file limit: {max(sizes):,} bytes")
         preview.rename(output)
     report = {"archive": archive.name, "sha256": digest, "datasetId": dataset_id,
-              "footprintMarkerMeters": MARKER_HEIGHT, "siteBytes": site_bytes, "counts": counts}
+              "footprintMarkerMeters": MARKER_HEIGHT, "siteBytes": site_bytes, "files": len(sizes), "largestFileBytes": max(sizes), "counts": counts}
     write(args.report, json_bytes(report))
     print(report, flush=True)
 
