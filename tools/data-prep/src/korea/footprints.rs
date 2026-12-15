@@ -842,7 +842,7 @@ pub fn derive(source: &Path, out: &Path) -> Result<()> {
     Ok(())
 }
 
-fn decoded(root: &Path, descriptor: &Value) -> Result<Vec<u8>> {
+pub(super) fn decoded(root: &Path, descriptor: &Value) -> Result<Vec<u8>> {
     use flate2::read::GzDecoder;
     let url = descriptor["url"].as_str().context("Payload URL")?;
     ensure!(

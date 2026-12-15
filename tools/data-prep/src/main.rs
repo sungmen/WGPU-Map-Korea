@@ -11,6 +11,8 @@ mod poi;
 mod serve;
 mod subway;
 mod terrain;
+#[path = "../../../src/footprint_codec.rs"]
+mod footprint_codec;
 #[path = "../../../src/terrain_geometry.rs"]
 mod terrain_geometry;
 use anyhow::Result;
@@ -69,6 +71,18 @@ enum Command {
     VerifyFootprints {
         #[arg(long)]
         dataset: PathBuf,
+    },
+    /// Measure the compact outline format against an existing footprint dataset.
+    CompactTrial {
+        #[arg(long)]
+        dataset: PathBuf,
+        /// Also write each compact chunk here, named by its resource key.
+        #[arg(long)]
+        write: Option<PathBuf>,
+        /// A copy of the dataset whose chunks are replaced by ones rebuilt from
+        /// the compact format, for comparing the two on screen.
+        #[arg(long)]
+        rebuild_into: Option<PathBuf>,
     },
     VerifyKorea {
         #[arg(long)]
@@ -200,6 +214,11 @@ fn main() -> Result<()> {
             out,
         } => korea::footprints::refresh(&terrain_source, &index, &receipt, &out)?,
         Command::VerifyFootprints { dataset } => korea::footprints::verify(&dataset)?,
+        Command::CompactTrial {
+            dataset,
+            write,
+            rebuild_into,
+        } => korea::compact_trial::run(&dataset, write.as_deref(), rebuild_into.as_deref())?,
         Command::VerifyKorea { dataset, sources } => korea_verify::verify(&dataset, &sources)?,
         Command::Serve {
             dir,

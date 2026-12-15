@@ -1,5 +1,6 @@
 //! Version 2 national pipeline. SQLite owns country-sized object/ID sets;
 //! memory owns one OSM building, four DSM cells and one output shard at a time.
+pub mod compact_trial;
 pub mod footprints;
 use crate::{buildings, common::*, osm, terrain::Raster};
 use anyhow::{Context, Result, bail, ensure};

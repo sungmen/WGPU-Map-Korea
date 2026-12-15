@@ -8,6 +8,7 @@ pub mod cpu_mesh;
 mod terrain_geometry;
 pub mod vertex;
 pub use cpu_mesh::CpuMesh;
+pub mod footprint_codec;
 pub mod footprints;
 pub use footprints::FootprintMesh;
 pub mod instances;
