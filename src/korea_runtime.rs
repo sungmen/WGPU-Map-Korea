@@ -1335,6 +1335,28 @@ impl KoreaRuntime {
         Ok(())
     }
 
+    /// Lets one failed resource be requested again; the adapter calls this
+    /// after a delay, so a dropped connection heals without the retry button.
+    /// Branches that waited on a failed dependency are checked again on the
+    /// next plan and blocked again if another dependency is still failed.
+    pub fn retry_resource(&mut self, key: &str) {
+        let Some(r) = self.resources.get_mut(key) else {
+            return;
+        };
+        if r.state != State::Failed {
+            return;
+        }
+        r.state = State::Dormant;
+        let branch = if is_footprint_spec(&r.spec) {
+            format!("footprint:{key}")
+        } else {
+            r.spec.node.clone()
+        };
+        self.blocked.remove(&branch);
+        self.blocked
+            .retain(|_, reason| reason != "failed:dependency");
+    }
+
     pub fn retry_failed(&mut self) {
         for r in self.resources.values_mut() {
             if r.state == State::Failed {
@@ -3850,6 +3872,46 @@ mod tests {
                 .len(),
             4
         );
+    }
+
+    #[test]
+    fn one_failed_resource_is_requested_again_after_retry_resource() {
+        let (mut runtime, parent, v) = setup(true, 1);
+        ready_node(&mut runtime, "7/112/50");
+        register_children(&mut runtime, &parent, 1);
+        let p = plan(&mut runtime, &v);
+        let failed = p["requests"][0]["key"].as_str().unwrap().to_owned();
+        runtime.mark_resource_failed(&failed, "network").unwrap();
+        let requested = |p: &Value| {
+            p["requests"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|r| r["key"] == failed)
+        };
+        let p = plan(&mut runtime, &v);
+        assert!(!requested(&p));
+        assert!(
+            p["blocked"]["7/112/50"]
+                .as_str()
+                .unwrap()
+                .starts_with("failed")
+        );
+        // Resources that did not fail, and unknown keys, are left alone.
+        let ready = runtime
+            .resources
+            .iter()
+            .find(|(_, r)| r.state == State::Ready)
+            .map(|(key, _)| key.clone())
+            .unwrap();
+        runtime.retry_resource(&ready);
+        runtime.retry_resource("missing");
+        assert_eq!(runtime.resources[&ready].state, State::Ready);
+        runtime.retry_resource(&failed);
+        assert_eq!(runtime.resources[&failed].state, State::Dormant);
+        let p = plan(&mut runtime, &v);
+        assert!(requested(&p), "{p}");
+        assert!(p["blocked"].get("7/112/50").is_none());
     }
 
     #[test]

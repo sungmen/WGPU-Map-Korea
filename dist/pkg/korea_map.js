@@ -848,6 +848,18 @@ export class KoreaRuntime {
         wasm.korearuntime_retry_failed(this.__wbg_ptr);
     }
     /**
+     * Lets one failed resource be requested again; the adapter calls this
+     * after a delay, so a dropped connection heals without the retry button.
+     * Branches that waited on a failed dependency are checked again on the
+     * next plan and blocked again if another dependency is still failed.
+     * @param {string} key
+     */
+    retry_resource(key) {
+        const ptr0 = passStringToWasm0(key, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        wasm.korearuntime_retry_resource(this.__wbg_ptr, ptr0, len0);
+    }
+    /**
      * Samples only the surfaces submitted in the current render plan. Invalid
      * DSM cells remain missing; skirts never participate in ground sampling.
      * @param {number} lon
@@ -2612,12 +2624,12 @@ function __wbg_get_imports() {
         },
         __wbindgen_generic_0000000000000004: function(arg0, arg1) {
             // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [NamedExternref("any")], shim_idx: 156, ret: Result(Unit), inner_ret: Some(Result(Unit)) }, mutable: true }) -> Externref`.
-            const ret = makeMutClosure(arg0, arg1, wasm_bindgen__convert__closures_____invoke__h42ce7dfe5b11e720_118);
+            const ret = makeMutClosure(arg0, arg1, wasm_bindgen__convert__closures_____invoke__h42ce7dfe5b11e720_119);
             return ret;
         },
         __wbindgen_generic_0000000000000005: function(arg0, arg1) {
             // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [NamedExternref("undefined")], shim_idx: 156, ret: Result(Unit), inner_ret: Some(Result(Unit)) }, mutable: true }) -> Externref`.
-            const ret = makeMutClosure(arg0, arg1, wasm_bindgen__convert__closures_____invoke__h42ce7dfe5b11e720_119);
+            const ret = makeMutClosure(arg0, arg1, wasm_bindgen__convert__closures_____invoke__h42ce7dfe5b11e720_120);
             return ret;
         },
         __wbindgen_generic_0000000000000006: function(arg0) {
@@ -2669,15 +2681,15 @@ function wasm_bindgen__convert__closures_____invoke__h42ce7dfe5b11e720(arg0, arg
     }
 }
 
-function wasm_bindgen__convert__closures_____invoke__h42ce7dfe5b11e720_118(arg0, arg1, arg2) {
-    const ret = wasm.wasm_bindgen__convert__closures_____invoke__h42ce7dfe5b11e720_118(arg0, arg1, arg2);
+function wasm_bindgen__convert__closures_____invoke__h42ce7dfe5b11e720_119(arg0, arg1, arg2) {
+    const ret = wasm.wasm_bindgen__convert__closures_____invoke__h42ce7dfe5b11e720_119(arg0, arg1, arg2);
     if (ret[1]) {
         throw takeFromExternrefTable0(ret[0]);
     }
 }
 
-function wasm_bindgen__convert__closures_____invoke__h42ce7dfe5b11e720_119(arg0, arg1, arg2) {
-    const ret = wasm.wasm_bindgen__convert__closures_____invoke__h42ce7dfe5b11e720_119(arg0, arg1, arg2);
+function wasm_bindgen__convert__closures_____invoke__h42ce7dfe5b11e720_120(arg0, arg1, arg2) {
+    const ret = wasm.wasm_bindgen__convert__closures_____invoke__h42ce7dfe5b11e720_120(arg0, arg1, arg2);
     if (ret[1]) {
         throw takeFromExternrefTable0(ret[0]);
     }

@@ -75,6 +75,7 @@ export const korearuntime_register_ground: (a: number, b: number, c: number, d: 
 export const korearuntime_register_manifest_json: (a: number, b: number, c: number) => [number, number];
 export const korearuntime_register_node_json: (a: number, b: number, c: number) => [number, number, number];
 export const korearuntime_retry_failed: (a: number) => void;
+export const korearuntime_retry_resource: (a: number, b: number, c: number) => void;
 export const korearuntime_sample_ground_json: (a: number, b: number, c: number) => [number, number, number, number];
 export const korearuntime_selection_json: (a: number) => [number, number, number, number];
 export const korearuntime_toggle_selection: (a: number, b: number, c: number) => [number, number, number];
@@ -127,8 +128,8 @@ export const tileindex_visible_stable: (a: number, b: number, c: number, d: numb
 export const wasm_memory_bytes: () => number;
 export const wasm_bindgen__convert__closures_____invoke__h0c2763978005ce60: (a: number, b: number, c: any, d: any) => void;
 export const wasm_bindgen__convert__closures_____invoke__h42ce7dfe5b11e720: (a: number, b: number, c: any) => [number, number];
-export const wasm_bindgen__convert__closures_____invoke__h42ce7dfe5b11e720_118: (a: number, b: number, c: any) => [number, number];
 export const wasm_bindgen__convert__closures_____invoke__h42ce7dfe5b11e720_119: (a: number, b: number, c: any) => [number, number];
+export const wasm_bindgen__convert__closures_____invoke__h42ce7dfe5b11e720_120: (a: number, b: number, c: any) => [number, number];
 export const wasm_bindgen__convert__closures_____invoke__hd23dfb0583d52efd: (a: number, b: number, c: any) => [number, number];
 export const wasm_bindgen__convert__closures_____invoke__h00ade1c8e5931b54: (a: number, b: number, c: any) => void;
 export const __wbindgen_malloc: (a: number, b: number) => number;

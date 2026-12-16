@@ -150,6 +150,13 @@ export class KoreaRuntime {
     register_node_json(json: string): boolean;
     retry_failed(): void;
     /**
+     * Lets one failed resource be requested again; the adapter calls this
+     * after a delay, so a dropped connection heals without the retry button.
+     * Branches that waited on a failed dependency are checked again on the
+     * next plan and blocked again if another dependency is still failed.
+     */
+    retry_resource(key: string): void;
+    /**
      * Samples only the surfaces submitted in the current render plan. Invalid
      * DSM cells remain missing; skirts never participate in ground sampling.
      */
@@ -349,6 +356,7 @@ export interface InitOutput {
     readonly korearuntime_register_manifest_json: (a: number, b: number, c: number) => [number, number];
     readonly korearuntime_register_node_json: (a: number, b: number, c: number) => [number, number, number];
     readonly korearuntime_retry_failed: (a: number) => void;
+    readonly korearuntime_retry_resource: (a: number, b: number, c: number) => void;
     readonly korearuntime_sample_ground_json: (a: number, b: number, c: number) => [number, number, number, number];
     readonly korearuntime_selection_json: (a: number) => [number, number, number, number];
     readonly korearuntime_toggle_selection: (a: number, b: number, c: number) => [number, number, number];
@@ -401,8 +409,8 @@ export interface InitOutput {
     readonly wasm_memory_bytes: () => number;
     readonly wasm_bindgen__convert__closures_____invoke__h0c2763978005ce60: (a: number, b: number, c: any, d: any) => void;
     readonly wasm_bindgen__convert__closures_____invoke__h42ce7dfe5b11e720: (a: number, b: number, c: any) => [number, number];
-    readonly wasm_bindgen__convert__closures_____invoke__h42ce7dfe5b11e720_118: (a: number, b: number, c: any) => [number, number];
     readonly wasm_bindgen__convert__closures_____invoke__h42ce7dfe5b11e720_119: (a: number, b: number, c: any) => [number, number];
+    readonly wasm_bindgen__convert__closures_____invoke__h42ce7dfe5b11e720_120: (a: number, b: number, c: any) => [number, number];
     readonly wasm_bindgen__convert__closures_____invoke__hd23dfb0583d52efd: (a: number, b: number, c: any) => [number, number];
     readonly wasm_bindgen__convert__closures_____invoke__h00ade1c8e5931b54: (a: number, b: number, c: any) => void;
     readonly __wbindgen_malloc: (a: number, b: number) => number;

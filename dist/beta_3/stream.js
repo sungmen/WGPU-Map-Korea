@@ -9,6 +9,9 @@ const EMPTY=Object.freeze([]);
 const GROUND_EDGE_MARGIN=1e-7;
 // Allow a few Float32 clip-depth ULPs at shared ground/building edges.
 const PICK_DEPTH_MARGIN=2e-7;
+// A failed download or decode is tried again on its own after these waits;
+// the last one repeats, so a connection that comes back heals the map.
+export const RETRY_DELAYS=Object.freeze([1000,2000,4000,8000,16000,30000]);
 function sameList(a,b) {
   if(a===b)return true;
   if(!a||!b||a.length!==b.length)return false;
@@ -49,8 +52,10 @@ function footprintDetails(buildings) {
     get(i){return {id:ids[i],globalId:globalIds[i],...JSON.parse(data.slice(offsets[i],offsets[i+1]))};}};
 }
 export function createNationalStream({module,runtime,atlas,base,onChange=()=>{},onError=()=>{},metrics,footprints=false,isApartment,
-  transport={fetchPageBytes,fetchCompressed,decodePayload},cache=createDataCache({namespace:base})}) {
+  transport={fetchPageBytes,fetchCompressed,decodePayload},cache=createDataCache({namespace:base}),retryDelays=RETRY_DELAYS}) {
   const resources=new Map(),pending=new Map(),decoder=createSerialDecoder();
+  // key -> {attempt, timer}: consecutive failures and the pending retry.
+  const retries=new Map();
   const nextId={terrain:100,overview:1000000,detail:2000000,subway:3000000};
   let renderer=null,closed=false,view=null,lastPlan=null,lastAdmission=null,admissionSignature=null,pumping=false,again=false;
   let terrainTiles=EMPTY,terrainEnabled,terrainAnchorVersion,terrainCacheRevision=0;
@@ -185,9 +190,24 @@ export function createNationalStream({module,runtime,atlas,base,onChange=()=>{},
   }
   function fail(item,error) {
     if(!ownsRequest(item))return;
-    pending.delete(item.request.key);item.controller.abort();item.compressed=null;
-    try{runtime.mark_resource_failed(item.request.key,String(error?.message??error));}catch{}
-    update(view);onError(error,item.request);if(!closed)onChange();
+    const key=item.request.key;
+    pending.delete(key);item.controller.abort();item.compressed=null;
+    try{runtime.mark_resource_failed(key,String(error?.message??error));}catch{}
+    const retry=retries.get(key)??{attempt:0,timer:null};
+    const retryIn=retryDelays[Math.min(retry.attempt,retryDelays.length-1)];
+    retry.attempt++;clearTimeout(retry.timer);
+    retry.timer=closed||retryIn===undefined?null:setTimeout(()=>{
+      retry.timer=null;
+      if(closed)return;
+      runtime.retry_resource(key);update(view);onChange();
+    },retryIn);
+    retry.timer?.unref?.();
+    retries.set(key,retry);
+    update(view);onError(error,item.request,{attempt:retry.attempt,retryIn});if(!closed)onChange();
+  }
+  function clearRetries() {
+    for(const {timer} of retries.values())clearTimeout(timer);
+    retries.clear();
   }
   async function decode(item) {
     const {request,controller}=item;let owner=null,groundInserted=false;
@@ -270,7 +290,9 @@ export function createNationalStream({module,runtime,atlas,base,onChange=()=>{},
         if(terrain)terrainCacheRevision++;
         resources.set(request.key,resource);owner=null;
       }
-      pending.delete(request.key);item.compressed=null;updateAfterIo(true);
+      pending.delete(request.key);item.compressed=null;
+      clearTimeout(retries.get(request.key)?.timer);retries.delete(request.key);
+      updateAfterIo(true);
     }catch(error){
       // A rejected await may resume after disposal or eviction. Its local owner
       // still belongs here, but runtime/atlas may already be freed or replaced.
@@ -487,7 +509,7 @@ export function createNationalStream({module,runtime,atlas,base,onChange=()=>{},
         item.compressed=null;
         runtime.cancel_resource(key);
       }
-      runtime.retry_failed();
+      clearRetries();runtime.retry_failed();
       update(view);
     },
     syncSelection(){
@@ -556,9 +578,10 @@ export function createNationalStream({module,runtime,atlas,base,onChange=()=>{},
         }
         else if(resource?.kind==='detail')for(const building of resource.metadata.buildings)legacyDetails.add(building.globalId);
       }
-      return {plan:lastPlan,admission:lastAdmission,pending:pending.size,resourceCount:resources.size,
+      let retrying=0;for(const {timer} of retries.values())if(timer)retrying++;
+      return {plan:lastPlan,admission:lastAdmission,pending:pending.size,retrying,resourceCount:resources.size,
         footprintCpuOwnedBytes,overviewCount,detailCount:detailCount+legacyDetails.size};
     },
-    dispose(){if(closed)return;closed=true;decoder.close();for(const item of pending.values()){item.controller.abort();item.compressed=null;}pending.clear();for(const resource of resources.values())try{release(resource);}catch{}resources.clear();terrainTiles=EMPTY;renderer=null;}
+    dispose(){if(closed)return;closed=true;clearRetries();decoder.close();for(const item of pending.values()){item.controller.abort();item.compressed=null;}pending.clear();for(const resource of resources.values())try{release(resource);}catch{}resources.clear();terrainTiles=EMPTY;renderer=null;}
   };
 }

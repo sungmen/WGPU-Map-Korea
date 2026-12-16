@@ -3,7 +3,7 @@ import * as maplibre from '../vendor/maplibre-gl.mjs';
 import {skyAt} from '../sky.js';
 import {QUALITY_PRESETS,qualityDimensions} from '../quality.js';
 import {createRendererLifecycle} from '../renderer-lifecycle.js';
-import {createNationalStream,DEFAULT_TERRAIN_OPACITY} from './stream.js?v=building-refresh';
+import {createNationalStream,DEFAULT_TERRAIN_OPACITY} from './stream.js?v=auto-retry';
 import {fetchPage,loadApartmentIds} from './resources.js?v=stream-validation';
 import {createNationalMetrics} from './performance.js';
 import {createFrameCamera} from './camera-frame.js?v=render-performance';
@@ -119,8 +119,8 @@ function resize(){
   Object.assign(renderSize,{width,height,quality,renderer});
 }
 async function ensureWasm(){
-  module??=await import('../pkg/korea_map.js?v=building-refresh');
-  wasmReady??=module.default({module_or_path:new URL('../pkg/korea_map_bg.wasm?v=building-refresh',import.meta.url)}).catch(error=>{wasmReady=null;throw error;});
+  module??=await import('../pkg/korea_map.js?v=auto-retry');
+  wasmReady??=module.default({module_or_path:new URL('../pkg/korea_map_bg.wasm?v=auto-retry',import.meta.url)}).catch(error=>{wasmReady=null;throw error;});
   await wasmReady;scope.signal.throwIfAborted();return module;
 }
 function ready(){if(!renderer||lifecycle.state!=='ready')return false;if(renderer.is_device_lost()){void lifecycle.recover().catch(()=>{});return false;}return true;}
@@ -154,10 +154,15 @@ function updateStreams(){
   refreshStreamDisplay();
 }
 function scheduleStreams(){if(closed||streamTimer!=null)return;if(!camera.current()){map.triggerRepaint();return;}streamTimer=setTimeout(updateStreams,100);}
-function onStreamError(error,request){
+// The stream tries a failed request again on its own. The first quick
+// retries stay quiet; a longer outage is announced once per resource.
+const QUIET_RETRIES=3;
+function onStreamError(error,request,retry){
   if(closed||error?.name==='AbortError')return;
-  console.error('Korea 3D',request?.key??'',error);
+  const retrying=request&&retry?.retryIn!==undefined;
+  (retrying&&retry.attempt<QUIET_RETRIES?console.warn:console.error)('Korea 3D',request?.key??'',error);
   if(renderer?.is_device_lost())void lifecycle.recover().catch(()=>{});
+  else if(retrying){if(retry.attempt===QUIET_RETRIES)notice('일부 입체 자료를 아직 불러오지 못해 자동으로 다시 시도하고 있습니다.');}
   else notice(request?'일부 입체 자료를 불러오지 못했습니다. 표시 설정에서 다시 불러올 수 있습니다.':'입체 자료 처리에 문제가 있습니다. 표시 설정에서 다시 불러와 주세요.');
   updateStatus();
 }
@@ -220,7 +225,7 @@ function updateStatus(){
   const blocked=Object.values(plan?.blocked??{});
   updateText(statusText,dataError?'전국 자료 연결 확인 필요':rendererFailed?'배경지도 사용 가능 · 3D 복원 필요':manifest?'대한민국 · 지형과 건물 · 화면별 자료 불러오기':'전국 지도 · 3D 준비 중');
   updateText(streamState,dataError?'지도 데이터 연결 확인':rendererFailed?'3D 복원 필요':
-    blocked.some(reason=>reason.startsWith('failed'))?'일부 타일 재시도 필요':pending||!manifest?'지도 데이터 불러오는 중':
+    blocked.some(reason=>reason.startsWith('failed'))?(stats.retrying?'일부 타일 자동 재시도 중':'일부 타일 재시도 필요'):pending||!manifest?'지도 데이터 불러오는 중':
     blocked.includes('budget')?'넓은 지역의 형상 유지 중':'지도 표시 중');
   const counts=`타일 ${plan?.renderNodes.length??0}개 · 건물 ${(roof+detail).toLocaleString()}개 · 요청 ${pending}개`;
   updateText(streamDetail,stats?counts+` · 지붕 ${roof.toLocaleString()} / 입체 ${detail.toLocaleString()}`:counts);
@@ -234,7 +239,7 @@ function updateStatus(){
   updateText(groundHeight,height==null?'—':Math.round(height)+' m');
   if(renderer&&lifecycle.state==='ready'&&!settingsPanel.hidden&&layerPanel.matches(':popover-open')){
     const gpu=renderer.stats(),usage=runtime?JSON.parse(runtime.usage_json()):null;
-    updateText(gpuStats,`${gpu[5]}× MSAA · ${canvas.width} × ${canvas.height}\n제출 작업 ${gpu[2].toLocaleString()} / 2,000,000\nGPU 형상·인덱스 ${(gpu[0]/1048576).toFixed(1)} MiB\n활성 ${gpu[4]} / 보관 ${gpu[3]}타일\n동시 요청 ${usage?.network??0}/4 · 디코딩 ${usage?.decode??0}/1\n선택·LOD·자원 예산: Rust`);
+    updateText(gpuStats,`${gpu[5]}× MSAA · ${canvas.width} × ${canvas.height}\n제출 작업 ${gpu[2].toLocaleString()} / 2,000,000\nGPU 형상·인덱스 ${(gpu[0]/1048576).toFixed(1)} MiB\n활성 ${gpu[4]} / 보관 ${gpu[3]}타일\n동시 요청 ${usage?.network??0}/8 · 디코딩 ${usage?.decode??0}/1\n선택·LOD·자원 예산: Rust`);
     updateText(performanceStats,metrics.describe({gpu,usage,wasm:module.wasm_memory_bytes()}));
     // Build diagnostic text only when its controls can be seen.
     updateText(streamDiagnostics,diagnostics.open?

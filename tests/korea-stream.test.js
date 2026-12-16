@@ -136,7 +136,8 @@ function harness(t,options={}) {
   };
   const renderer=options.renderer??fakeRenderer();
   const stream=createNationalStream({module,runtime,atlas,base:'http://localhost/data/korea/stream-test-v2/',transport,footprints:options.footprints??false,
-    onChange:()=>options.onChange?.(stream.stats),onError:(error,request)=>errors.push({error,request})});
+    onChange:()=>options.onChange?.(stream.stats),onError:(error,request,retry)=>errors.push({error,request,retry}),
+    ...(options.retryDelays?{retryDelays:options.retryDelays}:{})});
   stream.install(renderer);
   const dispose=()=>{stream.dispose();if(!nativeDisposed){nativeDisposed=true;atlasOwner.free();runtimeOwner.free();}};
   t.after(dispose);
@@ -446,6 +447,38 @@ test('legacy meshes with baked elevation switch to flat instances while terrain 
   assert.equal(h.stream.stats.detailCount,1);
   assert.equal(h.stream.stats.overviewCount,0);
   assert.equal(h.errors.length,0);
+});
+
+test('a failed download is requested again on its own after a short wait',async t=>{
+  const attempts=new Map();
+  const h=harness(t,{retryDelays:[5,10],payloadDownload({descriptor,bytes}){
+    const attempt=(attempts.get(descriptor.url)??0)+1;attempts.set(descriptor.url,attempt);
+    if(attempt<=2)throw new TypeError('Failed to fetch');
+    return bytes.slice();
+  }});
+  h.stream.update(h.data.view);
+  const deadline=Date.now()+5000;
+  while(!(h.stream.stats.pending===0&&h.stream.stats.overviewCount===1&&!h.stream.stats.retrying)){
+    assert.ok(Date.now()<deadline,`automatic retry did not finish (${JSON.stringify(h.stream.stats)})`);
+    await new Promise(resolve=>setTimeout(resolve,5));
+  }
+  const byKey=Map.groupBy(h.errors,e=>e.request.key);
+  assert.ok(byKey.size>0);
+  for(const errors of byKey.values())
+    assert.deepEqual(errors.map(e=>[e.retry.attempt,e.retry.retryIn]),[[1,5],[2,10]],'each failure waits longer');
+  assert.equal(h.runtimeCalls.filter(c=>c[0]==='retry_resource').length,h.errors.length);
+  assert.ok(!h.runtimeCalls.some(c=>c[0]==='retry_failed'),'no manual retry was needed');
+  assert.ok(!Object.values(h.stream.stats.plan.blocked).some(reason=>reason.startsWith('failed')));
+});
+
+test('a waiting automatic retry never reaches a disposed runtime',async t=>{
+  const h=harness(t,{retryDelays:[20],payloadDownload(){throw new TypeError('Failed to fetch');}});
+  h.stream.update(h.data.view);
+  await new Promise(resolve=>{const poll=()=>h.errors.length?resolve():setTimeout(poll,2);poll();});
+  assert.ok(h.stream.stats.retrying>0);
+  h.dispose();
+  await new Promise(resolve=>setTimeout(resolve,50));
+  assert.ok(!h.runtimeCalls.some(c=>c[0]==='retry_resource'));
 });
 
 test('manual retry replaces a stalled download and ignores its late response',async t=>{
