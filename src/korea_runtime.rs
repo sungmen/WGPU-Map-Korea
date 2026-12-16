@@ -1304,7 +1304,15 @@ impl KoreaRuntime {
         if self.rendering.contains(key) {
             return Err("Cannot evict a currently rendered resource".into());
         }
+        let auxiliary = self.resource_aux_cpu(key);
         let r = self.resources.get_mut(key).ok_or("Unknown resource")?;
+        // A loaded resource's charge is its measured owner alone; its
+        // candidates and ground are charged apart. Reserve all of them for the
+        // next load, as the original descriptor did, so a tight budget does
+        // not accept the request and then reject the decoded resource.
+        if matches!(r.state, State::Ready | State::CachedCpu | State::Reupload) {
+            r.spec.cpu = r.spec.cpu.saturating_add(auxiliary);
+        }
         r.state = State::Dormant;
         self.candidates.remove(key);
         self.grounds.remove(key);
@@ -4182,6 +4190,16 @@ mod tests {
         runtime
             .mark_resource_ready(key, spec.cpu as f64, spec.gpu as f64)
             .unwrap();
+        let (json, packed) = footprint_candidates(runtime, key, costs);
+        runtime.register_candidates_json(&json, &packed).unwrap();
+    }
+
+    /// The candidate catalog a footprint chunk registers when it is decoded.
+    fn footprint_candidates(
+        runtime: &mut KoreaRuntime,
+        key: &str,
+        costs: &[u32],
+    ) -> (String, Vec<u8>) {
         let (mut metadata, packed) = {
             let (json, packed) = candidates(runtime, costs.len(), false);
             (serde_json::from_str::<Value>(&json).unwrap(), packed)
@@ -4200,8 +4218,31 @@ mod tests {
             meta["sourceSlot"] = json!(i + 1);
             offset += cost;
         }
+        (metadata.to_string(), packed)
+    }
+
+    #[test]
+    fn an_evicted_chunk_reserves_room_for_its_candidates_again() {
+        let (mut runtime, _, _) = footprint_setup(&[30]);
+        const KEY: &str = "overview:7/112/50:0";
+        let gpu = runtime.resources[KEY].spec.gpu as f64;
+        let owned = runtime.resources[KEY].spec.cpu + runtime.resource_aux_cpu(KEY);
+        assert!(runtime.resource_aux_cpu(KEY) > 0);
+        plan(&mut runtime, &view(stub(7, 1, 1)["bounds"].clone(), 7.));
+        runtime.evict_resource(KEY).unwrap();
+        // The next load must reserve everything it will own again, or a tight
+        // budget accepts the request and then rejects the decoded chunk.
+        let base = runtime.usage().cpu_bytes;
+        runtime.limits.cpu_bytes = base + owned - 1;
+        assert!(!runtime.reserve_group(&[KEY.into()], "reload"));
+        runtime.blocked.clear();
+        runtime.limits.cpu_bytes = base + owned;
+        assert!(runtime.reserve_group(&[KEY.into()], "reload"));
+        let (json, packed) = footprint_candidates(&mut runtime, KEY, &[30]);
+        runtime.register_candidates_json(&json, &packed).unwrap();
+        let measured = owned - runtime.resource_aux_cpu(KEY);
         runtime
-            .register_candidates_json(&metadata.to_string(), &packed)
+            .mark_resource_ready(KEY, measured as f64, gpu)
             .unwrap();
     }
 
