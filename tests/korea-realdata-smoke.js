@@ -27,6 +27,23 @@ const transportBase=http?`http://127.0.0.1:8091/data/korea/${manifest.datasetId}
 if(http){const response=await fetch(new URL('manifest.json',transportBase));assert.ok(response.ok);assert.deepEqual(await response.json(),manifest,'local server mounts the same immutable dataset');}
 const runtime=new native.KoreaRuntime(),atlas=new native.GroundAtlas(),errors=[],downloads=[];
 runtime.register_manifest_json(JSON.stringify(manifest));
+// Each decoded footprint chunk must fit what its descriptor reserved: the
+// adapter's measured ownership plus the candidates Rust charges separately.
+const footprintReserved=new Map();let footprintChecked=0;
+const registerNode=runtime.register_node_json.bind(runtime),markReady=runtime.mark_resource_ready.bind(runtime);
+runtime.register_node_json=text=>{
+  for(const r of JSON.parse(text).overview??[])if(r.outlines||r.mesh)footprintReserved.set(r.key,r.cpuBytes);
+  return registerNode(text);
+};
+runtime.mark_resource_ready=(key,cpu,gpu)=>{
+  const reserved=footprintReserved.get(key);
+  if(reserved!==undefined){
+    const kept=cpu+runtime.candidate_cpu_bytes(key);
+    assert.ok(kept<=reserved,`${key} keeps ${kept} bytes, over its ${reserved}-byte reservation`);
+    footprintChecked++;
+  }
+  return markReady(key,cpu,gpu);
+};
 const layers=new Map(),noop=()=>{};
 const renderer={
   upload_cpu_layer(id,owner){layers.set(id,owner.byte_length());},
@@ -150,6 +167,7 @@ try{
     }
   }
   if(!pitchMode&&!polygon)assert.equal(downloads.length,before,'a fixed-zoom orbit does not fetch again');
+  if(polygon)assert.ok(footprintChecked>0,'decoded footprint chunks were checked against their reservations');
   assertState();
-  console.log(JSON.stringify({label:'orbit',downloads:downloads.length,detailCount:stream.stats.detailCount,errors}));
+  console.log(JSON.stringify({label:'orbit',downloads:downloads.length,detailCount:stream.stats.detailCount,footprintChecked,errors}));
 }finally{stream.dispose();atlas.free();runtime.free();}

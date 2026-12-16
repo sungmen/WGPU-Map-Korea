@@ -59,6 +59,47 @@ pub struct BuiltChunk {
     pub metadata: String,
 }
 
+/// Per-building records a decoded footprint chunk keeps, in bytes. These are
+/// 64-bit sizes, which bound the browser's wasm32 ones; tests check each type.
+/// The source mesh's feature record. Parsed from JSON, its array may hold up
+/// to twice as many slots as buildings.
+pub const RESIDENT_SOURCE_FEATURE_BYTES: usize = 64;
+/// The anchored mesh's picking record.
+pub const RESIDENT_PICKING_FEATURE_BYTES: usize = 104;
+/// The runtime's selection candidate.
+pub const RESIDENT_CANDIDATE_BYTES: usize = 224;
+/// The click details the browser keeps: ID, text offset, ID string header.
+pub const RESIDENT_DETAIL_BYTES: usize = 40;
+
+/// Upper bound on the CPU memory one decoded footprint chunk keeps, which
+/// is what its descriptor reserves. The browser keeps the source mesh (16-byte
+/// vertices), its anchored copy (28-byte vertices), u32 indices for both, the
+/// per-building records above, and strings: IDs, names and sources taken from
+/// the metadata text, as UTF-16 in the browser (two bytes per UTF-8 byte at
+/// most) plus one UTF-8 ID copy in the runtime. Each building's metadata also
+/// holds its bounds and ranges, longer than half an ID, so twice the metadata
+/// length bounds the strings.
+pub fn resident_cpu_bytes(
+    vertices: usize,
+    indices: usize,
+    buildings: usize,
+    metadata_bytes: usize,
+) -> usize {
+    const SOURCE_VERTEX: usize = 16;
+    const ANCHORED_VERTEX: usize = 28;
+    // Struct headers and empty-array slack for small chunks.
+    const FIXED: usize = 4096;
+    vertices * (SOURCE_VERTEX + ANCHORED_VERTEX)
+        + indices * 4 * 2
+        + buildings
+            * (2 * RESIDENT_SOURCE_FEATURE_BYTES
+                + RESIDENT_PICKING_FEATURE_BYTES
+                + RESIDENT_CANDIDATE_BYTES
+                + RESIDENT_DETAIL_BYTES)
+        + metadata_bytes * 2
+        + FIXED
+}
+
 fn put(out: &mut Vec<u8>, mut v: u64) {
     while v >= 0x80 {
         out.push((v as u8) | 0x80);

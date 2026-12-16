@@ -216,6 +216,19 @@ fn codec_building(building: &Building, earcut: &mut earcut::Earcut<f64>) -> Resu
     })
 }
 
+/// Browser memory while one chunk downloads and decodes, besides its wire
+/// bytes: the decoded buffers and parsed metadata, the owners being built and
+/// their temporary normal accumulation. This bounds work in flight rather than
+/// what stays resident, and keeps the allowance chunks have always had.
+fn decode_peak_bytes(
+    geometry: usize,
+    instances: usize,
+    metadata: usize,
+    buildings: usize,
+) -> usize {
+    geometry * 6 + instances * 3 + metadata * 7 + buildings * 512
+}
+
 /// Writes a chunk as one compact outline file. The runtime rebuilds the
 /// packed buffers with the same code, so every count here is exact.
 fn save_outline_chunk(
@@ -235,9 +248,15 @@ fn save_outline_chunk(
     let geometry = built.vertices.len() + built.indices.len() * 4;
     let meta = built.metadata.len();
     let count = chunk.outlines.len();
-    let cpu = geometry * 4 + built.instances.len() + meta * 4 + count * 512;
+    let cpu = footprint_codec::resident_cpu_bytes(
+        built.vertices.len() / 28,
+        built.indices.len(),
+        count,
+        meta,
+    );
     let compressed = outlines["compressedByteLength"].as_u64().unwrap() as usize;
-    let transient = cpu + geometry * 2 + meta * 3 + built.instances.len() * 2 + compressed * 2;
+    let transient =
+        decode_peak_bytes(geometry, built.instances.len(), meta, count) + compressed * 2;
     ensure!(
         geometry <= MAX_CHUNK && meta <= MAX_CHUNK,
         "Outline chunk exceeds 4 MiB once rebuilt"
@@ -312,20 +331,22 @@ fn save_chunk(out: &Path, key: Key, number: usize, chunk: &mut Chunk) -> Result<
     let instances = payload(out, &format!("{stem}.bin.gz"), &chunk.instances)?;
     let metadata = payload(out, &format!("{stem}.json.gz"), &meta_bytes)?;
     let geometry = chunk.mesh.vertices.len() + index_bytes.len();
-    // Owners include original + anchored GPU-layout vertices/indices, candidate
-    // records, parsed metadata, and selectable per-triangle/BVH ranges. Decode
-    // reservations cover wire + temporary f64 normal accumulation as well.
-    let cpu =
-        geometry * 4 + chunk.instances.len() + meta_bytes.len() * 4 + chunk.records.len() * 512;
+    let cpu = footprint_codec::resident_cpu_bytes(
+        chunk.mesh.vertices.len() / 28,
+        chunk.mesh.indices.len(),
+        chunk.records.len(),
+        meta_bytes.len(),
+    );
     let compressed: u64 = [&mesh, &indices, &instances, &metadata]
         .iter()
         .map(|v| v["compressedByteLength"].as_u64().unwrap())
         .sum();
-    let transient = cpu
-        + geometry * 2
-        + meta_bytes.len() * 3
-        + chunk.instances.len() * 2
-        + compressed as usize * 2;
+    let transient = decode_peak_bytes(
+        geometry,
+        chunk.instances.len(),
+        meta_bytes.len(),
+        chunk.records.len(),
+    ) + compressed as usize * 2;
     let max_feature = chunk
         .records
         .iter()
@@ -1073,6 +1094,7 @@ fn validate_chunk(
     indices: &[u8],
     instances: &[u8],
     document: &Value,
+    metadata_bytes: usize,
     outline: bool,
 ) -> Result<usize> {
     ensure!(
@@ -1093,9 +1115,13 @@ fn validate_chunk(
     );
     ensure!(
         resource["gpuBytes"].as_u64() == Some((mesh.len() + indices.len()) as u64)
-            && resource["cpuBytes"]
-                .as_u64()
-                .is_some_and(|v| v >= (mesh.len() + indices.len()) as u64 * 4)
+            && resource["cpuBytes"].as_u64()
+                == Some(footprint_codec::resident_cpu_bytes(
+                    mesh.len() / 28,
+                    indices.len() / 4,
+                    instances.len() / 56,
+                    metadata_bytes,
+                ) as u64)
             && resource["transientBytes"]
                 .as_u64()
                 .is_some_and(|v| v <= 32 * 1024 * 1024),
@@ -1272,7 +1298,7 @@ pub fn verify(dataset: &Path) -> Result<()> {
         let mut node_cpu = page["terrain"]["cpuBytes"].as_u64().unwrap_or(0);
         for resource in page["overview"].as_array().context("Overview resources")? {
             let outline = resource.get("outlines").is_some();
-            let (mesh, indices, instances, metadata) = if outline {
+            let (mesh, indices, instances, metadata, text) = if outline {
                 // Rebuild exactly what the browser will draw, then check that.
                 let origin: [f64; 3] = serde_json::from_value(resource["origin"].clone())?;
                 let key = resource["key"].as_str().context("Resource key")?;
@@ -1282,17 +1308,21 @@ pub fn verify(dataset: &Path) -> Result<()> {
                         .map_err(anyhow::Error::msg)?;
                 let indices: Vec<u8> = built.indices.iter().flat_map(|i| i.to_le_bytes()).collect();
                 let metadata: Value = serde_json::from_str(&built.metadata)?;
-                (built.vertices, indices, built.instances, metadata)
+                let text = built.metadata.len();
+                (built.vertices, indices, built.instances, metadata, text)
             } else {
+                let text = decoded(dataset, &resource["metadata"])?;
                 (
                     decoded(dataset, &resource["mesh"])?,
                     decoded(dataset, &resource["indices"])?,
                     decoded(dataset, &resource["instances"])?,
-                    serde_json::from_slice(&decoded(dataset, &resource["metadata"])?)?,
+                    serde_json::from_slice(&text)?,
+                    text.len(),
                 )
             };
-            let count =
-                validate_chunk(resource, &mesh, &indices, &instances, &metadata, outline)? as u64;
+            let count = validate_chunk(
+                resource, &mesh, &indices, &instances, &metadata, text, outline,
+            )? as u64;
             appearances += count;
             if key.z == LEAF_Z || resource["detailZoom"] == LEAF_Z {
                 leaves += count;
@@ -1606,9 +1636,20 @@ mod tests {
             let mesh = decoded(&out, &resource["mesh"]).unwrap();
             let indices = decoded(&out, &resource["indices"]).unwrap();
             let instances = decoded(&out, &resource["instances"]).unwrap();
+            let text = decoded(&out, &resource["metadata"]).unwrap().len();
             let mut metadata: Value =
                 serde_json::from_slice(&decoded(&out, &resource["metadata"]).unwrap()).unwrap();
-            validate_chunk(&resource, &mesh, &indices, &instances, &metadata, false).unwrap();
+            validate_chunk(
+                &resource, &mesh, &indices, &instances, &metadata, text, false,
+            )
+            .unwrap();
+            // The reservation is exactly what a decoded chunk can keep.
+            let mut short = resource.clone();
+            short["cpuBytes"] = json!(resource["cpuBytes"].as_u64().unwrap() - 1);
+            assert!(
+                validate_chunk(&short, &mesh, &indices, &instances, &metadata, text, false)
+                    .is_err()
+            );
             // Chunk metadata carries no unread fields and no f64 digit noise.
             let first = &metadata["buildings"][0];
             assert!(first.get("center").is_none());
@@ -1628,6 +1669,7 @@ mod tests {
                     &cross_feature,
                     &instances,
                     &metadata,
+                    text,
                     false
                 )
                 .is_err()
@@ -1641,13 +1683,17 @@ mod tests {
                     &indices,
                     &instances,
                     &missing_range,
+                    text,
                     false
                 )
                 .is_err()
             );
             metadata["buildings"][0]["roofIndexCount"] = json!(0);
             assert!(
-                validate_chunk(&resource, &mesh, &indices, &instances, &metadata, false).is_err()
+                validate_chunk(
+                    &resource, &mesh, &indices, &instances, &metadata, text, false
+                )
+                .is_err()
             );
         }
         fs::remove_dir_all(out).unwrap();
@@ -1709,6 +1755,7 @@ mod tests {
                 &indices,
                 &built.instances,
                 &metadata,
+                built.metadata.len(),
                 true,
             )
             .unwrap();
@@ -1719,6 +1766,7 @@ mod tests {
                     &indices,
                     &built.instances,
                     &metadata,
+                    built.metadata.len(),
                     false
                 )
                 .is_err()

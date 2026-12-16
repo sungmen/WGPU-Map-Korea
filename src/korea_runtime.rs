@@ -4320,6 +4320,78 @@ mod tests {
     }
 
     #[test]
+    fn a_footprint_descriptor_reserves_everything_its_decoded_chunk_keeps() {
+        use crate::footprint_codec::{self, CodecBuilding, RESIDENT_CANDIDATE_BYTES};
+        assert!(std::mem::size_of::<Candidate>() <= RESIDENT_CANDIDATE_BYTES);
+        // Long ASCII names on single squares: the most string bytes a
+        // building can keep for its geometry, as UTF-16 in the browser.
+        let origin = [112. / 128., 0., 50. / 128.];
+        let side = 2e-7;
+        let buildings: Vec<_> = (0..40)
+            .map(|i| {
+                let [x, y] = [origin[0] + f64::from(i) * 2. * side, origin[2] + side];
+                CodecBuilding {
+                    global_id: format!("gis/{i:030}"),
+                    name: Some("n".repeat(4000)),
+                    source: "vworld-building-register".into(),
+                    height: Some(12.5),
+                    levels: Some(4.),
+                    min_height: 0.,
+                    render_height: 12.5,
+                    area_meters2: 4.,
+                    building: None,
+                    min_height_raw: None,
+                    min_height_ignored: false,
+                    polygons: vec![vec![vec![
+                        [x, y],
+                        [x + side, y],
+                        [x + side, y + side],
+                        [x, y + side],
+                    ]]],
+                    roofs: Vec::new(),
+                }
+            })
+            .collect();
+        let built = footprint_codec::build("overview:7/112/50:0", origin, &buildings).unwrap();
+        let owner = crate::footprints::FootprintMesh::from_packed(
+            built.vertices.clone(),
+            built.indices.clone(),
+            &built.metadata,
+            4 << 20,
+        )
+        .unwrap();
+        // `footprintDetails` in dist/beta_3/stream.js: IDs and offsets, the
+        // retained fields as JSON, and each global ID string.
+        let metadata: Value = serde_json::from_str(&built.metadata).unwrap();
+        let details = metadata["buildings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|b| {
+                let record = json!({"name":b["name"],"source":b["source"],"height":b["height"],
+                    "levels":b["levels"],"areaMeters2":b["areaMeters2"]})
+                .to_string();
+                let id = b["globalId"].as_str().unwrap();
+                8 + 2 * record.encode_utf16().count() + 32 + 2 * id.encode_utf16().count()
+            })
+            .sum::<usize>()
+            + 4
+            + 256;
+        // `register_candidates_json` charges records, ID strings and a header.
+        let candidates = buildings.len() * std::mem::size_of::<Candidate>()
+            + buildings.iter().map(|b| b.global_id.len()).sum::<usize>()
+            + 128;
+        let kept = owner.cpu_bytes() + owner.anchored_cpu_limit() + details + candidates;
+        let reserved = footprint_codec::resident_cpu_bytes(
+            built.vertices.len() / 28,
+            built.indices.len(),
+            buildings.len(),
+            built.metadata.len(),
+        );
+        assert!(kept <= reserved, "{kept} > {reserved}");
+    }
+
+    #[test]
     fn an_evicted_chunk_reserves_room_for_its_candidates_again() {
         // The browser adapter unregisters candidates while releasing the chunk,
         // before `evict_resource`; other callers may evict directly.
