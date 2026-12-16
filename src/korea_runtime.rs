@@ -2155,9 +2155,13 @@ impl KoreaRuntime {
             let resource = &self.resources[&key];
             let state = resource.state;
             if state == State::Ready {
-                // A chunk kept only by the padding stays drawn but is not
+                // A chunk kept only by the padding, out of the frustum or
+                // shrunk to a speck by a zoom out stays drawn but is not
                 // wanted, so memory pressure may still evict it (last).
-                if intersects(&resource.spec.bounds, &view.bounds) {
+                if intersects(&resource.spec.bounds, &view.bounds)
+                    && frustum_sees(view, &resource.spec.bounds)
+                    && dense_enough_to_keep(view, &resource.spec)
+                {
                     wanted.insert(key.clone());
                 }
                 render_resources.insert(key);
@@ -2446,13 +2450,15 @@ impl KoreaRuntime {
         let needed_cpu = hard_cpu.max(soft_cpu);
         let needed_gpu = hard_gpu.max(soft_gpu);
         let pressure = needed_cpu > 0 || needed_gpu > 0;
-        // Chunks kept beside the view are drawn: only a waiting request may
+        // Chunks drawn but not wanted (kept beside the view, or footprint
+        // chunks too sparse after a zoom out): only a waiting request may
         // take their memory, and only after every other candidate.
+        let footprints = self.building_representation == FOOTPRINT_REPRESENTATION;
         let beside = |key: &str, r: &Resource| {
             render.contains(key)
                 && r.spec.kind == Kind::Overview
                 && r.state == State::Ready
-                && !intersects(&r.spec.bounds, &view.bounds)
+                && (footprints || !intersects(&r.spec.bounds, &view.bounds))
         };
         let mut candidates = self
             .resources
@@ -2894,10 +2900,23 @@ const LEAF_ZOOM: u32 = 13;
 /// this roughly halves what a cold start requests with the picture unchanged;
 /// 60 and above visibly thins the mid-field.
 const MIN_PIXELS_PER_BUILDING: f64 = 30.;
+/// A loaded leaf chunk stays needed until it shrinks below this. After a zoom
+/// out, sparser loaded chunks are still drawn, but their memory may go to the
+/// coarser chunks that cover the rest of the wider view. The gap to
+/// `MIN_PIXELS_PER_BUILDING` keeps a small zoom back and forth from
+/// reloading the same chunk.
+const KEEP_PIXELS_PER_BUILDING: f64 = MIN_PIXELS_PER_BUILDING / 2.;
 /// Whether a leaf chunk covers enough screen to be worth loading.
 /// A horizon-side chunk of a pitched camera shrinks to a few pixels while still
 /// holding hundreds of buildings. Coarser chunks always pass.
 fn dense_enough(view: &View, spec: &ResourceSpec) -> bool {
+    covers_pixels(view, spec, MIN_PIXELS_PER_BUILDING)
+}
+/// Whether a loaded leaf chunk is still dense enough to keep as needed.
+fn dense_enough_to_keep(view: &View, spec: &ResourceSpec) -> bool {
+    covers_pixels(view, spec, KEEP_PIXELS_PER_BUILDING)
+}
+fn covers_pixels(view: &View, spec: &ResourceSpec, pixels_per_building: f64) -> bool {
     if spec.footprint_zoom() < LEAF_ZOOM || spec.instances == 0 {
         return true;
     }
@@ -2931,7 +2950,7 @@ fn dense_enough(view: &View, spec: &ResourceSpec) -> bool {
         .sum::<f64>()
         .abs()
         * 0.5;
-    area >= f64::from(spec.instances) * MIN_PIXELS_PER_BUILDING
+    area >= f64::from(spec.instances) * pixels_per_building
 }
 fn parse_key(key: &str) -> Result<(u32, u32, u32), String> {
     let mut parts = key.split('/');
@@ -3633,6 +3652,22 @@ mod tests {
             &view,
             &spec(Some(13), "12/0/0", near, crowded)
         ));
+        // A loaded chunk stays needed down to half the loading density.
+        let between = (pixels / (MIN_PIXELS_PER_BUILDING * 0.75)) as u32;
+        let speck = (pixels / (KEEP_PIXELS_PER_BUILDING * 0.5)) as u32;
+        assert!(!dense_enough(&view, &spec(None, "13/0/0", near, between)));
+        assert!(dense_enough_to_keep(
+            &view,
+            &spec(None, "13/0/0", near, between)
+        ));
+        assert!(!dense_enough_to_keep(
+            &view,
+            &spec(None, "13/0/0", near, speck)
+        ));
+        assert!(dense_enough_to_keep(
+            &view,
+            &spec(None, "12/0/0", near, speck)
+        ));
         // Coarser ancestors and empty descriptors are never skipped.
         assert!(dense_enough(&view, &spec(None, "12/0/0", near, crowded)));
         assert!(dense_enough(&view, &spec(None, "13/0/0", near, 0)));
@@ -4156,6 +4191,56 @@ mod tests {
             .insert("7/113/50".into(), BudgetNeed { cpu: used, gpu: 0 });
         let pressure = plan(&mut runtime, &shifted_view(1.3));
         assert!(has(&pressure["evictions"]) && !has(&pressure["renderResources"]));
+        runtime.evict_resource(KEY).unwrap();
+    }
+
+    #[test]
+    fn a_zoomed_out_leaf_chunk_gives_its_memory_to_waiting_coarse_chunks() {
+        let mut runtime = KoreaRuntime::new();
+        let mut root: Value =
+            serde_json::from_str(&manifest(vec![stub(7, 112, 50), stub(7, 113, 50)])).unwrap();
+        root["buildingRepresentation"] = json!(FOOTPRINT_REPRESENTATION);
+        runtime.register_manifest_json(&root.to_string()).unwrap();
+        let costs = [30; 200];
+        // A chunk shown from zoom 13 is judged like a leaf chunk.
+        let mut leaf = footprint_page(7, 112, 50, false, &costs);
+        leaf["overview"][0]["detailZoom"] = json!(13);
+        for page in [leaf, footprint_page(7, 113, 50, false, &[])] {
+            runtime.register_node_json(&page.to_string()).unwrap();
+        }
+        ready_node(&mut runtime, "7/112/50");
+        ready_node(&mut runtime, "7/113/50");
+        const KEY: &str = "overview:7/112/50:0";
+        ready_footprint(&mut runtime, KEY, &costs);
+        // An 800 px view `tiles` chunk widths wide, centred on the chunk.
+        let zoomed_out = |tiles: f64| {
+            let tile = 1. / 128.;
+            let (x, y) = (112.5 * tile, 50.5 * tile);
+            let half = tiles * tile / 2.;
+            view(json!([x - half, y - half, x + half, y + half]), 13.)
+        };
+        let has = |list: &Value| list.as_array().unwrap().contains(&json!(KEY));
+        assert!(has(&plan(&mut runtime, &zoomed_out(1.))["renderResources"]));
+        // Zooming out alone never drops a loaded chunk.
+        assert!(has(
+            &plan(&mut runtime, &zoomed_out(16.))["renderResources"]
+        ));
+        let used = runtime.usage().cpu_bytes;
+        runtime.limits.cpu_bytes = used;
+        let waiting = |runtime: &mut KoreaRuntime, tiles: f64| {
+            runtime
+                .budget_needs
+                .insert("7/113/50".into(), BudgetNeed { cpu: used, gpu: 0 });
+            plan(runtime, &zoomed_out(tiles))
+        };
+        // 67 px wide is 22 px² per building: below the loading density but
+        // above the keeping one, so a waiting request cannot take it.
+        let between = waiting(&mut runtime, 12.);
+        assert!(!has(&between["evictions"]) && has(&between["renderResources"]));
+        // At 50 px wide (12.5 px² per building) it gives its memory to the
+        // waiting request.
+        let speck = waiting(&mut runtime, 16.);
+        assert!(has(&speck["evictions"]) && !has(&speck["renderResources"]));
         runtime.evict_resource(KEY).unwrap();
     }
 
