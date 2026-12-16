@@ -58,7 +58,10 @@ impl Default for RuntimeLimits {
             cpu_bytes: 128 * MIB,
             gpu_bytes: 96 * MIB,
             transient_bytes: 32 * MIB,
-            network: 4,
+            // A first view needs about 90 small chunk files plus one node
+            // page per level. Eight transfers keep an HTTP/2 connection busy
+            // while `transient_bytes` still bounds what is in flight.
+            network: 8,
             decode: 1,
             submitted_work: 2_000_000,
         }

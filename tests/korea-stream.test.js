@@ -393,7 +393,7 @@ test('moving outside an active page aborts and evicts it; returning starts a new
 });
 
 test('leaving a reserved multi-bundle group releases siblings that have no browser request or CPU owner',async t=>{
-  const gate=deferred(),h=harness(t,{subwayCount:6,payloadDownload:()=>gate.promise});
+  const gate=deferred(),h=harness(t,{subwayCount:10,payloadDownload:()=>gate.promise});
   h.stream.update({...h.data.view,subway:true});
   const initial=h.stream.stats.plan;
   const queued=h.data.manifest.subway.map(bundle=>bundle.key).filter(key=>!initial.requests.some(request=>request.key===key));

@@ -62,7 +62,7 @@ function assertState(){
   assert.ok(u.cpuBytes+u.reservedCpuBytes<=128*1048576,'CPU reservations remain bounded');
   assert.ok(u.gpuBytes+u.reservedGpuBytes<=96*1048576,'GPU reservations remain bounded');
   assert.ok(u.transientBytes<=32*1048576,'decode/transfer peak remains bounded');
-  assert.ok(u.network<=4&&u.decode<=1,'network and decode concurrency remain bounded');
+  assert.ok(u.network<=8&&u.decode<=1,'network and decode concurrency remain bounded');
   assert.ok(stream.stats.admission?.submittedWork<=2_000_000,'actual vertex/index work remains bounded');
   // Tile arithmetic here independently verifies the Rust selector output.
   const nodes=stream.stats.plan.renderNodes.map(key=>{
