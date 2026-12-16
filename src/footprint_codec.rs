@@ -64,8 +64,6 @@ pub struct BuiltChunk {
 /// The source mesh's feature record. Parsed from JSON, its array may hold up
 /// to twice as many slots as buildings.
 pub const RESIDENT_SOURCE_FEATURE_BYTES: usize = 64;
-/// The anchored mesh's picking record.
-pub const RESIDENT_PICKING_FEATURE_BYTES: usize = 104;
 /// The runtime's selection candidate.
 pub const RESIDENT_CANDIDATE_BYTES: usize = 224;
 /// The click details the browser keeps: ID, text offset, ID string header.
@@ -73,12 +71,12 @@ pub const RESIDENT_DETAIL_BYTES: usize = 40;
 
 /// Upper bound on the CPU memory one decoded footprint chunk keeps, which
 /// is what its descriptor reserves. The browser keeps the source mesh (16-byte
-/// vertices), its anchored copy (28-byte vertices), u32 indices for both, the
-/// per-building records above, and strings: IDs, names and sources taken from
-/// the metadata text, as UTF-16 in the browser (two bytes per UTF-8 byte at
-/// most) plus one UTF-8 ID copy in the runtime. Each building's metadata also
-/// holds its bounds and ranges, longer than half an ID, so twice the metadata
-/// length bounds the strings.
+/// vertices, u32 indices), the per-building records above, and strings: IDs,
+/// names and sources taken from the metadata text, as UTF-16 in the browser
+/// (two bytes per UTF-8 byte at most) plus one UTF-8 ID copy in the runtime.
+/// Each building's metadata also holds its bounds and ranges, longer than half
+/// an ID, so twice the metadata length bounds the strings. The anchored mesh
+/// drawn from the source is not kept: see [`MAX_ANCHORED_CPU_BYTES`].
 pub fn resident_cpu_bytes(
     vertices: usize,
     indices: usize,
@@ -86,19 +84,29 @@ pub fn resident_cpu_bytes(
     metadata_bytes: usize,
 ) -> usize {
     const SOURCE_VERTEX: usize = 16;
-    const ANCHORED_VERTEX: usize = 28;
     // Struct headers and empty-array slack for small chunks.
     const FIXED: usize = 4096;
-    vertices * (SOURCE_VERTEX + ANCHORED_VERTEX)
-        + indices * 4 * 2
+    vertices * SOURCE_VERTEX
+        + indices * 4
         + buildings
-            * (2 * RESIDENT_SOURCE_FEATURE_BYTES
-                + RESIDENT_PICKING_FEATURE_BYTES
-                + RESIDENT_CANDIDATE_BYTES
-                + RESIDENT_DETAIL_BYTES)
+            * (2 * RESIDENT_SOURCE_FEATURE_BYTES + RESIDENT_CANDIDATE_BYTES + RESIDENT_DETAIL_BYTES)
         + metadata_bytes * 2
         + FIXED
 }
+
+/// Footprint geometry one chunk can hold, as packed 28-byte vertices plus u32
+/// indices. The browser refuses a larger source mesh.
+pub const MAX_FOOTPRINT_GEOMETRY_BYTES: usize = 4 * 1024 * 1024;
+/// Buildings one footprint chunk can hold.
+pub const MAX_FOOTPRINT_BUILDINGS: usize = 1024;
+/// An anchored mesh's per-building picking record, as a 64-bit size.
+pub const PICKING_FEATURE_BYTES: usize = 104;
+/// Upper bound on one anchored footprint mesh. It holds a subset of its
+/// source's packed vertices and indices, one picking record per building and a
+/// header. The browser builds one at a time, uploads it and frees it, so the
+/// runtime charges this once beside the shared anchoring workspace.
+pub const MAX_ANCHORED_CPU_BYTES: usize =
+    MAX_FOOTPRINT_GEOMETRY_BYTES + MAX_FOOTPRINT_BUILDINGS * PICKING_FEATURE_BYTES + 4096;
 
 fn put(out: &mut Vec<u8>, mut v: u64) {
     while v >= 0x80 {

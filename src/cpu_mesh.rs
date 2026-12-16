@@ -367,6 +367,11 @@ impl CpuMesh {
 }
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
 impl CpuMesh {
+    /// The identity a renderer layer records on upload. Picking answers only
+    /// for the mesh with this identity.
+    pub fn layer_resource(&self) -> f64 {
+        self.resource as f64
+    }
     pub fn vertex_count(&self) -> usize {
         self.vertices.len()
     }
@@ -481,6 +486,15 @@ impl CpuMesh {
     pub fn resource_id(&self) -> u64 {
         self.resource
     }
+    /// Take the identity of an earlier mesh that had the same contents.
+    pub(crate) fn adopt_resource(&mut self, resource: f64) -> Result<(), String> {
+        let issued = NEXT_RESOURCE.load(std::sync::atomic::Ordering::Relaxed);
+        if !(resource >= 1. && resource < issued as f64 && resource.fract() == 0.) {
+            return Err("Unknown mesh identity".into());
+        }
+        self.resource = resource as u64;
+        Ok(())
+    }
 
     /// Nearest depth written by a mesh at a screen point, including
     /// transparent terrain skirts. Match the submitted vertex/index limit.
@@ -573,46 +587,59 @@ impl Feature {
         }
     }
     fn project(&mut self, m: &[f32], viewport: [f64; 2]) {
-        let mut b = [
-            f64::INFINITY,
-            f64::INFINITY,
-            f64::NEG_INFINITY,
-            f64::NEG_INFINITY,
-        ];
-        for corner in 0..8 {
-            let p = std::array::from_fn(|i| {
-                self.bounds[if corner & (1 << i) == 0 { i } else { i + 3 }] as f64
-            });
-            let clip = transform(p, m);
-            if clip[3] < MIN_W || !clip.iter().all(|v| v.is_finite()) {
-                self.screen = [
-                    f64::NEG_INFINITY,
-                    f64::NEG_INFINITY,
-                    f64::INFINITY,
-                    f64::INFINITY,
-                ];
-                return;
-            }
-            let px = (clip[0] / clip[3] + 1.) * viewport[0] / 2.;
-            let py = (1. - clip[1] / clip[3]) * viewport[1] / 2.;
-            if !px.is_finite() || !py.is_finite() {
-                self.screen = [
-                    f64::NEG_INFINITY,
-                    f64::NEG_INFINITY,
-                    f64::INFINITY,
-                    f64::INFINITY,
-                ];
-                return;
-            }
-            b[0] = b[0].min(px);
-            b[1] = b[1].min(py);
-            b[2] = b[2].max(px);
-            b[3] = b[3].max(py);
-        }
-        let px = (b[2] - b[0]).max(1.) * 1e-6 + b[0].abs().max(b[2].abs()) * 1e-9;
-        let py = (b[3] - b[1]).max(1.) * 1e-6 + b[1].abs().max(b[3].abs()) * 1e-9;
-        self.screen = [b[0] - px, b[1] - py, b[2] + px, b[3] + py];
+        self.screen = screen_rect(self.bounds, m, viewport);
     }
+}
+/// The screen rectangle a box `[min xyz, max xyz]` covers, padded for
+/// rounding; the whole plane when a corner is behind the camera.
+fn screen_rect(bounds: [f32; 6], m: &[f32], viewport: [f64; 2]) -> [f64; 4] {
+    const EVERYWHERE: [f64; 4] = [
+        f64::NEG_INFINITY,
+        f64::NEG_INFINITY,
+        f64::INFINITY,
+        f64::INFINITY,
+    ];
+    let mut b = [
+        f64::INFINITY,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::NEG_INFINITY,
+    ];
+    for corner in 0..8 {
+        let p =
+            std::array::from_fn(|i| bounds[if corner & (1 << i) == 0 { i } else { i + 3 }] as f64);
+        let clip = transform(p, m);
+        if clip[3] < MIN_W || !clip.iter().all(|v| v.is_finite()) {
+            return EVERYWHERE;
+        }
+        let px = (clip[0] / clip[3] + 1.) * viewport[0] / 2.;
+        let py = (1. - clip[1] / clip[3]) * viewport[1] / 2.;
+        if !px.is_finite() || !py.is_finite() {
+            return EVERYWHERE;
+        }
+        b[0] = b[0].min(px);
+        b[1] = b[1].min(py);
+        b[2] = b[2].max(px);
+        b[3] = b[3].max(py);
+    }
+    let px = (b[2] - b[0]).max(1.) * 1e-6 + b[0].abs().max(b[2].abs()) * 1e-9;
+    let py = (b[3] - b[1]).max(1.) * 1e-6 + b[1].abs().max(b[3].abs()) * 1e-9;
+    [b[0] - px, b[1] - py, b[2] + px, b[3] + py]
+}
+/// Whether a box drawn with `matrix` can cover a screen point. Conservative:
+/// a box partly behind the camera covers every point.
+#[cfg(any(test, target_arch = "wasm32"))]
+pub(crate) fn bounds_may_cover(
+    bounds: Bounds,
+    matrix: &[f32],
+    point: [f64; 2],
+    viewport: [f64; 2],
+) -> bool {
+    if !valid_pick_query(matrix, point, viewport) {
+        return false;
+    }
+    let b = screen_rect(bounds.extents(), matrix, viewport);
+    point[0] >= b[0] && point[1] >= b[1] && point[0] <= b[2] && point[1] <= b[3]
 }
 struct Picker {
     features: Vec<Feature>,
@@ -860,6 +887,35 @@ fn screen_depth(a: [f64; 3], b: [f64; 3], c: [f64; 3], p: [f64; 2]) -> Option<f6
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_box_covers_only_points_inside_its_projection() {
+        let box_ = Bounds::from_extents([-0.2, -0.2, 0.2], [0.2, 0.2, 0.4]);
+        let viewport = [800., 800.];
+        assert!(bounds_may_cover(box_, &CAMERA, [400., 400.], viewport));
+        assert!(bounds_may_cover(box_, &CAMERA, [330., 470.], viewport));
+        assert!(!bounds_may_cover(box_, &CAMERA, [100., 400.], viewport));
+        assert!(!bounds_may_cover(box_, &CAMERA, [400., 700.], viewport));
+        // A corner behind the camera: keep the layer as a candidate.
+        let mut behind = CAMERA;
+        behind[15] = 0.;
+        assert!(bounds_may_cover(box_, &behind, [100., 400.], viewport));
+    }
+    #[test]
+    fn the_largest_footprint_mesh_fits_the_shared_anchoring_slot() {
+        use crate::footprint_codec::{
+            MAX_ANCHORED_CPU_BYTES, MAX_FOOTPRINT_BUILDINGS, MAX_FOOTPRINT_GEOMETRY_BYTES,
+            PICKING_FEATURE_BYTES,
+        };
+        assert!(std::mem::size_of::<Feature>() <= PICKING_FEATURE_BYTES);
+        // Anchoring keeps a subset of the packed source geometry, which the
+        // source mesh caps; vertices are the larger part of that geometry.
+        let largest = CpuMesh::contiguous_footprint_bytes(
+            MAX_FOOTPRINT_GEOMETRY_BYTES / STRIDE,
+            0,
+            MAX_FOOTPRINT_BUILDINGS,
+        );
+        assert!(largest <= MAX_ANCHORED_CPU_BYTES);
+    }
     fn triangle(id: f32, z: f32) -> Vec<f32> {
         [-0.2, 0.2, z, -0.2, -0.2, z, 0.2, -0.2, z]
             .chunks_exact(3)

@@ -142,7 +142,8 @@ function fakeRenderer() {
     update_cpu_footprints(id,owner,_opacity,maxVertices,maxIndices){
       events.push(['footprint',id,owner.vertex_count(),owner.index_count(),owner.cpu_bytes()]);
       assert.ok(owner.byte_length()<=maxVertices+maxIndices,'admitted geometry is bounded by its immutable source');
-      if(owner.vertex_count())layers.set(id,{...layers.get(id),owner});else layers.delete(id);
+      // Like the WebGPU renderer, remember which mesh was uploaded, not the mesh.
+      if(owner.vertex_count())layers.set(id,{...layers.get(id),resource:owner.layer_resource()});else layers.delete(id);
     },
     update_cpu_instances_v2(){assert.fail('original polygon mode must never render a bounding box');},
     remove_layer(id){events.push(['remove',id]);layers.delete(id);},
@@ -151,8 +152,10 @@ function fakeRenderer() {
     set_layer_opacity(id){has(id);},set_layer_occluder(id,value){has(id);layers.get(id).occluder=value;},set_layer_surface_style(id){has(id);},
     set_layer_selected_features(id,ids){has(id);events.push(['selected',id,Array.from(ids)]);},
     pick_occluder_depth(){return undefined;},
+    layer_may_pick(id){return Boolean(layers.get(id)?.visible);},
     pick_layer_cpu(id,owner,x,y,width,height){
       const layer=layers.get(id);if(!layer?.visible)return new Float64Array();
+      if(layer.resource!==undefined&&layer.resource!==owner.layer_resource())return new Float64Array();
       const m=view.matrix,[ox,oz]=layer.origin,result=new Float32Array(16);
       for(let row=0;row<4;row++){
         result[row]=m[row];result[4+row]=m[8+row];result[8+row]=m[4+row];
@@ -160,13 +163,13 @@ function fakeRenderer() {
       }
       // The SDK matrix is OpenGL clip space; native CpuMesh uses WebGPU depth.
       for(let col=0;col<4;col++)result[col*4+2]=(result[col*4+2]+result[col*4+3])*.5;
-      return owner.pick(result,x,y,width,height);
+      return this.lastPick=owner.pick(result,x,y,width,height);
     }
   };
 }
 
 function harness(t,options={}) {
-  const data=fixture(options),owners=[],compacts=[],downloads=[],errors=[],calls=[],changes=[];
+  const data=fixture(options),owners=[],compacts=[],picks=[],downloads=[],errors=[],calls=[],changes=[];
   const runtimeOwner=new native.KoreaRuntime(),atlasOwner=new native.GroundAtlas();
   runtimeOwner.register_manifest_json(JSON.stringify(data.manifest));
   const runtime=new Proxy(runtimeOwner,{get(target,key){const value=target[key];return typeof value==='function'?
@@ -182,7 +185,9 @@ function harness(t,options={}) {
   const atlas={insert(...args){return atlasOwner.insert(...args);},remove(...args){return atlasOwner.remove(...args);},
     set_active(...args){return atlasOwner.set_active(...args);},generation(){return atlasOwner.generation();},
     set_terrain_enabled(value){atlasOwner.set_terrain_enabled(value);},
-    anchor_footprints(...args){return track(atlasOwner.anchor_footprints(...args),'anchored footprint',compacts);}};
+    anchor_footprints(...args){return track(atlasOwner.anchor_footprints(...args),'anchored footprint',compacts);},
+    anchor_generation(){return atlasOwner.anchor_generation();},
+    reanchor_footprints(...args){return track(atlasOwner.reanchor_footprints(...args),'picking footprint',picks);}};
   const direct={async fetchPageBytes(_base,path,signal){signal.throwIfAborted();downloads.push(path);return data.files.get(path).raw.slice();},
     async fetchCompressed(_base,descriptor,signal){signal.throwIfAborted();validateDescriptor(descriptor);downloads.push(descriptor.url);return data.files.get(descriptor.url).compressed.slice();},decodePayload};
   const transport=options.wrapTransport?.(direct)??direct;
@@ -215,7 +220,7 @@ function harness(t,options={}) {
     assert.ok(usage.cpuBytes+usage.reservedCpuBytes<=128*MIB);assert.ok(usage.gpuBytes+usage.reservedGpuBytes<=96*MIB);
     assert.ok(usage.transientBytes<=32*MIB);return usage;
   }
-  return {data,stream,runtime:runtimeOwner,atlas:atlasOwner,owners,compacts,downloads,errors,calls,changes,until,load,update,recover,assertBudget,get renderer(){return renderer;}};
+  return {data,stream,runtime:runtimeOwner,atlas:atlasOwner,owners,compacts,picks,downloads,errors,calls,changes,until,load,update,recover,assertBudget,get renderer(){return renderer;}};
 }
 
 test('roof and full LOD retain the original L silhouette and never issue instance-box rendering',async t=>{
@@ -261,9 +266,12 @@ test('terrain starts off and toggling it moves the building base without changin
   assert.ok(h.downloads.every(path=>!path.startsWith('terrain/')),'flat startup loads buildings without terrain');
   const terrain=()=>h.renderer.layers.get(100);
   function roofDepth(){
-    const [id,layer]=[...h.renderer.layers].find(([id])=>id>=1000000);
+    const [,layer]=[...h.renderer.layers].find(([id])=>id>=1000000);
     assert.equal(layer.visible,true);
-    const [feature,depth]=h.renderer.pick_layer_cpu(id,layer.owner,380,420,800,800);
+    // The stream rebuilds the freed mesh it drew; read the renderer's answer.
+    h.renderer.lastPick=null;
+    assert.equal(h.stream.pick(380,420,800,800)[0]?.globalId,'way/12345');
+    const [feature,depth]=h.renderer.lastPick;
     assert.equal(feature,1);
     return depth;
   }
@@ -306,14 +314,14 @@ for(const edge of [false,true])test(edge?'a terrain tile sharing a footprint bou
   await h.load(inside);
   assert.deepEqual(tiles(),[terrainKey]);
   assert.equal(terrainUploads(),1);
-  const compact=h.compacts.at(-1);
+  const anchored=h.compacts.length;
   const initialUploads=footprintUploads();
 
   h.update(pan);
   await h.until(()=>h.stream.stats.pending===0&&tiles().includes(neighborTerrain),'neighbor uploads');
   assert.equal(terrainUploads(),2,'the retained terrain stays in the same GPU buffer');
   assert.equal(footprintUploads(),initialUploads+Number(edge));
-  assert.equal(compact.freed,Number(edge),'an unrelated terrain tile must not invalidate the original compact');
+  assert.equal(h.compacts.length,anchored+Number(edge),'an unrelated terrain tile must not re-anchor the footprint');
   assert.equal(h.stream.pick(380,420,800,800)[0]?.globalId,'way/12345');
 
   h.update(inside);
@@ -328,32 +336,34 @@ for(const edge of [false,true])test(edge?'a terrain tile sharing a footprint bou
   assert.deepEqual(h.errors,[]);
 });
 
-test('a resident footprint leaving the screen reuses one hidden compact without counting or picking it',async t=>{
+test('a resident footprint leaving the screen keeps its upload without counting, picking or re-anchoring it',async t=>{
   const h=harness(t);await h.load();
-  const {view,overviewKey}=h.data,compact=h.compacts.at(-1),uploads=h.renderer.events.filter(e=>e[0]==='footprint').length;
+  const {view,overviewKey}=h.data,anchored=h.compacts.length,uploads=h.renderer.events.filter(e=>e[0]==='footprint').length;
+  assert.ok(h.compacts.every(c=>c.freed===1),'the anchored mesh is freed once uploaded');
   const away={...view,matrix:[...view.matrix]};away.matrix[12]+=3;
   for(let i=0;i<10;i++){
     h.update(away);
     assert.ok(h.stream.stats.plan.renderResources.includes(overviewKey));
     assert.equal(h.stream.stats.overviewCount+h.stream.stats.detailCount,0);
     assert.deepEqual(h.stream.pick(380,420,800,800),[]);
-    assert.equal(compact.freed,0);
     h.update(view);
     assert.equal(h.stream.stats.overviewCount,1);
     assert.equal(h.stream.pick(380,420,800,800)[0]?.globalId,'way/12345');
   }
   assert.equal(h.renderer.events.filter(e=>e[0]==='footprint').length,uploads);
-  assert.equal(h.compacts.at(-1),compact);
+  assert.equal(h.compacts.length,anchored);
+  assert.ok(h.picks.length>0&&h.picks.every(c=>c.freed===1),'each click-time rebuild is freed');
   h.assertBudget();
   h.update(away);
   h.update({...away,buildings:false});
-  assert.equal(compact.freed,1,'disabled buildings release even a hidden compact');
+  h.update(view);
+  assert.equal(h.compacts.length,anchored+1,'disabled buildings drop the hidden admission');
   assert.deepEqual(h.errors,[]);
 });
 
 test('a shape just beside the screen stays drawn and uncounted, so panning back rebuilds nothing',async t=>{
   const h=harness(t);await h.load();
-  const {view}=h.data,compact=h.compacts.at(-1),uploads=h.renderer.events.filter(e=>e[0]==='footprint').length;
+  const {view}=h.data,anchored=h.compacts.length,uploads=h.renderer.events.filter(e=>e[0]==='footprint').length;
   // The L now sits 5% of a screen width past the right edge.
   const beside={...view,matrix:[...view.matrix]};beside.matrix[12]+=1.2;
   const layer=()=>[...h.renderer.layers].find(([id])=>id>=1000000)?.[1];
@@ -366,8 +376,7 @@ test('a shape just beside the screen stays drawn and uncounted, so panning back 
     assert.equal(h.stream.stats.overviewCount,1);
   }
   assert.equal(h.renderer.events.filter(e=>e[0]==='footprint').length,uploads,'no re-upload');
-  assert.equal(h.compacts.at(-1),compact,'no re-anchoring');
-  assert.equal(compact.freed,0);
+  assert.equal(h.compacts.length,anchored,'no re-anchoring');
   h.assertBudget();
   assert.deepEqual(h.errors,[]);
 });

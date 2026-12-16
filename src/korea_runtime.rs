@@ -566,11 +566,21 @@ impl KoreaRuntime {
             + manifest.building_representation.capacity() as u64
             + keys.len() as u64 * 96
             + subway_specs.iter().map(spec_bytes).sum::<u64>();
-        self.check_owned_addition(bytes.saturating_add(manifest.footprint_workspace_bytes))?;
+        // The browser anchors one footprint chunk at a time and frees the
+        // anchored mesh after upload (or after a click picks against it), so
+        // one bounded mesh is charged here instead of one per resident chunk.
+        let workspace = if manifest.building_representation == FOOTPRINT_REPRESENTATION {
+            manifest
+                .footprint_workspace_bytes
+                .saturating_add(crate::footprint_codec::MAX_ANCHORED_CPU_BYTES as u64)
+        } else {
+            0
+        };
+        self.check_owned_addition(bytes.saturating_add(workspace))?;
         self.catalog_bytes += bytes;
         self.dataset_id = manifest.dataset_id;
         self.building_representation = manifest.building_representation;
-        self.footprint_workspace_bytes = manifest.footprint_workspace_bytes;
+        self.footprint_workspace_bytes = workspace;
         self.roots = manifest.roots.iter().map(|s| s.key.clone()).collect();
         for stub in manifest.roots {
             self.stubs.insert(stub.key.clone(), stub);
@@ -3095,7 +3105,14 @@ fn validate_node(node: &NodePage) -> Result<(), String> {
                 || !o.index_count.is_multiple_of(3)
                 || o.work != o.index_count as u64
                 || o.gpu_bytes < geometry
-                || o.cpu_bytes < geometry + instance_bytes
+                // At least the source mesh and per-building records it keeps.
+                || o.cpu_bytes
+                    < crate::footprint_codec::resident_cpu_bytes(
+                        o.vertex_count as usize,
+                        o.index_count as usize,
+                        o.instance_count as usize,
+                        0,
+                    ) as u64
             {
                 return Err("Invalid compact outline payload contract".into());
             }
@@ -4160,7 +4177,7 @@ mod tests {
         let s = stub(7, 112, 50);
         let mut root: Value = serde_json::from_str(&manifest(vec![s])).unwrap();
         root["buildingRepresentation"] = json!(FOOTPRINT_REPRESENTATION);
-        let page = |keep_mesh: bool| {
+        let page_with = |keep_mesh: bool, cpu: Option<u64>| {
             let mut n = footprint_page(7, 112, 50, false, &[30, 60]);
             let overview = n["overview"][0].as_object_mut().unwrap();
             for role in ["mesh", "indices", "instances", "metadata"] {
@@ -4169,8 +4186,12 @@ mod tests {
                 }
             }
             overview.insert("outlines".into(), payload_value("/outlines", 512));
+            if let Some(cpu) = cpu {
+                overview.insert("cpuBytes".into(), json!(cpu));
+            }
             n.to_string()
         };
+        let page = |keep_mesh: bool| page_with(keep_mesh, None);
         let mut runtime = KoreaRuntime::new();
         runtime.register_manifest_json(&root.to_string()).unwrap();
         runtime.register_node_json(&page(false)).unwrap();
@@ -4182,6 +4203,16 @@ mod tests {
         let mut runtime = KoreaRuntime::new();
         runtime.register_manifest_json(&root.to_string()).unwrap();
         assert!(runtime.register_node_json(&page(true)).is_err());
+
+        // A reservation must at least cover the source mesh and the records
+        // each building keeps.
+        let floor = crate::footprint_codec::resident_cpu_bytes(40, 90, 2, 0) as u64;
+        for (cpu, accepted) in [(floor, true), (floor - 1, false)] {
+            let mut runtime = KoreaRuntime::new();
+            runtime.register_manifest_json(&root.to_string()).unwrap();
+            let registered = runtime.register_node_json(&page_with(false, Some(cpu)));
+            assert_eq!(registered.is_ok(), accepted, "{cpu}");
+        }
     }
 
     /// The view of tile 7/112/50 moved east by `shift` tile widths.
@@ -4443,7 +4474,9 @@ mod tests {
         let candidates = buildings.len() * std::mem::size_of::<Candidate>()
             + buildings.iter().map(|b| b.global_id.len()).sum::<usize>()
             + 128;
-        let kept = owner.cpu_bytes() + owner.anchored_cpu_limit() + details + candidates;
+        // The anchored mesh is built, uploaded and freed: one shared slot.
+        assert!(owner.anchored_cpu_limit() <= footprint_codec::MAX_ANCHORED_CPU_BYTES);
+        let kept = owner.cpu_bytes() + details + candidates;
         let reserved = footprint_codec::resident_cpu_bytes(
             built.vertices.len() / 28,
             built.indices.len(),
@@ -5034,13 +5067,15 @@ mod tests {
         let mut runtime = KoreaRuntime::new();
         runtime.register_manifest_json(&root.to_string()).unwrap();
         let initial = runtime.usage();
-        assert_eq!(initial.workspace_bytes, 8 * MIB);
-        assert_eq!(initial.cpu_bytes, initial.catalog_bytes + 8 * MIB);
+        // Scratch plus the one anchored mesh the browser holds at a time.
+        let workspace = 8 * MIB + crate::footprint_codec::MAX_ANCHORED_CPU_BYTES as u64;
+        assert_eq!(initial.workspace_bytes, workspace);
+        assert_eq!(initial.cpu_bytes, initial.catalog_bytes + workspace);
         let n = footprint_page(7, 112, 50, false, &[30]);
         runtime.register_node_json(&n.to_string()).unwrap();
-        assert_eq!(runtime.usage().workspace_bytes, 8 * MIB);
+        assert_eq!(runtime.usage().workspace_bytes, workspace);
         let mut tight = KoreaRuntime::with_limits(RuntimeLimits {
-            cpu_bytes: 8 * MIB,
+            cpu_bytes: workspace,
             ..RuntimeLimits::default()
         });
         assert!(tight.register_manifest_json(&root.to_string()).is_err());

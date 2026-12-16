@@ -86,6 +86,38 @@ impl GroundAtlas {
             [origin_x, origin_z],
         )
     }
+    /// Rebuild a footprint mesh the browser uploaded and then freed, so a click
+    /// can pick against it. Anchoring is deterministic: the same owner,
+    /// admission, roof flags, origin and ground generation give the same
+    /// geometry. The caller passes those inputs, and the uploaded mesh's
+    /// `layer_resource`, which the rebuilt mesh takes.
+    #[allow(clippy::too_many_arguments)]
+    pub fn reanchor_footprints(
+        &self,
+        owner: &crate::FootprintMesh,
+        admitted: Vec<u32>,
+        roof_only: Vec<u8>,
+        origin_x: f64,
+        origin_z: f64,
+        generation: f64,
+        layer_resource: f64,
+    ) -> Result<crate::CpuMesh, String> {
+        if generation != self.anchor_generation() {
+            return Err("Ground changed since the footprint mesh was uploaded".into());
+        }
+        let mut mesh = self.anchor_footprints(owner, admitted, roof_only, origin_x, origin_z)?;
+        mesh.adopt_resource(layer_resource)?;
+        Ok(mesh)
+    }
+    /// The ground state anchoring sees: the sampling generation, or -1 while
+    /// terrain is off and footprints stand on flat ground.
+    pub fn anchor_generation(&self) -> f64 {
+        if self.terrain_enabled {
+            f64::from(self.generation)
+        } else {
+            -1.
+        }
+    }
     #[cfg_attr(target_arch = "wasm32", wasm_bindgen(constructor))]
     pub fn new() -> Self {
         Self {

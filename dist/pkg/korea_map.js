@@ -265,6 +265,15 @@ export class CpuMesh {
         return ret >>> 0;
     }
     /**
+     * The identity a renderer layer records on upload. Picking answers only
+     * for the mesh with this identity.
+     * @returns {number}
+     */
+    layer_resource() {
+        const ret = wasm.cpumesh_layer_resource(this.__wbg_ptr);
+        return ret;
+    }
+    /**
      * @returns {number}
      */
     length() {
@@ -438,6 +447,15 @@ export class GroundAtlas {
         return CpuMesh.__wrap(ret[0]);
     }
     /**
+     * The ground state anchoring sees: the sampling generation, or -1 while
+     * terrain is off and footprints stand on flat ground.
+     * @returns {number}
+     */
+    anchor_generation() {
+        const ret = wasm.groundatlas_anchor_generation(this.__wbg_ptr);
+        return ret;
+    }
+    /**
      * The visible terrain supplies the ground Y for each corner. In flat mode
      * the floor is zero and the roof uses the building's physical thickness.
      * @param {CpuInstancesV2} owner
@@ -503,6 +521,33 @@ export class GroundAtlas {
         this.__wbg_ptr = ret;
         GroundAtlasFinalization.register(this, this.__wbg_ptr, this);
         return this;
+    }
+    /**
+     * Rebuild a footprint mesh the browser uploaded and then freed, so a click
+     * can pick against it. Anchoring is deterministic: the same owner,
+     * admission, roof flags, origin and ground generation give the same
+     * geometry. The caller passes those inputs, and the uploaded mesh's
+     * `layer_resource`, which the rebuilt mesh takes.
+     * @param {FootprintMesh} owner
+     * @param {Uint32Array} admitted
+     * @param {Uint8Array} roof_only
+     * @param {number} origin_x
+     * @param {number} origin_z
+     * @param {number} generation
+     * @param {number} layer_resource
+     * @returns {CpuMesh}
+     */
+    reanchor_footprints(owner, admitted, roof_only, origin_x, origin_z, generation, layer_resource) {
+        _assertClass(owner, FootprintMesh);
+        const ptr0 = passArray32ToWasm0(admitted, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ptr1 = passArray8ToWasm0(roof_only, wasm.__wbindgen_malloc);
+        const len1 = WASM_VECTOR_LEN;
+        const ret = wasm.groundatlas_reanchor_footprints(this.__wbg_ptr, owner.__wbg_ptr, ptr0, len0, ptr1, len1, origin_x, origin_z, generation, layer_resource);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        return CpuMesh.__wrap(ret[0]);
     }
     /**
      * @param {string} key
@@ -1005,6 +1050,21 @@ export class MapRenderer {
      */
     is_device_lost() {
         const ret = wasm.maprenderer_is_device_lost(this.__wbg_ptr);
+        return ret !== 0;
+    }
+    /**
+     * Whether a CPU pick at this point could hit the layer: its uploaded
+     * bounds, drawn with the last presented transform, cover the point. Lets
+     * the caller skip rebuilding a freed picking mesh for layers elsewhere.
+     * @param {number} id
+     * @param {number} x
+     * @param {number} y
+     * @param {number} width
+     * @param {number} height
+     * @returns {boolean}
+     */
+    layer_may_pick(id, x, y, width, height) {
+        const ret = wasm.maprenderer_layer_may_pick(this.__wbg_ptr, id, x, y, width, height);
         return ret !== 0;
     }
     /**
@@ -2624,12 +2684,12 @@ function __wbg_get_imports() {
         },
         __wbindgen_generic_0000000000000004: function(arg0, arg1) {
             // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [NamedExternref("any")], shim_idx: 156, ret: Result(Unit), inner_ret: Some(Result(Unit)) }, mutable: true }) -> Externref`.
-            const ret = makeMutClosure(arg0, arg1, wasm_bindgen__convert__closures_____invoke__h42ce7dfe5b11e720_119);
+            const ret = makeMutClosure(arg0, arg1, wasm_bindgen__convert__closures_____invoke__h42ce7dfe5b11e720_123);
             return ret;
         },
         __wbindgen_generic_0000000000000005: function(arg0, arg1) {
             // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [NamedExternref("undefined")], shim_idx: 156, ret: Result(Unit), inner_ret: Some(Result(Unit)) }, mutable: true }) -> Externref`.
-            const ret = makeMutClosure(arg0, arg1, wasm_bindgen__convert__closures_____invoke__h42ce7dfe5b11e720_120);
+            const ret = makeMutClosure(arg0, arg1, wasm_bindgen__convert__closures_____invoke__h42ce7dfe5b11e720_124);
             return ret;
         },
         __wbindgen_generic_0000000000000006: function(arg0) {
@@ -2681,15 +2741,15 @@ function wasm_bindgen__convert__closures_____invoke__h42ce7dfe5b11e720(arg0, arg
     }
 }
 
-function wasm_bindgen__convert__closures_____invoke__h42ce7dfe5b11e720_119(arg0, arg1, arg2) {
-    const ret = wasm.wasm_bindgen__convert__closures_____invoke__h42ce7dfe5b11e720_119(arg0, arg1, arg2);
+function wasm_bindgen__convert__closures_____invoke__h42ce7dfe5b11e720_123(arg0, arg1, arg2) {
+    const ret = wasm.wasm_bindgen__convert__closures_____invoke__h42ce7dfe5b11e720_123(arg0, arg1, arg2);
     if (ret[1]) {
         throw takeFromExternrefTable0(ret[0]);
     }
 }
 
-function wasm_bindgen__convert__closures_____invoke__h42ce7dfe5b11e720_120(arg0, arg1, arg2) {
-    const ret = wasm.wasm_bindgen__convert__closures_____invoke__h42ce7dfe5b11e720_120(arg0, arg1, arg2);
+function wasm_bindgen__convert__closures_____invoke__h42ce7dfe5b11e720_124(arg0, arg1, arg2) {
+    const ret = wasm.wasm_bindgen__convert__closures_____invoke__h42ce7dfe5b11e720_124(arg0, arg1, arg2);
     if (ret[1]) {
         throw takeFromExternrefTable0(ret[0]);
     }

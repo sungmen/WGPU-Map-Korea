@@ -77,7 +77,7 @@ export function createNationalStream({module,runtime,atlas,base,onChange=()=>{},
     if(resource.terrain)terrainCacheRevision++;
     if(resource.installedRenderer===renderer)removeLayer(renderer,resource.gpuId);
     try{atlas.remove(resource.key);}finally{
-      try{resource.compact?.free();}finally{try{resource.owner.free();}finally{runtime.unregister_candidates(resource.key);}}
+      try{resource.owner.free();}finally{runtime.unregister_candidates(resource.key);}
     }
   }
   function syncLayerSelection(resource,fresh=false) {
@@ -271,21 +271,20 @@ export function createNationalStream({module,runtime,atlas,base,onChange=()=>{},
         }
         const ownerBytes=owner.cpu_bytes(),metadataBytes=decoded.metadata?.byteLength??0;
         // Native candidate strings/catalogs are charged separately by Rust.
-        const resource={key:request.key,kind:request.kind,gpuId:nextId[request.kind]++,origin:request.origin,bounds:request.bounds,owner,metadata,terrain,footprint,compact:null,
-          ownerBytes,compactBytes:0,cpuBytes:ownerBytes+groundBytes+metadataBytes*2,
+        const resource={key:request.key,kind:request.kind,gpuId:nextId[request.kind]++,origin:request.origin,bounds:request.bounds,owner,metadata,terrain,footprint,layerResource:null,
+          ownerBytes,cpuBytes:ownerBytes+groundBytes+metadataBytes*2,
           gpuBytes:request.gpuBytes,maxInstanceBytes:decoded.instances?.byteLength??0,
           maxVertexBytes:decoded.mesh?.byteLength??0,maxIndexBytes:decoded.indices?.byteLength??0,
           minHeights:request.kind==='overview'&&!footprint?new Float64Array(metadata.buildings.map(b=>b.minHeight??0)):null,
           roofHeights:request.kind==='overview'&&!footprint?new Float64Array(metadata.buildings.map(b=>b.renderHeight)):null,
           admitted:null,visibleCount:0,screenCount:0,screenRoofCount:0,installedRenderer:null};
         resource.cpuBytes+=(resource.minHeights?.byteLength??0)+(resource.roofHeights?.byteLength??0);
-        // Source + worst-case compact picking mesh stay resident. One shared
-        // workspace in the manifest covers serial anchor scratch, rather than
-        // reserving that temporary peak again for every cached chunk.
+        // Only the source mesh stays resident. The anchored mesh drawn from it
+        // is freed after upload; the runtime charges one shared slot for it.
         if(footprint){
           resource.footprintDetails=footprintDetails(metadata.buildings);
           resource.metadata=null;
-          resource.cpuBytes=ownerBytes+owner.anchored_cpu_limit()+resource.footprintDetails.bytes;
+          resource.cpuBytes=ownerBytes+resource.footprintDetails.bytes;
         }
         markReady(resource);
         if(terrain)terrainCacheRevision++;
@@ -304,9 +303,7 @@ export function createNationalStream({module,runtime,atlas,base,onChange=()=>{},
     }finally{item.queued=false;}
   }
   function clearOverview(resource) {
-    resource.compact?.free();
-    resource.compact=null;
-    resource.compactBytes=0;
+    resource.layerResource=null;
     resource.admitted=null;
     resource.visibleCount=0;
     resource.shownIds=null;
@@ -329,8 +326,8 @@ export function createNationalStream({module,runtime,atlas,base,onChange=()=>{},
     const indices=inPlan&&chunk?.indices;
     if(!indices?.length) {
       if(resource.installedRenderer===renderer)layerVisibility(resource,false);
-      // A resident chunk can briefly leave the screen during a pan. Its
-      // budget already covers one compact. Revalidate it below on re-entry.
+      // A resident chunk can briefly leave the screen during a pan. Keep its
+      // admission and revalidate it below on re-entry.
       if(resource.admitted&&(!inPlan||!resource.footprint))clearOverview(resource);
       resource.countedChunk=null;resource.screenCount=0;resource.screenRoofCount=0;
       return;
@@ -357,8 +354,8 @@ export function createNationalStream({module,runtime,atlas,base,onChange=()=>{},
           const shown=compact.feature_ids();
           resource.visibleCount=shown.length;
           resource.shownIds=new Set(shown);
-          resource.compactBytes=compact.cpu_bytes();
-          resource.compact=compact;
+          // Keep only the uploaded mesh's identity; a click rebuilds the mesh.
+          resource.layerResource=compact.layer_resource();
         }else{
           renderer.update_cpu_instances_v2(resource.gpuId,compact,opacity,resource.maxInstanceBytes);
           resource.visibleCount=compact.count();
@@ -376,10 +373,9 @@ export function createNationalStream({module,runtime,atlas,base,onChange=()=>{},
         // Drop the failed replacement and its picking owner together.
         removeLayer(renderer,resource.gpuId);
         resource.installedRenderer=null;
-        if(resource.compact===compact)compact=null;
         clearOverview(resource);
         throw error;
-      }finally{if(compact&&resource.compact!==compact)compact.free();}
+      }finally{compact?.free();}
     }else previous.groundVersion=ground.version;
     if(resource.visibleCount)countOnScreen(resource,chunk);
     if(resource.visibleCount){
@@ -534,8 +530,18 @@ export function createNationalStream({module,runtime,atlas,base,onChange=()=>{},
       const hits=[];if(!renderer||!lastPlan)return hits;
       for(const key of lastPlan.renderResources){
         const r=resources.get(key);
-        if(!r?.layerVisible||r.installedRenderer!==renderer||!(r.kind==='detail'||r.footprint&&r.compact))continue;
-        const pairs=renderer.pick_layer_cpu(r.gpuId,r.compact??r.owner,x,y,width,height);
+        if(!r?.layerVisible||r.installedRenderer!==renderer||!(r.kind==='detail'||r.footprint&&r.layerResource))continue;
+        let mesh=r.owner,rebuilt=null,pairs;
+        if(r.footprint){
+          // The drawn mesh was freed after upload. Rebuild it, one chunk at a
+          // time, from the inputs it was drawn with. Until the next frame
+          // re-anchors it, a chunk whose ground changed cannot be picked.
+          const {indices,roofOnly,groundVersion}=r.admitted,generation=groundVersion==='flat'?-1:groundVersion;
+          if(generation!==atlas.anchor_generation()||!renderer.layer_may_pick(r.gpuId,x,y,width,height))continue;
+          rebuilt=mesh=atlas.reanchor_footprints(r.owner,new Uint32Array(indices),new Uint8Array(roofOnly??indices.length),
+            r.origin[0],r.origin[2],generation,r.layerResource);
+        }
+        try{pairs=renderer.pick_layer_cpu(r.gpuId,mesh,x,y,width,height);}finally{rebuilt?.free();}
         if(!pairs.length)continue;
         const byId=r.footprintDetails?null:new Map(r.metadata.buildings.map(building=>[building.id,building]));
         for(let i=0;i<pairs.length;i+=2){
@@ -568,7 +574,7 @@ export function createNationalStream({module,runtime,atlas,base,onChange=()=>{},
     get stats(){
       let footprintCpuOwnedBytes=0,overviewCount=0,detailCount=0;
       for(const resource of resources.values())if(resource.footprint)
-        footprintCpuOwnedBytes+=resource.ownerBytes+resource.compactBytes;
+        footprintCpuOwnedBytes+=resource.ownerBytes;
       const legacyDetails=new Set();
       for(const key of lastPlan?.renderResources??EMPTY){
         const resource=resources.get(key);

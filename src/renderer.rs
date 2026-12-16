@@ -1202,6 +1202,28 @@ impl MapRenderer {
             .map_or_else(Vec::new, |m| mesh.pick(&m, x, y, width, height))
     }
 
+    /// Whether a CPU pick at this point could hit the layer: its uploaded
+    /// bounds, drawn with the last presented transform, cover the point. Lets
+    /// the caller skip rebuilding a freed picking mesh for layers elsewhere.
+    pub fn layer_may_pick(&self, id: u32, x: f64, y: f64, width: f64, height: f64) -> bool {
+        if self.is_device_lost() {
+            return false;
+        }
+        self.layers
+            .iter()
+            .find(|layer| layer.id == id && layer.paints_color())
+            .and_then(|layer| {
+                let matrix = layer.presented.matrix(layer.generation, layer.resource)?;
+                Some(crate::cpu_mesh::bounds_may_cover(
+                    layer.bounds,
+                    &matrix,
+                    [x, y],
+                    [width, height],
+                ))
+            })
+            .unwrap_or(false)
+    }
+
     /// Query the same indexed surface and depth range as the last successful
     /// scene submission. Alpha-zero occluders and skirts still write depth.
     pub fn pick_occluder_depth(

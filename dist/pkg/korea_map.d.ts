@@ -48,6 +48,11 @@ export class CpuMesh {
      */
     static from_terrain_grid(heights: Float32Array, validity: Uint8Array, origin_z: number, side: number, expected_indices: number, expected_bytes: number): CpuMesh;
     index_count(): number;
+    /**
+     * The identity a renderer layer records on upload. Picking answers only
+     * for the mesh with this identity.
+     */
+    layer_resource(): number;
     length(): number;
     constructor(values: Float32Array, expected_bytes: number, expected_vertices: number, max_bytes: number, ids: Uint32Array);
     /**
@@ -79,6 +84,11 @@ export class GroundAtlas {
     [Symbol.dispose](): void;
     anchor_footprints(owner: FootprintMesh, admitted: Uint32Array, roof_only: Uint8Array, origin_x: number, origin_z: number): CpuMesh;
     /**
+     * The ground state anchoring sees: the sampling generation, or -1 while
+     * terrain is off and footprints stand on flat ground.
+     */
+    anchor_generation(): number;
+    /**
      * The visible terrain supplies the ground Y for each corner. In flat mode
      * the floor is zero and the roof uses the building's physical thickness.
      */
@@ -87,6 +97,14 @@ export class GroundAtlas {
     generation(): number;
     insert(key: string, values: Float32Array, valid: Uint8Array, origin_x: number, origin_z: number, side: number): number;
     constructor();
+    /**
+     * Rebuild a footprint mesh the browser uploaded and then freed, so a click
+     * can pick against it. Anchoring is deterministic: the same owner,
+     * admission, roof flags, origin and ground generation give the same
+     * geometry. The caller passes those inputs, and the uploaded mesh's
+     * `layer_resource`, which the rebuilt mesh takes.
+     */
+    reanchor_footprints(owner: FootprintMesh, admitted: Uint32Array, roof_only: Uint8Array, origin_x: number, origin_z: number, generation: number, layer_resource: number): CpuMesh;
     remove(key: string): void;
     sample_ground(lon: number, lat: number): number | undefined;
     sample_mercator(x: number, z: number): number | undefined;
@@ -183,6 +201,12 @@ export class MapRenderer {
      */
     has_submitted_work(): boolean;
     is_device_lost(): boolean;
+    /**
+     * Whether a CPU pick at this point could hit the layer: its uploaded
+     * bounds, drawn with the last presented transform, cover the point. Lets
+     * the caller skip rebuilding a freed picking mesh for layers elsewhere.
+     */
+    layer_may_pick(id: number, x: number, y: number, width: number, height: number): boolean;
     max_texture_dimension(): number;
     pick_cpu(mesh: CpuMesh, x: number, y: number, width: number, height: number): Float64Array;
     pick_layer_cpu(id: number, mesh: CpuMesh, x: number, y: number, width: number, height: number): Float64Array;
@@ -313,6 +337,7 @@ export interface InitOutput {
     readonly cpumesh_from_packed: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number, number];
     readonly cpumesh_from_terrain_grid: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number, number];
     readonly cpumesh_index_count: (a: number) => number;
+    readonly cpumesh_layer_resource: (a: number) => number;
     readonly cpumesh_length: (a: number) => number;
     readonly cpumesh_new: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number, number];
     readonly cpumesh_pick: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number];
@@ -325,11 +350,13 @@ export interface InitOutput {
     readonly footprintmesh_cpu_bytes: (a: number) => number;
     readonly footprintmesh_from_packed: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number, number];
     readonly groundatlas_anchor_footprints: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number, number];
+    readonly groundatlas_anchor_generation: (a: number) => number;
     readonly groundatlas_anchor_selected: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => [number, number, number];
     readonly groundatlas_cpu_bytes: (a: number) => number;
     readonly groundatlas_generation: (a: number) => number;
     readonly groundatlas_insert: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => [number, number, number];
     readonly groundatlas_new: () => number;
+    readonly groundatlas_reanchor_footprints: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => [number, number, number];
     readonly groundatlas_remove: (a: number, b: number, c: number) => void;
     readonly groundatlas_sample_ground: (a: number, b: number, c: number) => [number, number];
     readonly groundatlas_sample_mercator: (a: number, b: number, c: number) => [number, number];
@@ -369,6 +396,7 @@ export interface InitOutput {
     readonly maprenderer_dispose: (a: number) => void;
     readonly maprenderer_has_submitted_work: (a: number) => number;
     readonly maprenderer_is_device_lost: (a: number) => number;
+    readonly maprenderer_layer_may_pick: (a: number, b: number, c: number, d: number, e: number, f: number) => number;
     readonly maprenderer_max_texture_dimension: (a: number) => number;
     readonly maprenderer_pick_cpu: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number];
     readonly maprenderer_pick_layer_cpu: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number];
@@ -409,8 +437,8 @@ export interface InitOutput {
     readonly wasm_memory_bytes: () => number;
     readonly wasm_bindgen__convert__closures_____invoke__h0c2763978005ce60: (a: number, b: number, c: any, d: any) => void;
     readonly wasm_bindgen__convert__closures_____invoke__h42ce7dfe5b11e720: (a: number, b: number, c: any) => [number, number];
-    readonly wasm_bindgen__convert__closures_____invoke__h42ce7dfe5b11e720_119: (a: number, b: number, c: any) => [number, number];
-    readonly wasm_bindgen__convert__closures_____invoke__h42ce7dfe5b11e720_120: (a: number, b: number, c: any) => [number, number];
+    readonly wasm_bindgen__convert__closures_____invoke__h42ce7dfe5b11e720_123: (a: number, b: number, c: any) => [number, number];
+    readonly wasm_bindgen__convert__closures_____invoke__h42ce7dfe5b11e720_124: (a: number, b: number, c: any) => [number, number];
     readonly wasm_bindgen__convert__closures_____invoke__hd23dfb0583d52efd: (a: number, b: number, c: any) => [number, number];
     readonly wasm_bindgen__convert__closures_____invoke__h00ade1c8e5931b54: (a: number, b: number, c: any) => void;
     readonly __wbindgen_malloc: (a: number, b: number) => number;

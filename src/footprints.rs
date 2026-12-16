@@ -2,6 +2,7 @@
 //! Each feature's roof is a prefix of its complete, indexed extrusion.
 use crate::{
     CpuMesh, GroundAtlas,
+    footprint_codec::MAX_FOOTPRINT_GEOMETRY_BYTES,
     korea_ground::meter_scale,
     vertex::{GpuVertex, STRIDE},
 };
@@ -10,7 +11,7 @@ use std::collections::HashMap;
 #[cfg(target_arch = "wasm32")]
 use wasm_bindgen::prelude::*;
 
-const FEATURE_SLOTS: usize = 1024;
+const FEATURE_SLOTS: usize = crate::footprint_codec::MAX_FOOTPRINT_BUILDINGS;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -61,7 +62,8 @@ impl FootprintMesh {
             || !indices.len().is_multiple_of(3)
             || size
                 .checked_add(indices.len().saturating_mul(4))
-                .is_none_or(|n| n > max_bytes)
+                // The shared cap also bounds every anchored mesh built from it.
+                .is_none_or(|n| n > max_bytes.min(MAX_FOOTPRINT_GEOMETRY_BYTES))
         {
             return Err("Invalid bounded indexed footprint geometry".into());
         }
@@ -366,6 +368,57 @@ mod tests {
             bytemuck::cast_slice::<_, u8>(full.vertices()),
             bytemuck::cast_slice::<_, u8>(again.vertices())
         );
+    }
+    #[test]
+    fn a_freed_mesh_rebuilt_for_picking_matches_and_keeps_its_identity() {
+        let original = fixture();
+        let mut atlas = ground(3e-5);
+        let uploaded = atlas
+            .anchor_footprints(&original, vec![0], vec![1], 0.85, 0.39)
+            .unwrap();
+        let identity = uploaded.layer_resource();
+        let generation = atlas.anchor_generation();
+        let rebuilt = atlas
+            .reanchor_footprints(
+                &original,
+                vec![0],
+                vec![1],
+                0.85,
+                0.39,
+                generation,
+                identity,
+            )
+            .unwrap();
+        assert_eq!(rebuilt.resource_id(), uploaded.resource_id());
+        assert_eq!(rebuilt.indices(), uploaded.indices());
+        assert_eq!(
+            bytemuck::cast_slice::<_, u8>(rebuilt.vertices()),
+            bytemuck::cast_slice::<_, u8>(uploaded.vertices())
+        );
+        assert_eq!(rebuilt.feature_ids(), uploaded.feature_ids());
+        // A mesh never issued cannot be claimed.
+        assert!(
+            atlas
+                .reanchor_footprints(&original, vec![0], vec![1], 0.85, 0.39, generation, 1e15)
+                .is_err()
+        );
+        // Ground that changed since the upload would rebuild other heights.
+        atlas.set_active(Vec::new()).unwrap();
+        assert!(
+            atlas
+                .reanchor_footprints(
+                    &original,
+                    vec![0],
+                    vec![1],
+                    0.85,
+                    0.39,
+                    generation,
+                    identity
+                )
+                .is_err()
+        );
+        atlas.set_terrain_enabled(false);
+        assert_eq!(atlas.anchor_generation(), -1.);
     }
     #[test]
     fn missing_foundation_is_atomic_and_admission_is_validated() {

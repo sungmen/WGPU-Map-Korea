@@ -8,6 +8,17 @@ impl Bounds {
     pub fn from_extents(min: [f32; 3], max: [f32; 3]) -> Self {
         Self { min, max }
     }
+    /// `[min xyz, max xyz]`.
+    pub fn extents(&self) -> [f32; 6] {
+        [
+            self.min[0],
+            self.min[1],
+            self.min[2],
+            self.max[0],
+            self.max[1],
+            self.max[2],
+        ]
+    }
     pub fn from_mesh(mesh: &[f32]) -> Self {
         let mut bounds = Self {
             min: [f32::INFINITY; 3],
