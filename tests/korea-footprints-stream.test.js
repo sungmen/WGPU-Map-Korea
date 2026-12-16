@@ -351,6 +351,27 @@ test('a resident footprint leaving the screen reuses one hidden compact without 
   assert.deepEqual(h.errors,[]);
 });
 
+test('a shape just beside the screen stays drawn and uncounted, so panning back rebuilds nothing',async t=>{
+  const h=harness(t);await h.load();
+  const {view}=h.data,compact=h.compacts.at(-1),uploads=h.renderer.events.filter(e=>e[0]==='footprint').length;
+  // The L now sits 5% of a screen width past the right edge.
+  const beside={...view,matrix:[...view.matrix]};beside.matrix[12]+=1.2;
+  const layer=()=>[...h.renderer.layers].find(([id])=>id>=1000000)?.[1];
+  for(let i=0;i<5;i++){
+    h.update(beside);
+    assert.equal(layer()?.visible,true,'kept shapes stay on the GPU and drawn');
+    assert.equal(h.stream.stats.overviewCount+h.stream.stats.detailCount,0,'only on-screen shapes are counted');
+    assert.deepEqual(h.stream.pick(380,420,800,800),[]);
+    h.update(view);
+    assert.equal(h.stream.stats.overviewCount,1);
+  }
+  assert.equal(h.renderer.events.filter(e=>e[0]==='footprint').length,uploads,'no re-upload');
+  assert.equal(h.compacts.at(-1),compact,'no re-anchoring');
+  assert.equal(compact.freed,0);
+  h.assertBudget();
+  assert.deepEqual(h.errors,[]);
+});
+
 test('a hidden compact is replaced when terrain or selected LOD changes before re-entry',async t=>{
   const h=harness(t);await h.load();
   const {view}=h.data,initial=h.compacts.at(-1);

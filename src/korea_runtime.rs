@@ -22,6 +22,17 @@ const EARTH_CIRCUMFERENCE: f64 = 2. * std::f64::consts::PI * 6_371_008.8;
 const FOOTPRINT_REPRESENTATION: &str = "footprint-v3";
 // The roof-only LOD has the exact original polygon. Its error is the omitted
 // vertical wall extent, projected by the current camera rather than map zoom.
+// Shapes just beside the screen stay built so a pan does not drop and rebuild
+// them. Distances are in screen widths/heights beyond the viewport edge. A
+// chunk starts drawing within ADMIT_MARGIN and keeps its shapes until all of
+// them are beyond KEEP_MARGIN. Resident chunks stay planned within
+// RETAIN_PADDING of the view bounds, but are the last ones evicted.
+const ADMIT_MARGIN: f64 = 0.25;
+const KEEP_MARGIN: f64 = 0.75;
+const RETAIN_PADDING: f64 = 0.5;
+/// Shapes of a near chunk are kept up to this far, so a chunk changes as a
+/// whole instead of losing one building at a time as each crosses a margin.
+const PROJECT_LIMIT: f64 = 3.;
 const ROOF_EXIT_PIXELS: f64 = 0.75;
 const FULL_ENTER_PIXELS: f64 = 1.25;
 const LOD_DIAGNOSTIC_LIMIT: usize = 128;
@@ -418,6 +429,8 @@ struct AdmissionChunk {
     global_ids: Vec<String>,
     /// Parallel to `indices`: true selects the original polygon roof prefix.
     roof_only: Vec<bool>,
+    /// Parallel to `indices`: false for a shape kept just beside the screen.
+    on_screen: Vec<bool>,
 }
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -456,6 +469,8 @@ struct Ranked<'key, 'candidate> {
     reason: &'static str,
     node_z: u32,
     footprint: bool,
+    /// Screen sizes beyond the viewport edge; zero when on screen.
+    gap: f64,
 }
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
@@ -1130,6 +1145,12 @@ impl KoreaRuntime {
         let mut usage = self.usage();
         let evictions =
             self.eviction_candidates(&wanted, &render_resources, &hierarchy_view, &usage);
+        // A chunk kept beside the view may be evicted under pressure. It is
+        // then no longer drawn, so the adapter can release it.
+        for key in &evictions {
+            render_resources.remove(key);
+            self.rendering.remove(key);
+        }
         let requests = self.start_requests(&wanted, &mut usage);
         let decode_ready = self
             .resources
@@ -1346,6 +1367,7 @@ impl KoreaRuntime {
             .map(|(_, ground)| ground)
             .collect::<Vec<_>>();
         let mut cells: [Vec<Ranked<'_, '_>>; 64] = std::array::from_fn(|_| Vec::new());
+        let mut beside = Vec::new();
         for key in &self.rendering {
             let Some(chunk) = self.candidates.get(key) else {
                 continue;
@@ -1363,6 +1385,10 @@ impl KoreaRuntime {
             } else {
                 &[]
             };
+            // Decide per chunk whether it is near the screen, so its shapes
+            // are not rebuilt each time one of them crosses the edge.
+            let mut ranked = Vec::new();
+            let mut nearest = f64::INFINITY;
             for candidate in &chunk.candidates {
                 // A ready but non-submitted detailed piece must not hide its
                 // overview. Every required piece and terrain dependency must
@@ -1385,7 +1411,8 @@ impl KoreaRuntime {
                     } else {
                         (FootprintLod::Full, "legacy-cube")
                     };
-                    cells[projected.cell].push(Ranked {
+                    nearest = nearest.min(projected.gap);
+                    ranked.push(Ranked {
                         chunk: key,
                         candidate,
                         size: projected.size,
@@ -1403,7 +1430,22 @@ impl KoreaRuntime {
                         reason,
                         node_z,
                         footprint: chunk.footprint,
+                        gap: projected.gap,
                     });
+                }
+            }
+            let reach = if chunk.has_lod_history {
+                KEEP_MARGIN
+            } else {
+                ADMIT_MARGIN
+            };
+            if nearest <= reach {
+                for r in ranked {
+                    if r.gap > 0. {
+                        beside.push(r);
+                    } else {
+                        cells[r.cell].push(r);
+                    }
                 }
             }
         }
@@ -1462,7 +1504,18 @@ impl KoreaRuntime {
             }
         }
         let count = unique.len() as u64;
-        let mut chunks: BTreeMap<&str, Vec<(u32, String, FootprintLod)>> = BTreeMap::new();
+        // Shapes beside the screen use only the work left after every
+        // on-screen shape, nearest first.
+        beside.sort_by(|a, b| a.gap.total_cmp(&b.gap).then_with(|| rank_cmp(a, b)));
+        for ranked in &beside {
+            if work.saturating_add(ranked.work) <= remaining
+                && unique.insert(ranked.candidate.meta.global_id.as_str())
+            {
+                work += ranked.work;
+                admitted.push(ranked);
+            }
+        }
+        let mut chunks: BTreeMap<&str, Vec<(u32, String, FootprintLod, bool)>> = BTreeMap::new();
         let mut transitions = Vec::new();
         let mut transition_count = 0u64;
         for ranked in admitted {
@@ -1483,6 +1536,7 @@ impl KoreaRuntime {
                 ranked.candidate.index,
                 ranked.candidate.meta.global_id.clone(),
                 ranked.lod,
+                ranked.gap == 0.,
             ));
         }
         // The footprint LOD bit is part of the already accounted Candidate
@@ -1514,6 +1568,7 @@ impl KoreaRuntime {
                     key: key.to_owned(),
                     indices: entries.iter().map(|e| e.0).collect(),
                     roof_only: entries.iter().map(|e| e.2 == FootprintLod::Roof).collect(),
+                    on_screen: entries.iter().map(|e| e.3).collect(),
                     global_ids: entries.into_iter().map(|e| e.1).collect(),
                 }
             })
@@ -1863,6 +1918,7 @@ impl KoreaRuntime {
         wanted: &mut BTreeSet<String>,
     ) {
         let mut visible = BTreeMap::new();
+        let retain = padded_bounds(view.bounds, RETAIN_PADDING);
         for node_key in render_ancestry {
             let Some(node) = self.nodes.get(node_key) else {
                 continue;
@@ -1881,9 +1937,9 @@ impl KoreaRuntime {
                     State::Ready | State::CachedCpu | State::Reupload
                 );
                 if resource.spec.detail_visible_at(view.zoom)
-                    && intersects(&overview.bounds, &view.bounds)
-                    && (resident
+                    && ((resident && intersects(&overview.bounds, &retain))
                         || (rendering
+                            && intersects(&overview.bounds, &view.bounds)
                             && frustum_sees(view, &overview.bounds)
                             && dense_enough(view, &resource.spec)))
                 {
@@ -1906,12 +1962,16 @@ impl KoreaRuntime {
             pending += usize::from(resource.state.reserved());
             if !matches!(resource.state, State::Dormant | State::Failed)
                 && resource.spec.detail_visible_at(view.zoom)
-                && intersects(&resource.spec.bounds, &view.bounds)
-                && (matches!(
+                && (if matches!(
                     resource.state,
                     State::Ready | State::CachedCpu | State::Reupload
-                ) || (frustum_sees(view, &resource.spec.bounds)
-                    && dense_enough(view, &resource.spec)))
+                ) {
+                    intersects(&resource.spec.bounds, &retain)
+                } else {
+                    intersects(&resource.spec.bounds, &view.bounds)
+                        && frustum_sees(view, &resource.spec.bounds)
+                        && dense_enough(view, &resource.spec)
+                })
                 && !visible.contains_key(resource.spec.key.as_str())
                 && terrain_bounds
                     .iter()
@@ -2072,10 +2132,15 @@ impl KoreaRuntime {
             .saturating_add(self.limits.decode)
             .max(1);
         for (_, _, key) in chunks {
-            let state = self.resources[&key].state;
+            let resource = &self.resources[&key];
+            let state = resource.state;
             if state == State::Ready {
-                render_resources.insert(key.clone());
-                wanted.insert(key);
+                // A chunk kept only by the padding stays drawn but is not
+                // wanted, so memory pressure may still evict it (last).
+                if intersects(&resource.spec.bounds, &view.bounds) {
+                    wanted.insert(key.clone());
+                }
+                render_resources.insert(key);
             } else if state.reserved() {
                 wanted.insert(key);
             } else if state != State::Failed && pending < max_pending {
@@ -2325,7 +2390,8 @@ impl KoreaRuntime {
         let owned_gpu = usage.gpu_bytes.saturating_add(usage.reserved_gpu_bytes);
         let soft_cpu = owned_cpu.saturating_sub(self.limits.cpu_bytes * 3 / 4);
         let soft_gpu = owned_gpu.saturating_sub(self.limits.gpu_bytes * 3 / 4);
-        let needed_cpu = self
+        // Memory a waiting request needs now, as opposed to the soft headroom.
+        let hard_cpu = self
             .budget_needs
             .values()
             .map(|need| {
@@ -2334,9 +2400,8 @@ impl KoreaRuntime {
                     .saturating_sub(self.limits.cpu_bytes)
             })
             .max()
-            .unwrap_or(0)
-            .max(soft_cpu);
-        let needed_gpu = self
+            .unwrap_or(0);
+        let hard_gpu = self
             .budget_needs
             .values()
             .map(|need| {
@@ -2345,9 +2410,18 @@ impl KoreaRuntime {
                     .saturating_sub(self.limits.gpu_bytes)
             })
             .max()
-            .unwrap_or(0)
-            .max(soft_gpu);
+            .unwrap_or(0);
+        let needed_cpu = hard_cpu.max(soft_cpu);
+        let needed_gpu = hard_gpu.max(soft_gpu);
         let pressure = needed_cpu > 0 || needed_gpu > 0;
+        // Chunks kept beside the view are drawn: only a waiting request may
+        // take their memory, and only after every other candidate.
+        let beside = |key: &str, r: &Resource| {
+            render.contains(key)
+                && r.spec.kind == Kind::Overview
+                && r.state == State::Ready
+                && !intersects(&r.spec.bounds, &view.bounds)
+        };
         let mut candidates = self
             .resources
             .iter()
@@ -2357,9 +2431,10 @@ impl KoreaRuntime {
                         && (r.state == State::Ready
                             || (r.state == State::CachedCpu && !self.cached_cpu_needed(r, view)))))
                     && !wanted.contains(*key)
-                    && !render.contains(*key)
+                    && (!render.contains(*key)
+                        || (beside(key, r) && (hard_cpu > 0 || hard_gpu > 0)))
             })
-            .map(|(key, r)| (!r.state.reserved(), r.used_at, key.clone()))
+            .map(|(key, r)| (beside(key, r), !r.state.reserved(), r.used_at, key.clone()))
             .collect::<Vec<_>>();
         // Canceled transfers already release memory. Count them first so a
         // pan only drops resident GPU tiles needed to meet the budget.
@@ -2367,8 +2442,11 @@ impl KoreaRuntime {
         let mut released_cpu = 0u64;
         let mut released_gpu = 0u64;
         let mut evictions = Vec::new();
-        for (resident, _, key) in candidates {
+        for (kept, resident, _, key) in candidates {
             if resident && released_cpu >= needed_cpu && released_gpu >= needed_gpu {
+                break;
+            }
+            if kept && released_cpu >= hard_cpu && released_gpu >= hard_gpu {
                 break;
             }
             let resource = &self.resources[&key];
@@ -3215,6 +3293,7 @@ fn candidate_string_bytes(candidate: &Candidate) -> u64 {
 }
 struct ProjectedCandidate {
     size: f64,
+    gap: f64,
     cell: usize,
     error_pixels: Option<f64>,
 }
@@ -3297,7 +3376,12 @@ fn project_candidate(
             }
         }
     }
-    if !visible || max[0] < 0. || max[1] < 0. || min[0] > view.width || min[1] > view.height {
+    let gap = f64::max(
+        (-max[0]).max(min[0] - view.width) / view.width,
+        (-max[1]).max(min[1] - view.height) / view.height,
+    )
+    .max(0.);
+    if !visible || !(gap <= PROJECT_LIMIT) {
         return None;
     }
     let size = (max[0] - min[0]).max(max[1] - min[1]);
@@ -3310,6 +3394,7 @@ fn project_candidate(
     ];
     Some(ProjectedCandidate {
         size,
+        gap,
         cell: ((center[1] * 8.).floor() as usize) * 8 + (center[0] * 8.).floor() as usize,
         error_pixels: (!uncertain_error).then_some(error_pixels),
     })
@@ -3949,6 +4034,91 @@ mod tests {
         let mut runtime = KoreaRuntime::new();
         runtime.register_manifest_json(&root.to_string()).unwrap();
         assert!(runtime.register_node_json(&page(true)).is_err());
+    }
+
+    /// The view of tile 7/112/50 moved east by `shift` tile widths.
+    fn shifted_view(shift: f64) -> String {
+        let tile = 1. / 128.;
+        let west = (112. + shift) * tile;
+        view(json!([west, 50. * tile, west + tile, 51. * tile]), 7.)
+    }
+
+    #[test]
+    fn shapes_beside_the_screen_are_kept_and_new_ones_start_near_it() {
+        // Both buildings sit 1/16 tile from the west edge of the tile.
+        let (mut runtime, _, _) = footprint_setup(&[30, 60]);
+        let mut admit = |shift: f64| -> Value {
+            serde_json::from_str(
+                &runtime
+                    .admit_overview_json(&shifted_view(shift), 0.)
+                    .unwrap(),
+            )
+            .unwrap()
+        };
+        let on_screen = admit(0.);
+        assert_eq!(on_screen["count"], 2);
+        assert_eq!(on_screen["chunks"][0]["onScreen"], json!([true, true]));
+        // Panned off screen by less than KEEP_MARGIN: still built, not counted.
+        let beside = admit(0.5);
+        assert_eq!(beside["count"], 0);
+        assert_eq!(
+            beside["chunks"][0]["indices"],
+            on_screen["chunks"][0]["indices"]
+        );
+        assert_eq!(beside["chunks"][0]["onScreen"], json!([false, false]));
+        assert!(
+            admit(1.).as_object().unwrap()["chunks"] == json!([]),
+            "beyond KEEP_MARGIN"
+        );
+        // Coming back, a chunk with no shapes starts only within ADMIT_MARGIN.
+        assert_eq!(admit(0.5)["chunks"], json!([]));
+        assert_eq!(admit(0.3)["chunks"][0]["onScreen"], json!([false, false]));
+        assert_eq!(admit(0.)["count"], 2);
+    }
+
+    #[test]
+    fn a_resident_chunk_beside_the_view_stays_drawn_until_memory_is_needed() {
+        let mut runtime = KoreaRuntime::new();
+        let mut root: Value =
+            serde_json::from_str(&manifest(vec![stub(7, 112, 50), stub(7, 113, 50)])).unwrap();
+        root["buildingRepresentation"] = json!(FOOTPRINT_REPRESENTATION);
+        runtime.register_manifest_json(&root.to_string()).unwrap();
+        for page in [
+            footprint_page(7, 112, 50, false, &[30]),
+            footprint_page(7, 113, 50, false, &[]),
+        ] {
+            runtime.register_node_json(&page.to_string()).unwrap();
+        }
+        ready_node(&mut runtime, "7/112/50");
+        ready_node(&mut runtime, "7/113/50");
+        const KEY: &str = "overview:7/112/50:0";
+        ready_footprint(&mut runtime, KEY, &[30]);
+        let has = |list: &Value| list.as_array().unwrap().contains(&json!(KEY));
+        assert!(has(
+            &plan(&mut runtime, &shifted_view(0.))["renderResources"]
+        ));
+        // Past the guard band but within RETAIN_PADDING: drawn, not evicted.
+        let beside = plan(&mut runtime, &shifted_view(1.3));
+        assert!(has(&beside["renderResources"]) && !has(&beside["evictions"]));
+        // Beyond the padding the chunk is no longer drawn.
+        assert!(!has(
+            &plan(&mut runtime, &shifted_view(2.))["renderResources"]
+        ));
+        assert!(has(
+            &plan(&mut runtime, &shifted_view(1.3))["renderResources"]
+        ));
+        // Soft headroom alone never drops a kept chunk.
+        let used = runtime.usage().cpu_bytes;
+        runtime.limits.cpu_bytes = used;
+        let soft = plan(&mut runtime, &shifted_view(1.3));
+        assert!(!has(&soft["evictions"]) && has(&soft["renderResources"]));
+        // A waiting request may take its memory; it is then no longer drawn.
+        runtime
+            .budget_needs
+            .insert("7/113/50".into(), BudgetNeed { cpu: used, gpu: 0 });
+        let pressure = plan(&mut runtime, &shifted_view(1.3));
+        assert!(has(&pressure["evictions"]) && !has(&pressure["renderResources"]));
+        runtime.evict_resource(KEY).unwrap();
     }
 
     fn footprint_setup(costs: &[u32]) -> (KoreaRuntime, Value, String) {

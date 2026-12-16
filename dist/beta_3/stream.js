@@ -256,7 +256,7 @@ export function createNationalStream({module,runtime,atlas,base,onChange=()=>{},
           maxVertexBytes:decoded.mesh?.byteLength??0,maxIndexBytes:decoded.indices?.byteLength??0,
           minHeights:request.kind==='overview'&&!footprint?new Float64Array(metadata.buildings.map(b=>b.minHeight??0)):null,
           roofHeights:request.kind==='overview'&&!footprint?new Float64Array(metadata.buildings.map(b=>b.renderHeight)):null,
-          admitted:null,visibleCount:0,roofCount:0,installedRenderer:null};
+          admitted:null,visibleCount:0,screenCount:0,screenRoofCount:0,installedRenderer:null};
         resource.cpuBytes+=(resource.minHeights?.byteLength??0)+(resource.roofHeights?.byteLength??0);
         // Source + worst-case compact picking mesh stay resident. One shared
         // workspace in the manifest covers serial anchor scratch, rather than
@@ -286,7 +286,21 @@ export function createNationalStream({module,runtime,atlas,base,onChange=()=>{},
     resource.compactBytes=0;
     resource.admitted=null;
     resource.visibleCount=0;
-    resource.roofCount=0;
+    resource.shownIds=null;
+    resource.countedChunk=null;
+    resource.screenCount=0;
+    resource.screenRoofCount=0;
+  }
+  // Shapes kept beside the screen stay drawn; the status counts on-screen ones.
+  function countOnScreen(resource,chunk) {
+    if(resource.countedChunk===chunk)return;
+    let shown=0,roof=0;
+    chunk.indices.forEach((index,i)=>{
+      if(chunk.onScreen&&!chunk.onScreen[i])return;
+      if(resource.shownIds&&!resource.shownIds.has(resource.footprintDetails.ids[index]))return;
+      shown++;if(chunk.roofOnly?.[i])roof++;
+    });
+    resource.screenCount=shown;resource.screenRoofCount=roof;resource.countedChunk=chunk;
   }
   function applyOverview(resource,chunk,ground,opacity,inPlan) {
     const indices=inPlan&&chunk?.indices;
@@ -295,6 +309,7 @@ export function createNationalStream({module,runtime,atlas,base,onChange=()=>{},
       // A resident chunk can briefly leave the screen during a pan. Its
       // budget already covers one compact. Revalidate it below on re-entry.
       if(resource.admitted&&(!inPlan||!resource.footprint))clearOverview(resource);
+      resource.countedChunk=null;resource.screenCount=0;resource.screenRoofCount=0;
       return;
     }
     const roofOnly=chunk.roofOnly;
@@ -318,10 +333,7 @@ export function createNationalStream({module,runtime,atlas,base,onChange=()=>{},
           renderer.update_cpu_footprints(resource.gpuId,compact,opacity,resource.maxVertexBytes,resource.maxIndexBytes);
           const shown=compact.feature_ids();
           resource.visibleCount=shown.length;
-          if(roofOnly?.includes(true)){
-            const ids=new Set(shown);
-            resource.roofCount=indices.reduce((n,index,i)=>n+(roofOnly[i]&&ids.has(resource.footprintDetails.ids[index])?1:0),0);
-          }
+          resource.shownIds=new Set(shown);
           resource.compactBytes=compact.cpu_bytes();
           resource.compact=compact;
         }else{
@@ -346,6 +358,7 @@ export function createNationalStream({module,runtime,atlas,base,onChange=()=>{},
         throw error;
       }finally{if(compact&&resource.compact!==compact)compact.free();}
     }else previous.groundVersion=ground.version;
+    if(resource.visibleCount)countOnScreen(resource,chunk);
     if(resource.visibleCount){
       layerVisibility(resource,true);
       layerOpacity(resource,opacity);
@@ -537,10 +550,10 @@ export function createNationalStream({module,runtime,atlas,base,onChange=()=>{},
       for(const key of lastPlan?.renderResources??EMPTY){
         const resource=resources.get(key);
         if(!resource?.layerVisible)continue;
-        if(resource?.footprint){
-          overviewCount+=resource.roofCount;
-          detailCount+=resource.visibleCount-resource.roofCount;
-        }else if(resource?.kind==='overview')overviewCount+=resource.visibleCount;
+        if(resource?.kind==='overview'){
+          overviewCount+=resource.footprint?resource.screenRoofCount:resource.screenCount;
+          if(resource.footprint)detailCount+=resource.screenCount-resource.screenRoofCount;
+        }
         else if(resource?.kind==='detail')for(const building of resource.metadata.buildings)legacyDetails.add(building.globalId);
       }
       return {plan:lastPlan,admission:lastAdmission,pending:pending.size,resourceCount:resources.size,
