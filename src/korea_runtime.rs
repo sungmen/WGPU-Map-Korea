@@ -33,6 +33,10 @@ const RETAIN_PADDING: f64 = 0.5;
 /// Shapes of a near chunk are kept up to this far, so a chunk changes as a
 /// whole instead of losing one building at a time as each crosses a margin.
 const PROJECT_LIMIT: f64 = 3.;
+/// Catalog pages within this padding of the planned view survive pruning, so
+/// turning the camera back does not fetch and parse them again. A page is a
+/// few kilobytes of charged catalog memory; only farther pages are pruned.
+const CATALOG_RETAIN_PADDING: f64 = 1.;
 const ROOF_EXIT_PIXELS: f64 = 0.75;
 const FULL_ENTER_PIXELS: f64 = 1.25;
 const LOD_DIAGNOSTIC_LIMIT: usize = 128;
@@ -494,7 +498,12 @@ pub struct KoreaRuntime {
     selected: BTreeSet<String>,
     rendering: BTreeSet<String>,
     protected_nodes: BTreeSet<String>,
+    /// Bounds whose dormant catalog pages are kept; set by each plan.
+    catalog_retain: Option<[f64; 4]>,
     refined_nodes: BTreeSet<String>,
+    /// The same record for building-only (terrain off) planning, kept apart so
+    /// it never stands in for terrain that has not loaded.
+    refined_flat_nodes: BTreeSet<String>,
     budget_needs: BTreeMap<String, BudgetNeed>,
     terrain_enabled: bool,
     lod_target: Option<u32>,
@@ -965,6 +974,7 @@ impl KoreaRuntime {
         let mut hierarchy_view = view.clone();
         hierarchy_view.bounds = self.hierarchy_bounds(&view, target);
         self.discard_inactive_budget_blocks(&hierarchy_view);
+        self.catalog_retain = Some(padded_bounds(hierarchy_view.bounds, CATALOG_RETAIN_PADDING));
         let mut roots = Vec::new();
         if view.ground || view.buildings {
             roots.extend(self.roots.iter().filter_map(|key| {
@@ -1613,7 +1623,9 @@ impl KoreaRuntime {
             selected: BTreeSet::new(),
             rendering: BTreeSet::new(),
             protected_nodes: BTreeSet::new(),
+            catalog_retain: None,
             refined_nodes: BTreeSet::new(),
+            refined_flat_nodes: BTreeSet::new(),
             budget_needs: BTreeMap::new(),
             terrain_enabled: true,
             lod_target: None,
@@ -2169,7 +2181,15 @@ impl KoreaRuntime {
         }
         let node = self.nodes.get(key).unwrap();
         let z = node.z;
-        let activated = view.ground && self.refined_nodes.contains(key);
+        // Once all four children have covered a node, it stays refined, so an
+        // evicted and pruned off-screen sibling does not bring back the parent
+        // overview and every sibling page and chunk.
+        let refined = if view.ground {
+            &self.refined_nodes
+        } else {
+            &self.refined_flat_nodes
+        };
+        let activated = refined.contains(key);
         // A completed child coverage no longer depends on its parent's large
         // overview owner. Check it before parent readiness, otherwise evicting
         // an unused parent restarts the entire refinement/download sequence.
@@ -2202,11 +2222,15 @@ impl KoreaRuntime {
                     )
                 })
                 .collect::<Vec<_>>();
-            if view.ground && !activated {
+            if !activated {
                 let bytes = key.len() as u64 + 96;
                 if self.check_owned_addition(bytes).is_ok() {
                     self.catalog_bytes += bytes;
-                    self.refined_nodes.insert(key.to_owned());
+                    if view.ground {
+                        self.refined_nodes.insert(key.to_owned());
+                    } else {
+                        self.refined_flat_nodes.insert(key.to_owned());
+                    }
                 }
             }
             visible_children.sort_unstable_by(|(a_distance, a), (b_distance, b)| {
@@ -2563,6 +2587,9 @@ impl KoreaRuntime {
                 .iter()
                 .find(|(key, node)| {
                     !self.protected_nodes.contains(*key)
+                        && !self
+                            .catalog_retain
+                            .is_some_and(|retain| intersects(&node.bounds, &retain))
                         && node.children.iter().all(|c| {
                             !self.nodes.contains_key(&c.key)
                                 && self
@@ -2581,8 +2608,10 @@ impl KoreaRuntime {
                 break;
             };
             let node = self.nodes.remove(&key).unwrap();
-            if self.refined_nodes.remove(&key) {
-                self.catalog_bytes = self.catalog_bytes.saturating_sub(key.len() as u64 + 96);
+            for refined in [&mut self.refined_nodes, &mut self.refined_flat_nodes] {
+                if refined.remove(&key) {
+                    self.catalog_bytes = self.catalog_bytes.saturating_sub(key.len() as u64 + 96);
+                }
             }
             self.budget_needs.remove(&key);
             self.blocked.remove(&key);
@@ -4522,6 +4551,58 @@ mod tests {
     }
 
     #[test]
+    fn flat_refinement_survives_pruned_off_screen_siblings() {
+        let mut runtime = KoreaRuntime::new();
+        let root = stub(7, 112, 50);
+        let mut m: Value = serde_json::from_str(&manifest(vec![root])).unwrap();
+        m["buildingRepresentation"] = json!(FOOTPRINT_REPRESENTATION);
+        runtime.register_manifest_json(&m.to_string()).unwrap();
+        let parent = footprint_page(7, 112, 50, true, &[30]);
+        runtime.register_node_json(&parent.to_string()).unwrap();
+        let pages: BTreeMap<String, Value> = parent["children"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|child| {
+                let key = child["key"].as_str().unwrap();
+                let (z, x, y) = parse_key(key).unwrap();
+                (key.to_owned(), footprint_page(z, x, y, false, &[30]))
+            })
+            .collect();
+        // Terrain off, looking at the north-west corner of child 8/224/100.
+        let tile = 1. / 128.;
+        let mut flat: Value = serde_json::from_str(&view(
+            json!([112. * tile, 50. * tile, 112.125 * tile, 50.125 * tile]),
+            8.5,
+        ))
+        .unwrap();
+        flat["ground"] = json!(false);
+        let flat = flat.to_string();
+        for _ in 0..10 {
+            let frame = plan(&mut runtime, &flat);
+            if fulfill(&mut runtime, &frame, &pages) == 0 {
+                break;
+            }
+        }
+        assert_eq!(
+            plan(&mut runtime, &flat)["renderNodes"],
+            json!(["8/224/100"])
+        );
+        // Memory pressure already took the unseen siblings. The next
+        // eviction prunes their dormant pages from the catalog.
+        for key in ["overview:8/225/100:0", "overview:8/225/101:0"] {
+            assert_eq!(runtime.resources[key].state, State::Dormant);
+        }
+        runtime.prune_dormant_catalog();
+        assert!(!runtime.nodes.contains_key("8/225/101"));
+        // The refined parent stays refined: the same view fetches no sibling
+        // pages or chunks again.
+        let frame = plan(&mut runtime, &flat);
+        assert_eq!(frame["requests"], json!([]));
+        assert_eq!(frame["renderNodes"], json!(["8/224/100"]));
+    }
+
+    #[test]
     fn terrain_failure_does_not_block_flat_building_refinement() {
         let mut runtime = KoreaRuntime::new();
         let root = stub(7, 112, 50);
@@ -5700,6 +5781,41 @@ mod tests {
         assert_eq!(plan(&mut runtime, &far)["evictions"], json!([]));
         assert!(runtime.resource_ready(old_keys[1]));
         assert!(runtime.resource_ready(old_keys[2]));
+    }
+
+    #[test]
+    fn dormant_pages_beside_the_view_survive_pruning_and_far_ones_go() {
+        let mut runtime = KoreaRuntime::new();
+        runtime
+            .register_manifest_json(&manifest(vec![stub(7, 112, 50), stub(7, 113, 50)]))
+            .unwrap();
+        for (x, key) in [(112, "7/112/50"), (113, "7/113/50")] {
+            runtime
+                .register_node_json(&node(7, x, 50, false, 1).to_string())
+                .unwrap();
+            ready_node(&mut runtime, key);
+        }
+        plan(&mut runtime, &shifted_view(0.));
+        // Turned away: 7/113/50 leaves the planned view but is still near it.
+        plan(&mut runtime, &shifted_view(-1.));
+        runtime.evict_resource("terrain:7/113/50").unwrap();
+        runtime.evict_resource("overview:7/113/50:0").unwrap();
+        assert!(runtime.nodes.contains_key("7/113/50"));
+        // Turning back needs no page request.
+        let back = plan(&mut runtime, &shifted_view(0.));
+        assert!(
+            back["requests"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|r| r["kind"] != "page")
+        );
+        // Far away, a dormant page is pruned as before.
+        plan(&mut runtime, &shifted_view(-4.));
+        for key in ["terrain:7/112/50", "overview:7/112/50:0"] {
+            runtime.evict_resource(key).unwrap();
+        }
+        assert!(!runtime.nodes.contains_key("7/112/50"));
     }
 
     #[test]
