@@ -4,7 +4,7 @@ import {readFileSync} from 'node:fs';
 import {gzipSync} from 'node:zlib';
 import {createHash,webcrypto} from 'node:crypto';
 import init,* as native from '../dist/pkg/korea_map.js';
-import {createNationalStream} from '../dist/beta_3/stream.js';
+import {createNationalStream,RETRY_DELAYS} from '../dist/beta_3/stream.js';
 import {decodePayload,validateDescriptor} from '../dist/beta_3/resources.js';
 
 globalThis.crypto??=webcrypto;
@@ -447,6 +447,12 @@ test('legacy meshes with baked elevation switch to flat instances while terrain 
   assert.equal(h.stream.stats.detailCount,1);
   assert.equal(h.stream.stats.overviewCount,0);
   assert.equal(h.errors.length,0);
+});
+
+test('default retries start within a quarter second, grow, and repeat at most every 8 s',()=>{
+  assert.ok(RETRY_DELAYS[0]<=250);
+  assert.ok(RETRY_DELAYS.every((delay,i)=>i===0||delay>RETRY_DELAYS[i-1]));
+  assert.ok(RETRY_DELAYS.at(-1)<=8000);
 });
 
 test('a failed download is requested again on its own after a short wait',async t=>{

@@ -10,8 +10,9 @@ const GROUND_EDGE_MARGIN=1e-7;
 // Allow a few Float32 clip-depth ULPs at shared ground/building edges.
 const PICK_DEPTH_MARGIN=2e-7;
 // A failed download or decode is tried again on its own after these waits;
-// the last one repeats, so a connection that comes back heals the map.
-export const RETRY_DELAYS=Object.freeze([1000,2000,4000,8000,16000,30000]);
+// the last one repeats, so a connection that comes back heals the map. They
+// stay short because finer levels wait for coarser ones to load first.
+export const RETRY_DELAYS=Object.freeze([200,500,1000,2000,4000,8000]);
 function sameList(a,b) {
   if(a===b)return true;
   if(!a||!b||a.length!==b.length)return false;

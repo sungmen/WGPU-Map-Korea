@@ -154,9 +154,9 @@ function updateStreams(){
   refreshStreamDisplay();
 }
 function scheduleStreams(){if(closed||streamTimer!=null)return;if(!camera.current()){map.triggerRepaint();return;}streamTimer=setTimeout(updateStreams,100);}
-// The stream tries a failed request again on its own. The first quick
-// retries stay quiet; a longer outage is announced once per resource.
-const QUIET_RETRIES=3;
+// The stream tries a failed request again on its own. The quick retries of
+// the first ~4 s stay quiet; a longer outage is announced once per resource.
+const QUIET_RETRIES=4;
 function onStreamError(error,request,retry){
   if(closed||error?.name==='AbortError')return;
   const retrying=request&&retry?.retryIn!==undefined;
