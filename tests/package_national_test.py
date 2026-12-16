@@ -854,5 +854,71 @@ class NationalPackageTest(unittest.TestCase):
         self.assertEqual(existing.read_text(), "retained")
 
 
+def wgf2_chunk(origin, buildings):
+    """Encode src/footprint_codec.rs's WGF2 layout for registered-height OSM squares."""
+    def varint(out, value):
+        while value >= 0x80:
+            out.append(value & 0x7F | 0x80)
+            value >>= 7
+        out.append(value)
+
+    def zigzag(value):
+        return value * 2 if value >= 0 else -value * 2 - 1
+
+    attributes, geometry, previous, cursor = bytearray(), bytearray(), 0, [0, 0]
+    for building_id, ring in buildings:
+        kind, number = building_id.split("/")
+        # Source 0 of the chunk table, numeric ID, height equal to the rendered roof.
+        attributes += bytes([0b1010_0000, ("gis", "way", "relation").index(kind)])
+        varint(attributes, zigzag(int(number) - previous))
+        previous = int(number)
+        varint(attributes, 20_000 << 1)
+        varint(attributes, 100)
+        varint(geometry, 1)
+        varint(geometry, 1 << 1)
+        varint(geometry, len(ring))
+        for point in ring:
+            for axis in (0, 1):
+                step = round((point[axis] - origin[axis * 2]) * 2**30)
+                varint(geometry, zigzag(step - cursor[axis]))
+                cursor[axis] = step
+    out = bytearray(b"WGF2")
+    varint(out, len(buildings))
+    varint(out, 1)
+    varint(out, len(b"OSM height"))
+    out += b"OSM height"
+    varint(out, len(attributes))
+    return bytes(out + attributes + geometry)
+
+
+class OutlineChunkVerificationTest(unittest.TestCase):
+    def test_release_wasm_rebuilds_chunks_and_rejects_a_mismatched_descriptor(self):
+        origin = [0.85, 0.0, 0.38]
+        square = lambda x: [[x, 0.3801], [x + 1e-6, 0.3801], [x + 1e-6, 0.3801 + 1e-6], [x, 0.3801 + 1e-6]]
+        raw = wgf2_chunk(origin, [("way/7", square(0.8501)), ("relation/9", square(0.8502))])
+        with tempfile.TemporaryDirectory() as temp:
+            (Path(temp) / "chunk.gz").write_bytes(gzip.compress(raw, mtime=0))
+            # A square is 2 roof triangles on 6 vertices and 4 walls of 4 vertices and 6 indices.
+            chunk = dict(key="overview:13/0/0:0", vertexStride=28, vertexCount=2 * 22, indexCount=2 * 30,
+                         work=2 * 30, gpuBytes=2 * (22 * 28 + 30 * 4), instanceStride=56, instanceCount=2,
+                         outlines=dict(url="chunk.gz", byteLength=len(raw)))
+            wasm = package.ROOT / "dist/pkg"
+            with contextlib.redirect_stdout(io.StringIO()):
+                ids = package.verify_outline_chunks(Path(temp), [(chunk["key"], origin, chunk, True)], wasm)
+                self.assertEqual(ids, ["way/7", "relation/9"])
+                self.assertEqual(package.verify_outline_chunks(
+                    Path(temp), [(chunk["key"], origin, chunk, False)], wasm), [])
+                with self.assertRaisesRegex(package.OutlineVerificationError, "does not match its descriptor"):
+                    package.verify_outline_chunks(Path(temp), [(chunk["key"], origin, dict(chunk, instanceCount=3), True)], wasm)
+                raw_v1 = b"WGF1" + raw[4:]
+                (Path(temp) / "chunk.gz").write_bytes(gzip.compress(raw_v1, mtime=0))
+                with self.assertRaisesRegex(package.OutlineVerificationError, "Outline chunk verification failed"):
+                    package.verify_outline_chunks(Path(temp), [(chunk["key"], origin, chunk, True)], wasm)
+
+    def test_outline_release_and_previous_packed_build_share_the_pinned_extract(self):
+        self.assertEqual(package.REFRESHED_BUILDINGS_DATASET, "korea-261212-pages-outline-v6")
+        self.assertIn("korea-261212-pages-shared-v5", package.REFRESHED_DATASETS)
+        self.assertTrue(set(package.REFRESHED_DATASETS) <= set(package.COMPACT_DATASETS))
+
 if __name__ == "__main__":
     unittest.main()

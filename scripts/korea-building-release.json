@@ -1,5 +1,7 @@
 {
-  "datasetId": "korea-261212-pages-shared-v5",
+  "datasetId": "korea-261212-pages-outline-v6",
+  "outlineChunks": true,
+  "previousDatasetIds": ["korea-261212-pages-shared-v5"],
   "snapshot": "2026-12-12",
   "replication_timestamp": "2026-12-12T21:21:21Z",
   "replication_sequence": 4521,

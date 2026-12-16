@@ -76,13 +76,13 @@ python3 scripts/preview-national.py --out out \
 
 ## 배포
 
-경량판 `korea-261212-pages-shared-v5`는 Geofabrik의 2026-12-12 UTC OSM 스냅샷에서 전국 건물 외곽선을 가져온다. 건물의 이름·높이·층수 태그와 아파트 분류를 같은 원본에서 읽는다. 도시철도·검색은 별도로 검증한 2026-10-09 공개 자료를 함께 게시할 수 있고 각 자료의 출처 메뉴에 날짜를 표시한다. [원본 파일과 체크섬](scripts/korea-building-release.json)
+경량판 `korea-261212-pages-outline-v6`는 Geofabrik의 2026-12-12 UTC OSM 스냅샷에서 전국 건물 외곽선을 가져온다. 건물 청크는 메시 대신 압축 외곽선 파일(`.outlines.bin.gz`) 하나로 저장하고 브라우저의 WASM이 지붕·벽·인스턴스를 다시 만든다. 같은 원본의 메시 형식 v5와 건물 1,400,549개가 같으며, 데이터는 677.7MB에서 122.3MB로, 도시철도·검색을 포함한 게시 사이트는 704.5MB에서 145.5MB로 줄었다. 건물의 이름·높이·층수 태그와 아파트 분류를 같은 원본에서 읽는다. 도시철도·검색은 별도로 검증한 2026-10-09 공개 자료를 함께 게시할 수 있고 각 자료의 출처 메뉴에 날짜를 표시한다. [원본 파일과 체크섬](scripts/korea-building-release.json)
 
-경량판을 재생성하려면 공개 PBF를 받아 저장소의 SHA-256으로 검사하고, 별도 폴더에 보관한 v4 경량판의 지형 격자를 사용한다. 아래 예시는 이전 판을 `.local-data/osm-refresh-2026-12-13/korea-261009-pages-shared-v4/`에 보관한 경우다. SQLite 인덱스와 PBF는 로컬에서 빌드에 사용한다. 이미 v5 데이터 폴더가 있으면 화면 재패키징은 `bash scripts/build.sh`부터 시작한다.
+경량판을 재생성하려면 공개 PBF를 받아 저장소의 SHA-256으로 검사하고, 별도 폴더에 보관한 v4 경량판의 지형 격자를 사용한다. 아래 예시는 이전 판을 `.local-data/osm-refresh-2026-12-13/korea-261009-pages-shared-v4/`에 보관한 경우다. SQLite 인덱스와 PBF는 로컬에서 빌드에 사용한다. 저장소의 원본 기록이 외곽선 청크를 요구하므로 `--outline-chunks`를 함께 지정한다. 이미 v6 데이터 폴더가 있으면 화면 재패키징은 `bash scripts/build.sh`부터 시작한다. 이전 v5 데이터 폴더도 같은 패키징 명령의 `--source`로 계속 사용할 수 있다.
 
 ```sh
 refresh=.local-data/osm-refresh-2026-12-13
-dataset="$refresh/korea-261212-pages-shared-v5"
+dataset="$refresh/korea-261212-pages-outline-v6"
 mkdir -p "$refresh"
 curl -fL -o "$refresh/south-korea-261212.osm.pbf" \
   https://download.geofabrik.de/asia/south-korea/south-korea-261212.osm.pbf
@@ -93,7 +93,8 @@ tools/data-prep/target/release/wgpu-map-data korea-building-index \
   --index "$refresh/index.sqlite"
 tools/data-prep/target/release/wgpu-map-data korea-refresh-buildings \
   --terrain-source "$refresh/korea-261009-pages-shared-v4" \
-  --index "$refresh/index.sqlite" --receipt scripts/korea-building-release.json --out "$dataset"
+  --index "$refresh/index.sqlite" --receipt scripts/korea-building-release.json --out "$dataset" \
+  --outline-chunks
 tools/data-prep/target/release/wgpu-map-data verify-footprints --dataset "$dataset"
 
 bash scripts/build.sh
@@ -103,7 +104,7 @@ python3 scripts/package-national.py --source "$dataset" \
 python3 -m http.server --bind 127.0.0.1 --directory out 8094
 ```
 
-[배포본 미리보기](http://127.0.0.1:8094/beta_3/)를 연다. 패키저는 매니페스트가 참조하는 노드와 압축 타일의 크기·SHA-256, 전국 상세 건물 ID의 중복과 수량, 지형 격자로부터 복원한 정점·인덱스를 검사한다. 전체 게시 파일이 950,000,000바이트를 초과하면 설치 전에 중단한다. GitHub Pages에는 `out/`의 내용을 게시 브랜치의 루트에 두거나, Actions의 Pages 게시 아티팩트로 `out/`을 지정한다.
+[배포본 미리보기](http://127.0.0.1:8094/beta_3/)를 연다. 패키저는 매니페스트가 참조하는 노드와 압축 타일의 크기·SHA-256, 전국 상세 건물 ID의 중복과 수량, 지형 격자로부터 복원한 정점·인덱스를 검사한다. 외곽선 청크는 게시할 WASM으로 모두 다시 만들어 정점·인덱스·인스턴스 수를 청크 설명과 대조하고 건물 ID를 센다. 전체 게시 파일이 950,000,000바이트를 초과하면 설치 전에 중단한다. GitHub Pages에는 `out/`의 내용을 게시 브랜치의 루트에 두거나, Actions의 Pages 게시 아티팩트로 `out/`을 지정한다.
 
 2026-10-09의 v4 경량 지형 자료를 다시 만들 때는 `python3 scripts/package-national.py --compact-terrain`을 사용한다. 이 명령에 `--source <v3 경량판 폴더>`를 지정하거나 기본 v1 경량 자료와 같은 시점의 전국 상세 자료를 준비한다. macOS 또는 Linux의 Python 3.9 이상, Node.js, Rust 표준 라이브러리 고지(`rustup component add rust-docs`)가 필요하다.
 
@@ -157,7 +158,7 @@ python3 scripts/package-national.py @.local-data/national-release.args
 
 데이터가 이미 호스팅되어 있고 화면 코드만 바뀌었다면 같은 운영 설정 파일과 `--site-only`를 함께 전달해 `out/`을 다시 만든다. 이 모드는 전국 지도 타일의 패키징을 건너뛰며, 도시철도와 통합 검색을 함께 배포할 때는 설정에 지정한 원본 파일을 읽는다. 이전에 개별 옵션을 사용했다면 처음 사용한 `--data-base`, `--full`, `--metro`, `--search-source`, `--routing-url`의 옵션과 값을 재패키징에도 전달한다. 특히 통합 검색을 사용해 최초 패키징할 때 지도 데이터 안의 검색 인덱스는 생략되므로 재패키징에도 `--search-source`가 필요하다.
 
-v5 데이터를 이미 호스팅하는 경량판은 `--site-only --dataset korea-261212-pages-shared-v5`로 앱을 다시 패키징한다. 기존 자료를 호스팅하는 경우에는 해당 데이터 폴더의 버전을 `--dataset`으로 지정한다.
+v6 데이터를 이미 호스팅하는 경량판은 `--site-only --dataset korea-261212-pages-outline-v6`로 앱을 다시 패키징한다. 기존 자료를 호스팅하는 경우에는 해당 데이터 폴더의 버전을 `--dataset`으로 지정한다.
 
 ```sh
 python3 scripts/package-national.py @.local-data/national-release.args --site-only

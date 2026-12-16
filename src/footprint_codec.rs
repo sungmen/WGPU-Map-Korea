@@ -10,13 +10,20 @@ use std::collections::BTreeMap;
 #[cfg(target_arch = "wasm32")]
 use wasm_bindgen::prelude::*;
 
-const MAGIC: &[u8; 4] = b"WGF1";
+/// WGF1 is the first Seoul GIS trial: fixed source list, `gis/` IDs only.
+/// WGF2 adds a per-chunk source table and a second flag byte, so OSM chunks
+/// (`way/`, `relation/` IDs, `OSM height`, `building=apartments`) fit too.
+const MAGIC_V1: &[u8; 4] = b"WGF1";
+const MAGIC: &[u8; 4] = b"WGF2";
 /// Outline coordinates are stored in steps of 2^-30 normalized Mercator,
 /// about 3.7 cm at the equator and 3 cm in Korea.
 pub const COORD_STEP: f64 = 1. / (1u64 << 30) as f64;
 const UNKNOWN_COLOR: [f32; 3] = [0.72, 0.77, 0.79];
 const KNOWN_COLOR: [f32; 3] = [0.88, 0.90, 0.91];
+/// The WGF1 source table. WGF2 chunks carry their own.
 const SOURCES: [&str; 3] = ["vworld-building-register", "building:levels", "unknown"];
+const ID_PREFIXES: [&str; 3] = ["gis/", "way/", "relation/"];
+const APARTMENTS: &str = "apartments";
 
 /// One building as stored. Points are absolute normalized Mercator `[x, y]`,
 /// rings without the repeated closing point, exterior first in each polygon.
@@ -30,6 +37,11 @@ pub struct CodecBuilding {
     pub min_height: f64,
     pub render_height: f64,
     pub area_meters2: f64,
+    /// The OSM `building` value the client reads, such as `apartments`.
+    pub building: Option<String>,
+    /// The OSM `min_height` text and whether it was ignored. Diagnostics only.
+    pub min_height_raw: Option<String>,
+    pub min_height_ignored: bool,
     pub polygons: Vec<Vec<Vec<[f64; 2]>>>,
     /// Per polygon, the roof triangles as indices into its rings' points
     /// (exterior first), in drawing order. `None` rebuilds them with earcut.
@@ -153,7 +165,22 @@ const HAS_LEVELS: u8 = 1 << 4;
 const NUMERIC_ID: u8 = 1 << 5;
 const HAS_FLOOR: u8 = 1 << 6;
 const HEIGHT_IS_RENDER: u8 = 1 << 7;
-const ID_PREFIX: &str = "gis/";
+// Second flag byte (WGF2). Bits 0-1 pick the numeric ID prefix.
+const IS_APARTMENT: u8 = 1 << 2;
+const HAS_BUILDING: u8 = 1 << 3;
+const FLOOR_IGNORED: u8 = 1 << 4;
+const HAS_RAW_FLOOR: u8 = 1 << 5;
+
+/// The up to three most frequent sources of a chunk, most frequent first.
+fn source_table(buildings: &[CodecBuilding]) -> Vec<&str> {
+    let mut counts = BTreeMap::<&str, usize>::new();
+    for b in buildings {
+        *counts.entry(b.source.as_str()).or_default() += 1;
+    }
+    let mut table: Vec<(&str, usize)> = counts.into_iter().collect();
+    table.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
+    table.into_iter().take(3).map(|(s, _)| s).collect()
+}
 
 /// Writes buildings column by column (attributes, then outlines) so similar
 /// values sit together for gzip.
@@ -162,13 +189,32 @@ pub fn encode(origin: [f64; 3], buildings: &[CodecBuilding]) -> Result<Vec<u8>, 
     let mut previous_id = 0i64;
     let mut cursor = [0i64; 2];
     let mut earcut = earcut::Earcut::<f64>::new();
+    let sources = source_table(buildings);
     for b in buildings {
-        let source = SOURCES.iter().position(|s| *s == b.source).unwrap_or(3) as u8;
-        let numeric = b
-            .global_id
-            .strip_prefix(ID_PREFIX)
-            .and_then(|n| n.parse::<i64>().ok())
-            .filter(|n| format!("{ID_PREFIX}{n}") == b.global_id);
+        let source = sources.iter().position(|s| *s == b.source).unwrap_or(3) as u8;
+        let numeric = ID_PREFIXES.iter().enumerate().find_map(|(kind, prefix)| {
+            b.global_id
+                .strip_prefix(prefix)
+                .and_then(|n| n.parse::<i64>().ok())
+                .filter(|n| format!("{prefix}{n}") == b.global_id)
+                .map(|n| (kind as u8, n))
+        });
+        let mut extra = numeric.map_or(0, |(kind, _)| kind);
+        match b.building.as_deref() {
+            Some(APARTMENTS) => extra |= IS_APARTMENT,
+            Some(_) => extra |= HAS_BUILDING,
+            None => {}
+        }
+        extra |= if b.min_height_ignored {
+            FLOOR_IGNORED
+        } else {
+            0
+        };
+        extra |= if b.min_height_raw.is_some() {
+            HAS_RAW_FLOOR
+        } else {
+            0
+        };
         let mut flags = source;
         flags |= if b.name.is_some() { HAS_NAME } else { 0 };
         flags |= if numeric.is_some() { NUMERIC_ID } else { 0 };
@@ -180,8 +226,9 @@ pub fn encode(origin: [f64; 3], buildings: &[CodecBuilding]) -> Result<Vec<u8>, 
             None => {}
         }
         attributes.push(flags);
+        attributes.push(extra);
         match numeric {
-            Some(n) => {
+            Some((_, n)) => {
                 put_signed(&mut attributes, n - previous_id);
                 previous_id = n;
             }
@@ -204,6 +251,12 @@ pub fn encode(origin: [f64; 3], buildings: &[CodecBuilding]) -> Result<Vec<u8>, 
             put_height(&mut attributes, b.min_height)?;
         }
         put(&mut attributes, fixed(b.area_meters2, DECIMAL_SCALE)?);
+        if extra & HAS_BUILDING != 0 {
+            put_text(&mut attributes, b.building.as_deref().unwrap());
+        }
+        if let Some(raw) = &b.min_height_raw {
+            put_text(&mut attributes, raw);
+        }
         put(&mut geometry, b.polygons.len() as u64);
         for (index, polygon) in b.polygons.iter().enumerate() {
             // Round first: the decoder triangulates exactly these points.
@@ -257,6 +310,10 @@ pub fn encode(origin: [f64; 3], buildings: &[CodecBuilding]) -> Result<Vec<u8>, 
     }
     let mut out = MAGIC.to_vec();
     put(&mut out, buildings.len() as u64);
+    put(&mut out, sources.len() as u64);
+    for source in &sources {
+        put_text(&mut out, source);
+    }
     put(&mut out, attributes.len() as u64);
     out.extend(attributes);
     out.extend(geometry);
@@ -264,11 +321,19 @@ pub fn encode(origin: [f64; 3], buildings: &[CodecBuilding]) -> Result<Vec<u8>, 
 }
 
 pub fn decode(origin: [f64; 3], bytes: &[u8]) -> Result<Vec<CodecBuilding>, String> {
-    if bytes.len() < 4 || &bytes[..4] != MAGIC {
-        return Err("Not a compact building chunk".into());
-    }
+    let version2 = match bytes.get(..4) {
+        Some(m) if m == MAGIC => true,
+        Some(m) if m == MAGIC_V1 => false,
+        _ => return Err("Not a compact building chunk".into()),
+    };
     let mut header = Reader { bytes, at: 4 };
     let count = header.count(65_536)?;
+    let sources: Vec<String> = if version2 {
+        let len = header.count(3)?;
+        (0..len).map(|_| header.text()).collect::<Result<_, _>>()?
+    } else {
+        SOURCES.map(str::to_owned).to_vec()
+    };
     let attributes_len = header.count(bytes.len())?;
     let split = header.at + attributes_len;
     if split > bytes.len() {
@@ -284,15 +349,22 @@ pub fn decode(origin: [f64; 3], bytes: &[u8]) -> Result<Vec<CodecBuilding>, Stri
     let mut cursor = [0i64; 2];
     for _ in 0..count {
         let flags = a.byte()?;
+        let extra = if version2 { a.byte()? } else { 0 };
         let global_id = if flags & NUMERIC_ID != 0 {
+            let prefix = ID_PREFIXES
+                .get(usize::from(extra & 3))
+                .ok_or("Unknown compact ID prefix")?;
             previous_id += a.signed()?;
-            format!("{ID_PREFIX}{previous_id}")
+            format!("{prefix}{previous_id}")
         } else {
             a.text()?
         };
         let source = match flags & 3 {
             3 => a.text()?,
-            s => SOURCES[s as usize].to_owned(),
+            s => sources
+                .get(usize::from(s))
+                .ok_or("Compact source outside the chunk table")?
+                .clone(),
         };
         let name = if flags & HAS_NAME != 0 {
             Some(a.text()?)
@@ -318,6 +390,18 @@ pub fn decode(origin: [f64; 3], bytes: &[u8]) -> Result<Vec<CodecBuilding>, Stri
             0.
         };
         let area_meters2 = a.get()? as f64 / DECIMAL_SCALE;
+        let building = if extra & HAS_BUILDING != 0 {
+            Some(a.text()?)
+        } else if extra & IS_APARTMENT != 0 {
+            Some(APARTMENTS.to_owned())
+        } else {
+            None
+        };
+        let min_height_raw = if extra & HAS_RAW_FLOOR != 0 {
+            Some(a.text()?)
+        } else {
+            None
+        };
         let mut polygons = Vec::with_capacity(1);
         let mut roofs = Vec::with_capacity(1);
         for _ in 0..g.count(4096)? {
@@ -371,6 +455,9 @@ pub fn decode(origin: [f64; 3], bytes: &[u8]) -> Result<Vec<CodecBuilding>, Stri
             min_height,
             render_height,
             area_meters2,
+            building,
+            min_height_raw,
+            min_height_ignored: extra & FLOOR_IGNORED != 0,
             polygons,
             roofs,
         });
@@ -429,6 +516,12 @@ struct Record<'a> {
     source_key: &'a str,
     source_slot: u32,
     name: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    building: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    min_height_raw: Option<&'a str>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    min_height_ignored: bool,
     source: &'a str,
     height: Option<f64>,
     levels: Option<f64>,
@@ -606,6 +699,9 @@ pub fn build(
             source_key: &b.global_id,
             source_slot: id,
             name: b.name.as_deref(),
+            building: b.building.as_deref(),
+            min_height_raw: b.min_height_raw.as_deref(),
+            min_height_ignored: b.min_height_ignored,
             source: &b.source,
             height: b.height,
             levels: b.levels,
@@ -684,6 +780,9 @@ mod tests {
             min_height: 0.,
             render_height: 12.5,
             area_meters2: 196.9,
+            building: None,
+            min_height_raw: None,
+            min_height_ignored: false,
             polygons,
             roofs: Vec::new(),
         }
@@ -766,7 +865,7 @@ mod tests {
         let origin = [0.85, 0., 0.38];
         let ring = square(0.8501, 0.3801, 1e-6);
         let mut earcut = earcut::Earcut::new();
-        let derived = roof_triangles(&[ring.clone()], &mut earcut);
+        let derived = roof_triangles(std::slice::from_ref(&ring), &mut earcut);
         let mut same = building("gis/1", vec![vec![ring.clone()]]);
         same.roofs = vec![Some(derived.clone())];
         let plain = building("gis/1", vec![vec![ring.clone()]]);
@@ -822,6 +921,74 @@ mod tests {
             (decoded[0].render_height, decoded[0].height),
             (14.9141, Some(0.71375))
         );
+    }
+
+    #[test]
+    fn osm_ids_sources_and_building_types_survive_a_round_trip() {
+        let origin = [0.85, 0., 0.38];
+        let at = |n: f64| vec![vec![square(0.8501 + n * 2e-6, 0.3801, 1e-6)]];
+        let mut way = building("way/1266004301", at(0.));
+        way.source = "OSM height".into();
+        way.building = Some("apartments".into());
+        let mut relation = building("relation/18027043", at(1.));
+        relation.source = "OSM height".into();
+        relation.min_height_raw = Some("65.5".into());
+        relation.min_height_ignored = true;
+        let mut other = building("way/7", at(2.));
+        other.source = "unknown".into();
+        other.building = Some("house".into());
+        let mut inline = building("osm/node/3", at(3.));
+        inline.source = "building:levels".into();
+        let mut rare = building("way/8", at(4.));
+        rare.source = "surveyed".into();
+        let input = vec![way, relation, other, inline, rare];
+        let bytes = encode(origin, &input).unwrap();
+        assert_eq!(&bytes[..4], MAGIC);
+        let decoded = decode(origin, &bytes).unwrap();
+        for (a, b) in input.iter().zip(&decoded) {
+            assert_eq!(
+                (&a.global_id, &a.source, &a.building),
+                (&b.global_id, &b.source, &b.building)
+            );
+            assert_eq!(
+                (&a.min_height_raw, a.min_height_ignored),
+                (&b.min_height_raw, b.min_height_ignored)
+            );
+        }
+        let built = build("overview:13/0/0:0", origin, &decoded).unwrap();
+        let metadata: serde_json::Value = serde_json::from_str(&built.metadata).unwrap();
+        let records = metadata["buildings"].as_array().unwrap();
+        assert_eq!(records[0]["building"], "apartments");
+        assert_eq!(records[1]["minHeightRaw"], "65.5");
+        assert_eq!(records[1]["minHeightIgnored"], true);
+        assert!(
+            records[3].get("building").is_none() && records[3].get("minHeightIgnored").is_none()
+        );
+    }
+
+    #[test]
+    fn first_trial_chunks_still_decode() {
+        // WGF1: one `gis/5` building, registered height 12 m, no name, a 4-step square.
+        let mut bytes = b"WGF1".to_vec();
+        let attributes = [HEIGHT_IS_RENDER | NUMERIC_ID, 10, 0xc0, 0xbb, 0x01, 100];
+        let geometry = [1, 2, 4, 0, 0, 8, 0, 0, 8, 7, 0];
+        bytes.extend([1, attributes.len() as u8]);
+        bytes.extend(attributes);
+        bytes.extend(geometry);
+        let decoded = decode([0.85, 0., 0.38], &bytes).unwrap();
+        assert_eq!(decoded.len(), 1);
+        let b = &decoded[0];
+        assert_eq!(
+            (
+                b.global_id.as_str(),
+                b.source.as_str(),
+                b.height,
+                b.area_meters2
+            ),
+            ("gis/5", "vworld-building-register", Some(12.), 1.)
+        );
+        assert_eq!((b.building.as_deref(), b.min_height_ignored), (None, false));
+        assert_eq!(b.polygons[0][0].len(), 4);
     }
 
     #[test]

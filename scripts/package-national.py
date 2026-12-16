@@ -22,15 +22,18 @@ from lib.public_search import (BUILDING_TYPES, CATALOG_LIMIT, COMPRESSED_LIMIT, 
 
 ROOT = Path(__file__).resolve().parents[1]
 TERRAIN_VERIFIER = Path(__file__).resolve().parent / "lib/verify-terrain-grids.mjs"
+OUTLINE_VERIFIER = Path(__file__).resolve().parent / "lib/verify-outline-chunks.mjs"
 BUILDING_RELEASE = json.loads((ROOT / "scripts/korea-building-release.json").read_bytes())
 REFRESHED_BUILDINGS_DATASET = BUILDING_RELEASE["datasetId"]
+# Earlier builds of the same pinned extract, such as the packed-mesh v5.
+REFRESHED_DATASETS = (REFRESHED_BUILDINGS_DATASET, *BUILDING_RELEASE.get("previousDatasetIds", ()))
 LITE_DATASET = "korea-261009-pages-shared-v1"
 REFINED_LITE_DATASET = "korea-261009-pages-shared-v2"
 NATIONAL_LITE_DATASET = "korea-261009-pages-shared-v3"
 COMPACT_TERRAIN_DATASET = "korea-261009-pages-shared-v4"
 PORTFOLIO_SIZE_LIMIT = 950_000_000
 FULL_DATASET = "korea-261009-footprint-v3"
-COMPACT_DATASETS = (COMPACT_TERRAIN_DATASET, REFRESHED_BUILDINGS_DATASET)
+COMPACT_DATASETS = (COMPACT_TERRAIN_DATASET, *REFRESHED_DATASETS)
 DATASETS = (LITE_DATASET, REFINED_LITE_DATASET, NATIONAL_LITE_DATASET, *COMPACT_DATASETS, FULL_DATASET)
 MANIFEST_PATH = "manifest.json"
 DATA_LICENSE_PATH = "DATA-LICENSE.txt"
@@ -45,6 +48,10 @@ UNSPECIFIED_SIZE = object()
 
 
 class TerrainVerificationError(ValueError):
+    pass
+
+
+class OutlineVerificationError(ValueError):
     pass
 
 
@@ -171,7 +178,7 @@ def package_data(source, data_root, expected_dataset, *, refinement_staging, wit
     refined_pages, refined_assets = {}, {}
     building_ids = None
     expected_buildings = None
-    refreshed = dataset == REFRESHED_BUILDINGS_DATASET
+    refreshed = dataset in REFRESHED_DATASETS
     if refreshed:
         expected_buildings = manifest["sourceCanonicalBuildings"]
         if type(expected_buildings) is not int or expected_buildings <= 0 or manifest["canonicalBuildings"] != expected_buildings:
@@ -305,6 +312,7 @@ def package_data(source, data_root, expected_dataset, *, refinement_staging, wit
 
     pages = []
     grids = []
+    outline_chunks = []
     omitted_meshes = set()
     nodes = list(manifest["roots"])
     visited = set()
@@ -337,14 +345,25 @@ def package_data(source, data_root, expected_dataset, *, refinement_staging, wit
             if "vertices" in terrain or "indices" in terrain:
                 raise ValueError(f"Unexpected packed terrain in the compact dataset: {key}")
             grids.append((key, page["origin"], page["bounds"], terrain))
-        metadata = {chunk["metadata"]["url"] for chunk in page.get("overview", [])
-                    if not refreshed or chunk.get("detailZoom", page["z"]) == manifest["leafZoom"]} if building_ids is not None else ()
+        counted = [chunk for chunk in page.get("overview", [])
+                   if not refreshed or chunk.get("detailZoom", page["z"]) == manifest["leafZoom"]] if building_ids is not None else []
+        metadata = {chunk["metadata"]["url"] for chunk in counted if "metadata" in chunk}
         for entry in descriptors(page):
             save_payload(entry, count_buildings=entry["url"] in metadata)
+        for chunk in page.get("overview", []):
+            if "outlines" in chunk:
+                # Outline chunks carry no metadata file: the WASM rebuild below yields the IDs.
+                outline_chunks.append((chunk["key"], chunk["origin"], chunk, any(c is chunk for c in counted)))
         coverage.extend(coverage_records(key, page))
 
     if grids:
         verify_terrain_grids(destination, grids, wasm_package or ROOT / "dist/pkg")
+    if outline_chunks:
+        outline_ids = verify_outline_chunks(destination, outline_chunks, wasm_package or ROOT / "dist/pkg")
+        for building_id in outline_ids if building_ids is not None else ():
+            if refreshed and building_id in building_ids:
+                raise ValueError(f"Duplicate detailed footprint: {building_id}")
+            building_ids.add(building_id)
     if compact_terrain:
         # Parents sign their child pages, so write from leaves to roots.
         for path, page, children in reversed(pages):
@@ -429,6 +448,20 @@ def verify_terrain_grids(destination, grids, wasm_package):
     if result.returncode:
         raise TerrainVerificationError("Compact terrain verification failed: " + result.stderr.strip())
     print(f"Compact terrain: {len(grids):,} grids verified with the release WASM")
+
+
+def verify_outline_chunks(destination, chunks, wasm_package):
+    try:
+        result = subprocess.run(
+            ["node", str(OUTLINE_VERIFIER), str(destination), wasm_package.resolve().as_uri() + "/"],
+            input=json.dumps(chunks), text=True, capture_output=True,
+        )
+    except FileNotFoundError as error:
+        raise OutlineVerificationError("Node.js is required to validate the outline chunks") from error
+    if result.returncode:
+        raise OutlineVerificationError("Outline chunk verification failed: " + result.stderr.strip())
+    print(f"Outline chunks: {len(chunks):,} chunks rebuilt with the release WASM")
+    return json.loads(result.stdout)
 
 
 def updated_stub(stub, files):
@@ -517,7 +550,7 @@ def main():
                                        with_shared_search=search_base is not None, refinement_source=refinement_source,
                                        refinement_staging=Path(tmp) / "footprint-metadata",
                                        compact_terrain=args.compact_terrain, wasm_package=site / "pkg")
-            except (MetroPackageError, TerrainVerificationError) as error:
+            except (MetroPackageError, TerrainVerificationError, OutlineVerificationError) as error:
                 parser.error(str(error))
             if args.data_base:
                 outputs.insert(0, (data_root, ROOT / "release-data"))

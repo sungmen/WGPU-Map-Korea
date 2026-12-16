@@ -177,6 +177,9 @@ pub fn run(dataset: &Path, write: Option<&Path>, rebuild: Option<&Path>) -> Resu
                 min_height: number(&b["minHeight"]).unwrap_or(0.),
                 render_height: number(&b["renderHeight"]).context("Render height")?,
                 area_meters2: number(&b["areaMeters2"]).unwrap_or(0.),
+                building: b["building"].as_str().map(str::to_owned),
+                min_height_raw: b["minHeightRaw"].as_str().map(str::to_owned),
+                min_height_ignored: b["minHeightIgnored"].as_bool().unwrap_or(false),
                 polygons: outline(&mesh, &indices[start + roof..start + count], origin),
                 roofs: Vec::new(),
             });

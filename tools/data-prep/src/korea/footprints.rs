@@ -128,13 +128,18 @@ struct Chunk {
 }
 
 /// Attributes an outline chunk keeps; everything else in a record is derived.
-const OUTLINE_PROPERTIES: [&str; 6] = [
+/// `globalId` repeats the record key and is checked against it.
+const OUTLINE_PROPERTIES: [&str; 10] = [
     "name",
     "source",
     "height",
     "levels",
     "minHeight",
     "renderHeight",
+    "globalId",
+    "building",
+    "minHeightRaw",
+    "minHeightIgnored",
 ];
 
 fn codec_building(building: &Building, earcut: &mut earcut::Earcut<f64>) -> Result<CodecBuilding> {
@@ -148,6 +153,20 @@ fn codec_building(building: &Building, earcut: &mut earcut::Earcut<f64>) -> Resu
     {
         bail!("Outline chunks cannot keep the building property {extra}");
     }
+    if let Some(id) = properties.get("globalId") {
+        ensure!(
+            id.as_str() == Some(building.gid.as_str()),
+            "Building {} has a different globalId property",
+            building.gid
+        );
+    }
+    let text = |key: &str| -> Result<Option<String>> {
+        match properties.get(key) {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::String(value)) => Ok(Some(value.clone())),
+            Some(other) => bail!("Outline chunks keep {key} only as text, not {other}"),
+        }
+    };
     let number = |key: &str| properties.get(key).and_then(Value::as_f64);
     let polygons: Vec<Vec<Vec<[f64; 2]>>> = original_geometry(&building.geometry)?
         .0
@@ -186,6 +205,12 @@ fn codec_building(building: &Building, earcut: &mut earcut::Earcut<f64>) -> Resu
         min_height: number("minHeight").unwrap_or(0.),
         render_height: number("renderHeight").context("Roof")?,
         area_meters2: (building.area * 100.).round() / 100.,
+        building: text("building")?,
+        min_height_raw: text("minHeightRaw")?,
+        min_height_ignored: match properties.get("minHeightIgnored") {
+            None | Some(Value::Null) => false,
+            Some(value) => value.as_bool().context("minHeightIgnored")?,
+        },
         polygons,
         roofs,
     })
@@ -598,7 +623,7 @@ pub fn refresh(
             && fs::read_dir(&out)?.next().is_none(),
         "Use a separate, empty destination for building refresh"
     );
-    let receipt = read_json(receipt.to_owned())?;
+    let receipt = read_json(receipt)?;
     let dataset = receipt["datasetId"]
         .as_str()
         .context("Refresh dataset ID")?;
@@ -612,6 +637,13 @@ pub fn refresh(
         out.file_name().and_then(|name| name.to_str()) == Some(dataset),
         "Destination name does not match refresh receipt"
     );
+    // A release receipt that names the chunk format pins it to the dataset ID.
+    if let Some(format) = receipt.get("outlineChunks") {
+        ensure!(
+            format.as_bool() == Some(outlines),
+            "The release receipt requires outlineChunks={format}"
+        );
+    }
     let mut manifest = read_json(terrain_source.join("manifest.json"))?;
     ensure!(
         manifest["datasetId"] == "korea-261009-pages-shared-v4"
@@ -1382,8 +1414,10 @@ mod tests {
                 })
                 .collect::<Vec<_>>()
         };
+        // A chunk's x span, y span and building count.
+        type Span = ((usize, usize), (usize, usize), usize);
         // Buildings downloaded for every view window: all chunks touching it.
-        let fetched = |chunks: &[((usize, usize), (usize, usize), usize)]| {
+        let fetched = |chunks: &[Span]| {
             let mut total = 0;
             for x in (0..=SIDE - VIEW).step_by(4) {
                 for y in (0..=SIDE - VIEW).step_by(4) {

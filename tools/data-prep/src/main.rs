@@ -2,6 +2,8 @@ mod buildings;
 mod common;
 mod country;
 #[path = "../../../src/footprint_codec.rs"]
+// The browser-only `OutlineChunk` wrapper is unused here.
+#[allow(dead_code)]
 mod footprint_codec;
 mod korea;
 mod korea_subway;
