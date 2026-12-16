@@ -3381,7 +3381,8 @@ fn project_candidate(
         (-max[1]).max(min[1] - view.height) / view.height,
     )
     .max(0.);
-    if !visible || !(gap <= PROJECT_LIMIT) {
+    // A NaN gap (degenerate projection) is never kept.
+    if !visible || gap.is_nan() || gap > PROJECT_LIMIT {
         return None;
     }
     let size = (max[0] - min[0]).max(max[1] - min[1]);
