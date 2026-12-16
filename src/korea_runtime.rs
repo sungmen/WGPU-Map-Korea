@@ -854,7 +854,17 @@ impl KoreaRuntime {
     }
 
     pub fn unregister_candidates(&mut self, key: &str) {
-        self.candidates.remove(key);
+        let Some(chunk) = self.candidates.remove(key) else {
+            return;
+        };
+        // The adapter releases a loaded chunk's candidates before it calls
+        // `evict_resource`. Keep their bytes in the reservation the next load
+        // makes, as `evict_resource` does for candidates still registered.
+        if let Some(r) = self.resources.get_mut(key)
+            && matches!(r.state, State::Ready | State::CachedCpu | State::Reupload)
+        {
+            r.spec.cpu = r.spec.cpu.saturating_add(chunk.cpu_bytes);
+        }
     }
 
     /// The adapter charges its owners separately from native candidate state.
@@ -4308,12 +4318,23 @@ mod tests {
 
     #[test]
     fn an_evicted_chunk_reserves_room_for_its_candidates_again() {
+        // The browser adapter unregisters candidates while releasing the chunk,
+        // before `evict_resource`; other callers may evict directly.
+        for adapter_releases_first in [true, false] {
+            evicted_chunk_reserves_room_for_its_candidates(adapter_releases_first);
+        }
+    }
+
+    fn evicted_chunk_reserves_room_for_its_candidates(adapter_releases_first: bool) {
         let (mut runtime, _, _) = footprint_setup(&[30]);
         const KEY: &str = "overview:7/112/50:0";
         let gpu = runtime.resources[KEY].spec.gpu as f64;
         let owned = runtime.resources[KEY].spec.cpu + runtime.resource_aux_cpu(KEY);
         assert!(runtime.resource_aux_cpu(KEY) > 0);
         plan(&mut runtime, &view(stub(7, 1, 1)["bounds"].clone(), 7.));
+        if adapter_releases_first {
+            runtime.unregister_candidates(KEY);
+        }
         runtime.evict_resource(KEY).unwrap();
         // The next load must reserve everything it will own again, or a tight
         // budget accepts the request and then rejects the decoded chunk.
