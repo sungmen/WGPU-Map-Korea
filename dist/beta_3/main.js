@@ -169,8 +169,11 @@ async function loadData(restart=false){
   const signal=AbortSignal.any([scope.signal,controller.signal]);
   dataError=null;
   loadPromise=(async()=>{
+    // The manifest download does not need WASM, so both travel at once.
+    const page=fetchPage(base,'manifest.json',signal,256*1024);
+    page.catch(()=>{});
     await ensureWasm();signal.throwIfAborted();
-    const {value:next}=await fetchPage(base,'manifest.json',signal,256*1024);signal.throwIfAborted();
+    const {value:next}=await page;signal.throwIfAborted();
     const isApartment=await loadApartmentIds(base,next.apartmentIds,signal).catch(error=>{
       signal.throwIfAborted();
       console.warn('아파트 분류 자료를 불러오지 못했습니다.',error);
