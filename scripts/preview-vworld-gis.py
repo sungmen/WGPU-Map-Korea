@@ -26,7 +26,10 @@ from lib.building_height_payloads import json_bytes, read_json, write
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = "https://www.data.go.kr/data/15083092/fileData.do"
 PORTAL = "https://www.vworld.kr/dtmk/dtmk_ntads_s002.do?svcCde=NA&dsId=18"
+# The data portal lists KOGL type 1 (source attribution); the VWorld download
+# page, where the archive comes from, lists CC BY 2.0 KR. Both ask for the source.
 LICENSE = "https://www.kogl.or.kr/info/licenseType1.do"
+VWORLD_LICENSE = "https://creativecommons.org/licenses/by/2.0/kr/"
 # GitHub Pages: published site under 1 GB, each file under 100 MB.
 MAX_SITE_BYTES = 950_000_000
 MAX_FILE_BYTES = 99_000_000
@@ -101,31 +104,121 @@ def index_archive(archive, index, stem, source_sha):
     return dict(counts)
 
 
+def estimated_heights():
+    """The heights the browser draws for a building without any height data."""
+    text = (ROOT / "dist/beta_3/estimated-buildings.js").read_text()
+    value = lambda name: int(re.search(rf"export const {name} = (\d+);", text)[1])
+    return value("DEFAULT_APARTMENT_HEIGHT"), value("DEFAULT_BUILDING_HEIGHT")
+
+
+def height_policy_ko():
+    apartment, building = estimated_heights()
+    return (f"높이는 등록 높이(A16)를, 없으면 지상층수(A26) × {LEVEL_METERS}m를 씁니다. 둘 다 없는 건물은 자료에 "
+            f"높이가 없으며, 지도에는 이름이 아파트인 건물을 {apartment}m, 그 밖의 건물을 {building}m 모형으로 "
+            "추정해 표시하고 건물 정보의 높이와 실제 크기는 '데이터 없음'으로 표시합니다.")
+
+
+def height_policy_en():
+    apartment, building = estimated_heights()
+    return (f"GIS building register height (A16); else ground floors (A26) * {LEVEL_METERS} m; else no height: "
+            f"stored as the {MARKER_HEIGHT} m unknown marker, drawn by the browser as {apartment} m for apartment "
+            f"names and {building} m otherwise, and shown as no data in building details")
+
+
+def tracked_dist():
+    """Every app file the national packager publishes, as paths under dist/."""
+    listed = subprocess.check_output(["git", "ls-files", "-z", "--", "dist"], cwd=ROOT).decode()
+    return [Path(name) for name in listed.split("\0") if name]
+
+
 def stage_app(base, preview, dataset_id):
+    """Copy a packaged site and replace its app with the current dist/ app and WASM.
+
+    The base site supplies what packaging adds: the OSM metro and search data
+    and the deployment settings appended to dist/beta_3/deployment.js."""
     def ignore(directory, _names):
         return {"korea"} if Path(directory) == base / "data" else set()
 
     shutil.copytree(base, preview, ignore=ignore)
     app = preview / "beta_3"
-    shutil.copytree(ROOT / "dist/pkg", preview / "pkg", dirs_exist_ok=True)
-    for name in ("feature-details.js", "startup.js", "stream.js", "data-cache.js"):
-        shutil.copyfile(ROOT / "dist/beta_3" / name, app / name)
     config = app / "deployment.js"
+    packaged, current = config.read_text(), (ROOT / "dist/beta_3/deployment.js").read_text()
+    if not packaged.startswith(current):
+        raise ValueError("The base site was packaged from another deployment.js; package it again first")
+    app_files = {name.relative_to("dist") for name in tracked_dist()}
+    for relative in app_files - {Path("beta_3/deployment.js")}:
+        (preview / relative).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(ROOT / "dist" / relative, preview / relative)
+    # App files an older package had and dist no longer has.
+    for path in [path for path in preview.rglob("*") if path.is_file()]:
+        relative = path.relative_to(preview)
+        if relative.parts[0] != "data" and relative not in app_files and relative != Path(".nojekyll"):
+            path.unlink()
     text, count = re.subn(r'deployment\.defaultDataset = "[^"]+";',
-                          f'deployment.defaultDataset = "{dataset_id}";', config.read_text())
+                          f'deployment.defaultDataset = "{dataset_id}";', packaged)
     if count != 1:
         raise ValueError("Expected a packaged local site with one deployment override")
     config.write_text(text)
+    search = re.search(r'deployment\.searchBase = "[^"]+";', text) is not None
+    metro = re.search(r'deployment\.metro = \{', text) is not None
     page = app / "index.html"
     text = page.read_text().replace("<h1>대한민국 입체지도</h1>", "<h1>서울 GIS 건물 비교판</h1>")
     start = text.index('<p class="source-copy">배경지도와 건물에 OpenStreetMap')
     end = text.index('<span id="metro-source"', start)
-    details = ('<p class="source-copy">서울 건물 외곽선과 등록 높이는 국토교통부 GIS건물통합정보'
-               '<span id="building-snapshot"></span>를 사용합니다. 등록 높이가 없으면 층수 × 3m로, 층수도 없으면 일반 건물 높이로 추정해 표시합니다. '
-               '배경지도는 OpenStreetMap, 지형은 Copernicus GLO-30 자료를 사용합니다. ')
+    details = ('<p class="source-copy">서울 건물 외곽선과 높이는 국토교통부 GIS건물통합정보'
+               '<span id="building-snapshot"></span>를 가공했습니다(출처: 국토교통부, 공공누리 제1유형·브이월드 CC BY). '
+               + height_policy_ko() +
+               ' 건물 자료에는 OpenStreetMap 자료와 ODbL이 적용되지 않습니다. 배경지도는 OpenStreetMap'
+               + (', 장소 검색은 OpenStreetMap 가공 자료(ODbL 1.0)' if search else '') +
+               '를 사용합니다. 지형은 Copernicus GLO-30 DSM에서 추정했습니다. 원본 자료가 없는 지형은 표시하지 않습니다. ')
     text = text[:start] + details + text[end:]
-    text = text.replace('<div class="source-links">', f'<div class="source-links"><a href="{SOURCE}">국토교통부 GIS건물통합정보</a>', 1)
+    text = text.replace('<div class="source-links">', f'<div class="source-links"><a href="{SOURCE}">국토교통부 GIS건물통합정보</a>'
+                        f'<a href="{PORTAL}">브이월드 내려받기</a>', 1)
     page.write_text(text)
+    return {"search": search, "metro": metro}
+
+
+def notice(snapshot, options):
+    """The data notice for this site: GIS buildings, and the national notice's
+    background tile, terrain and OSM metro/search sections unchanged."""
+    blocks = (ROOT / "dist/beta_3/DATA-LICENSE.txt").read_text(encoding="utf-8").strip().split("\n\n")
+    kept = {block.split("\n", 1)[0]: block for block in blocks}
+    titles = ("배경 지도 타일", "지형") + (("전국 도시철도 평면 자료",) if options["metro"] else ())
+    sections = [kept[title] for title in titles]
+    search_lines = [line for block in blocks for line in block.split("\n") if line.startswith("검색 목록과 연결된")]
+    if len(search_lines) != 1:
+        raise ValueError("Expected one search notice line in dist/beta_3/DATA-LICENSE.txt")
+    buildings = "\n".join([
+        "건물 외곽선·높이",
+        f"국토교통부 GIS건물통합정보(AL_D010, {snapshot} 기준)를 가공했습니다. 원자료는 브이월드에서 내려받았습니다.",
+        "출처: 국토교통부. 공공데이터포털은 이용허락범위를 공공누리 제1유형(출처표시)으로, 브이월드 내려받기 화면은 "
+        "저작자표시(CC BY 2.0 KR)로 안내합니다. 재배포하거나 공개 이용할 때에는 출처를 표시합니다.",
+        "브이월드 안내에 따라 이 자료는 정보 제공 목적이며 법적 효력이 없습니다.",
+        height_policy_ko(),
+        "이 건물 자료에는 OpenStreetMap 건물 외곽선·높이를 쓰지 않으며 ODbL이 적용되지 않습니다.",
+        SOURCE, PORTAL, LICENSE, VWORLD_LICENSE])
+    parts = ["서울 GIS 건물 비교판 데이터 이용 안내", buildings]
+    if options["search"]:
+        parts.append("\n".join(["장소 검색", "© OpenStreetMap contributors.", search_lines[0],
+                                 "https://www.openstreetmap.org/copyright",
+                                 "https://opendatacommons.org/licenses/odbl/1-0/"]))
+    return "\n\n".join(parts + sections) + "\n"
+
+
+def finish_dataset(dataset, snapshot, options):
+    """Record the GIS attribution and height rules in the published data."""
+    text = notice(snapshot, options)
+    (dataset / "DATA-LICENSE.txt").write_text(text, encoding="utf-8")
+    manifest = read_json(dataset / "manifest.json")
+    manifest["licenseUrl"] = "DATA-LICENSE.txt"
+    manifest["heightPolicy"] = height_policy_en()
+    write(dataset / "manifest.json", json_bytes(manifest))
+    sources = read_json(dataset / "sources.json")
+    sources["buildings"] = {"provider": "국토교통부", "dataset": "GIS건물통합정보", "snapshot": str(snapshot),
+                            "source": SOURCE, "download": PORTAL, "license": LICENSE, "downloadLicense": VWORLD_LICENSE,
+                            "attribution": "출처: 국토교통부 GIS건물통합정보", "heightPolicy": height_policy_en()}
+    write(dataset / "sources.json", json_bytes(sources))
+    return text
 
 
 def build(args):
@@ -141,24 +234,32 @@ def build(args):
     with tempfile.TemporaryDirectory(prefix=".gis-seoul-", dir=output.parent) as tmp:
         work = Path(tmp)
         index, receipt, preview = work / "buildings.sqlite", work / "receipt.json", work / "preview"
-        counts = index_archive(archive, index, archive.stem, digest)
+        counts = None if args.dataset else index_archive(archive, index, archive.stem, digest)
         print(counts, flush=True)
         write(receipt, json_bytes({"datasetId": dataset_id, "snapshot": str(snapshot), "sourceKind": "vworld-gis",
                                   "file": {"file": archive.name, "sha256": digest, "bytes": archive.stat().st_size,
                                            "url": PORTAL},
                                   "buildings": {"provider": "국토교통부", "source": SOURCE, "license": LICENSE}}))
-        stage_app(base, preview, dataset_id)
+        options = stage_app(base, preview, dataset_id)
         dataset = preview / "data/korea" / dataset_id
-        subprocess.run([args.tool, "korea-refresh-buildings", "--terrain-source", args.terrain,
-                        "--index", index, "--receipt", receipt, "--out", dataset,
-                        *(["--outline-chunks"] if args.outline_chunks else [])], check=True)
+        if args.dataset:
+            # A dataset already generated from this archive, such as a rebuild
+            # kept elsewhere: copy it and check it again.
+            source = args.dataset.resolve(strict=True)
+            built = read_json(source / "manifest.json")
+            files = read_json(source / "sources.json")["files"]
+            if built["datasetId"] != dataset_id or not any(f["sha256"] == digest for f in files):
+                raise ValueError("The dataset was not generated from this archive")
+            shutil.copytree(source, dataset)
+        else:
+            if args.terrain is None:
+                raise ValueError("--terrain is required unless --dataset is given")
+            subprocess.run([args.tool, "korea-refresh-buildings", "--terrain-source", args.terrain,
+                            "--index", index, "--receipt", receipt, "--out", dataset,
+                            *(["--outline-chunks"] if args.outline_chunks else [])], check=True)
         subprocess.run([args.tool, "verify-footprints", "--dataset", dataset], check=True)
-        shutil.copyfile(ROOT / "dist/beta_3/DATA-LICENSE.txt", dataset / "DATA-LICENSE.txt")
-        with (dataset / "DATA-LICENSE.txt").open("a", encoding="utf-8") as notice:
-            notice.write(f"\n서울 건물 외곽선 및 높이 · 국토교통부 · {snapshot} · 공공누리 제1유형\n{SOURCE}\n{LICENSE}\n")
-        manifest = read_json(dataset / "manifest.json")
-        manifest["licenseUrl"] = "DATA-LICENSE.txt"
-        write(dataset / "manifest.json", json_bytes(manifest))
+        text = finish_dataset(dataset, snapshot, options)
+        (preview / "beta_3/DATA-LICENSE.txt").write_text(text, encoding="utf-8")
         sizes = [path.stat().st_size for path in preview.rglob("*") if path.is_file()]
         site_bytes = sum(sizes)
         if site_bytes > MAX_SITE_BYTES:
@@ -174,8 +275,11 @@ def build(args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    for name in ("archive", "output", "terrain", "report"):
+    for name in ("archive", "output", "report"):
         parser.add_argument("--" + name, required=True, type=Path)
+    parser.add_argument("--terrain", type=Path, help="terrain dataset for a new building dataset")
+    parser.add_argument("--dataset", type=Path,
+                        help="reuse a dataset already generated from the same archive instead of building one")
     parser.add_argument("--site", type=Path, default=ROOT / "out")
     parser.add_argument("--tool", type=Path, default=ROOT / "tools/data-prep/target/release/wgpu-map-data")
     parser.add_argument("--outline-chunks", action="store_true",

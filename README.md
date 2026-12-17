@@ -166,6 +166,21 @@ python3 scripts/package-national.py @.local-data/national-release.args --site-on
 
 데이터 호스트에는 지하철 제외 후 생성한 공개 패키지의 `manifest.json`, `files.json`과 데이터만 올린다. 이전 데이터를 이미 올렸다면 지하철 파일이 계속 다운로드되지 않도록 공개 폴더 전체를 교체하거나 새 HTTPS 디렉터리를 사용한다. 처음 게시할 때 실제 사이트에서 manifest, 노드 JSON, 압축 타일, 파일 목록에 접근할 수 있는지 확인한다. Pages 게시에는 저장소 쓰기 권한과 Pages 게시 소스를 설정할 권한이 필요하다. [GitHub Pages 게시 소스 설정](https://docs.github.com/en/pages/getting-started-with-github-pages/configuring-a-publishing-source-for-your-github-pages-site)
 
+### 서울 GIS 건물 비교판
+
+`scripts/preview-vworld-gis.py`는 국토교통부 GIS건물통합정보(브이월드에서 내려받은 `AL_D010_11_<날짜>.zip`)의 서울 건물로 비교판을 만든다. `--site`(기본 `out/`)에는 `package-national.py`로 만든 사이트를 지정한다. 스크립트는 그 사이트의 도시철도·장소 검색 자료와 `deployment.js` 설정을 유지하고, 앱과 WASM은 현재 `dist/`의 추적 파일 전체로 바꾼다. 사이트의 `deployment.js`가 현재 `dist/beta_3/deployment.js`로 시작하지 않으면 중단한다. 이미 같은 원본으로 만든 건물 자료가 있으면 `--dataset`으로 다시 쓰고, 없으면 `--terrain`과 `--outline-chunks`로 새로 만든다. 어느 쪽이든 `verify-footprints`로 다시 검사한다.
+
+```sh
+.local-data/vworld-national/venv/bin/python3 scripts/preview-vworld-gis.py \
+  --archive .local-data/vworld-national/shp/AL_D010_11_20261209.zip \
+  --dataset .local-data/regen-2026-12-17/seoul-261209-vworld-gis \
+  --site <패키징한-사이트> --output <새-폴더> --report <보고서.json>
+```
+
+- 출처: 국토교통부 GIS건물통합정보. [공공데이터포털](https://www.data.go.kr/data/15083092/fileData.do)은 공공누리 제1유형(출처표시), [브이월드 내려받기](https://www.vworld.kr/dtmk/dtmk_ntads_s002.do?svcCde=NA&dsId=18) 화면은 저작자표시(CC BY 2.0 KR)로 안내한다. 이 건물 자료에는 OSM 외곽선·높이와 ODbL이 적용되지 않는다.
+- 높이: 등록 높이(A16), 없으면 지상층수(A26) × 3m. 둘 다 없으면 자료에는 높이가 없고(1.5m 표시값), 지도에는 이름이 아파트인 건물을 50m, 그 밖의 건물을 12m로 추정해 그리며, 건물 정보의 높이와 실제 크기는 "데이터 없음"이다. 화면 고지, 데이터 폴더의 `DATA-LICENSE.txt`, `manifest.json`의 `heightPolicy`, `sources.json`의 `buildings`에 같은 규칙을 적는다.
+- 배경지도·장소 검색·도시철도는 OpenStreetMap(ODbL), 지형은 Copernicus GLO-30 고지를 그대로 둔다.
+
 위성지도는 기본 설정에서 꺼져 있다. 운영 계약에서 허용하는 지도 서비스·공개 사용 범위·필수 크레디트를 확인한 뒤 `dist/beta_3/deployment.js`의 `satellite`에 `{tileUrl, attribution}`을 설정하고 다시 패키징한다. `tileUrl`은 Web Mercator XYZ 템플릿이고 `attribution`은 제공자가 요구하는 표시 문구 및 링크다. 브라우저에 공개할 수 있는 정보만 넣는다.
 
 ## 공개용 소스
@@ -177,7 +192,7 @@ python3 scripts/package-national.py @.local-data/national-release.args --site-on
 - 프로젝트 자체 코드는 권리자가 MIT 라이선스를 부여할 수 있다. 실제 적용에는 권리자의 승인과 저작권자 표기가 필요하다. [MIT 라이선스 원문](https://opensource.org/license/mit)
 - MapLibre GL JS와 함께 배포하는 구성 요소의 BSD·MIT·ISC·Apache 고지, Rust/WASM 의존성과 표준 라이브러리 고지를 배포본에 포함한다. [MapLibre 및 JS 의존성](dist/vendor/MAPLIBRE-LICENSE.txt) · [WASM 의존성](dist/vendor/THIRD_PARTY_NOTICES.txt) · [Rust 표준 라이브러리](dist/vendor/RUST-LIBRARY-COPYRIGHT.html)
 - 로컬 데이터 전처리 도구를 바이너리로 별도 배포하는 경우 해당 도구의 의존성 조건도 적용된다. `smartstring`에 포함된 MPL 적용 소스는 수신자가 확보할 수 있도록 안내해야 한다. [MPL 배포 안내](https://www.mozilla.org/en-US/MPL/2.0/FAQ/#q8)
-- 지도 데이터는 출처별 조건을 따른다. OSM 가공 데이터는 ODbL, Copernicus 지형은 출처와 면책 고지가 적용된다. 기본 배경 지도 타일의 이용 조건도 별도로 적용된다. [데이터 이용 조건](dist/beta_3/DATA-LICENSE.txt) · [OpenStreetMap 타일 이용 정책](https://operations.osmfoundation.org/policies/tiles/)
+- 지도 데이터는 출처별 조건을 따른다. OSM 가공 데이터는 ODbL, Copernicus 지형은 출처와 면책 고지가 적용된다. 서울 GIS 비교판의 건물은 국토교통부 GIS건물통합정보(공공누리 제1유형, 브이월드 CC BY)로 출처를 표시한다. 기본 배경 지도 타일의 이용 조건도 별도로 적용된다. [데이터 이용 조건](dist/beta_3/DATA-LICENSE.txt) · [OpenStreetMap 타일 이용 정책](https://operations.osmfoundation.org/policies/tiles/)
 
 ## 검증
 
