@@ -1860,7 +1860,7 @@ impl KoreaRuntime {
         let mut target = self
             .lod_target
             .unwrap_or((zoom.floor() as i32).clamp(7, 13) as u32);
-        while target < 13 && zoom >= target as f64 + 1.15 {
+        while target < LEAF_ZOOM && zoom >= f64::from(target) + LOD_ENTER_ZOOM {
             target += 1;
         }
         while target > 7 && zoom < target as f64 - 0.15 {
@@ -2964,9 +2964,36 @@ const MIN_PIXELS_PER_BUILDING: f64 = 30.;
 /// `MIN_PIXELS_PER_BUILDING` keeps a small zoom back and forth from
 /// reloading the same chunk.
 const KEEP_PIXELS_PER_BUILDING: f64 = MIN_PIXELS_PER_BUILDING / 2.;
+/// A level becomes the LOD target this far above its own zoom (and stays down
+/// to 0.15 below it).
+const LOD_ENTER_ZOOM: f64 = 1.15;
+/// The speck test is for the far side of a pitched camera. Once the camera is
+/// zoomed in to the leaf level, a chunk reaching the screen-center ground
+/// point's depth is where it looks, and a dense block (hanok, villas) there is
+/// small per building but never a speck. The required density ramps from zero
+/// at that depth to the full value at this much farther, so a chunk just
+/// behind the center does not pop in or out. While zooming back out through
+/// the LOD hysteresis the full test applies everywhere, so a straight-down
+/// view still lets dense chunks go to the coarser ones.
+const FOCUS_DEPTH_RAMP: f64 = 0.25;
+/// Clip-space depth (w) of the ground point under the screen center, if the
+/// camera has one in front of it.
+fn focus_depth(view: &View) -> Option<f64> {
+    let m = &view.matrix;
+    // clip x = clip y = 0 at ground height 0, solved for mercator x and y.
+    let det = m[0] * m[5] - m[4] * m[1];
+    if !det.is_finite() || det.abs() < 1e-300 {
+        return None;
+    }
+    let x = (m[4] * m[13] - m[12] * m[5]) / det;
+    let y = (m[12] * m[1] - m[0] * m[13]) / det;
+    let w = m[3] * x + m[7] * y + m[15];
+    (w.is_finite() && w > 1e-10).then_some(w)
+}
 /// Whether a leaf chunk covers enough screen to be worth loading.
 /// A horizon-side chunk of a pitched camera shrinks to a few pixels while still
-/// holding hundreds of buildings. Coarser chunks always pass.
+/// holding hundreds of buildings. Coarser chunks always pass, and so does a
+/// chunk at the screen center's depth or nearer (see `FOCUS_DEPTH_RAMP`).
 fn dense_enough(view: &View, spec: &ResourceSpec) -> bool {
     covers_pixels(view, spec, MIN_PIXELS_PER_BUILDING)
 }
@@ -2978,8 +3005,23 @@ fn covers_pixels(view: &View, spec: &ResourceSpec, pixels_per_building: f64) -> 
     if spec.footprint_zoom() < LEAF_ZOOM || spec.instances == 0 {
         return true;
     }
-    let b = spec.bounds;
+    // A corner at or behind the camera plane has no finite size to judge.
+    let Some((area, nearest)) = ground_footprint(view, &spec.bounds) else {
+        return true;
+    };
+    // Without a ground point under the center, keep the full threshold.
+    let ramp = focus_depth(view)
+        .filter(|_| view.zoom >= f64::from(LEAF_ZOOM) + LOD_ENTER_ZOOM)
+        .map_or(1., |focus| {
+            ((nearest / focus - 1.) / FOCUS_DEPTH_RAMP).clamp(0., 1.)
+        });
+    area >= f64::from(spec.instances) * pixels_per_building * ramp
+}
+/// Screen pixels of a ground box and the clip depth of its nearest corner, or
+/// `None` when a corner is at or behind the camera plane.
+fn ground_footprint(view: &View, b: &[f64; 4]) -> Option<(f64, f64)> {
     let mut corners = [[0.; 2]; 4];
+    let mut nearest = f64::INFINITY;
     for (corner, (x, y)) in
         corners
             .iter_mut()
@@ -2991,10 +3033,10 @@ fn covers_pixels(view: &View, spec: &ResourceSpec, pixels_per_building: f64) -> 
                 .map(|column| view.matrix[column * 4 + row] * position[column])
                 .sum()
         });
-        // A corner at or behind the camera plane has no finite size to judge.
         if clip[3] <= 1e-10 || clip.iter().any(|value| !value.is_finite()) {
-            return true;
+            return None;
         }
+        nearest = nearest.min(clip[3]);
         *corner = [
             clip[0] / clip[3] * view.width * 0.5,
             clip[1] / clip[3] * view.height * 0.5,
@@ -3008,7 +3050,7 @@ fn covers_pixels(view: &View, spec: &ResourceSpec, pixels_per_building: f64) -> 
         .sum::<f64>()
         .abs()
         * 0.5;
-    area >= f64::from(spec.instances) * pixels_per_building
+    Some((area, nearest))
 }
 fn parse_key(key: &str) -> Result<(u32, u32, u32), String> {
     let mut parts = key.split('/');
@@ -3712,42 +3754,114 @@ mod tests {
                 instances,
                 geometry: [0, 0],
             };
-        let view = flat_view(1.);
-        // flat_view maps 1/40 of the world to 400 px: a 0.0125-wide box is 200 px.
-        let near = [0.49, 0.49, 0.5025, 0.5025];
-        let pixels = 200. * 200.;
+        // Leaning toward the top of the screen: w = 21 - 40y, so the screen
+        // center (0.5, 0.5) is at depth 1 and smaller y is farther away.
+        let view = pitched_view();
+        assert_eq!(focus_depth(&view), Some(1.));
+        // Every corner of `far` is at least 1.7 times the center's depth.
+        let far = [0.49, 0.47, 0.5025, 0.4825];
+        let (pixels, nearest) = ground_footprint(&view, &far).unwrap();
+        assert!((nearest - 1.7).abs() < 1e-9);
         let roomy = (pixels / (MIN_PIXELS_PER_BUILDING * 1.5)) as u32;
         let crowded = (pixels / (MIN_PIXELS_PER_BUILDING * 0.5)) as u32;
-        assert!(dense_enough(&view, &spec(None, "13/0/0", near, roomy)));
-        assert!(!dense_enough(&view, &spec(None, "13/0/0", near, crowded)));
+        assert!(dense_enough(&view, &spec(None, "13/0/0", far, roomy)));
+        assert!(!dense_enough(&view, &spec(None, "13/0/0", far, crowded)));
         assert!(!dense_enough(
             &view,
-            &spec(Some(13), "12/0/0", near, crowded)
+            &spec(Some(13), "12/0/0", far, crowded)
         ));
         // A loaded chunk stays needed down to half the loading density.
         let between = (pixels / (MIN_PIXELS_PER_BUILDING * 0.75)) as u32;
         let speck = (pixels / (KEEP_PIXELS_PER_BUILDING * 0.5)) as u32;
-        assert!(!dense_enough(&view, &spec(None, "13/0/0", near, between)));
+        assert!(!dense_enough(&view, &spec(None, "13/0/0", far, between)));
         assert!(dense_enough_to_keep(
             &view,
-            &spec(None, "13/0/0", near, between)
+            &spec(None, "13/0/0", far, between)
         ));
         assert!(!dense_enough_to_keep(
             &view,
-            &spec(None, "13/0/0", near, speck)
+            &spec(None, "13/0/0", far, speck)
         ));
         assert!(dense_enough_to_keep(
             &view,
-            &spec(None, "12/0/0", near, speck)
+            &spec(None, "12/0/0", far, speck)
         ));
         // Coarser ancestors and empty descriptors are never skipped.
-        assert!(dense_enough(&view, &spec(None, "12/0/0", near, crowded)));
-        assert!(dense_enough(&view, &spec(None, "13/0/0", near, 0)));
+        assert!(dense_enough(&view, &spec(None, "12/0/0", far, crowded)));
+        assert!(dense_enough(&view, &spec(None, "13/0/0", far, 0)));
         // A corner behind the camera has no finite size to judge.
         assert!(dense_enough(
             &flat_view(-1.),
-            &spec(None, "13/0/0", near, crowded)
+            &spec(None, "13/0/0", far, crowded)
         ));
+    }
+
+    /// `flat_view` leaning back: w = 21 - 40y, depth 1 at the screen center.
+    fn pitched_view() -> View {
+        let mut view = flat_view(21.);
+        view.matrix[7] = -40.;
+        view
+    }
+
+    #[test]
+    fn a_dense_leaf_chunk_where_the_camera_looks_is_never_a_speck() {
+        // Bukchon at 14.65/pitch 58: a hanok block of 384 buildings at the
+        // screen center had 28.3 px per building and was never requested,
+        // although its tile was drawn and no ancestor held those buildings.
+        let spec = |bounds: [f64; 4], instances| ResourceSpec {
+            key: "overview:13/0/0:6".into(),
+            kind: Kind::Overview,
+            node: "13/0/0".into(),
+            detail_zoom: None,
+            origin: [0.; 3],
+            bounds,
+            payloads: Vec::new(),
+            terrain_keys: Vec::new(),
+            cpu: 0,
+            gpu: 0,
+            transient: 0,
+            work: 0,
+            instances,
+            geometry: [0, 0],
+        };
+        let view = pitched_view();
+        let speck = |bounds: [f64; 4], per_building: f64| {
+            let (pixels, _) = ground_footprint(&view, &bounds).unwrap();
+            (pixels / per_building) as u32
+        };
+        // Straddling the screen center: loads at any density, and stays.
+        let center = [0.49, 0.49, 0.5025, 0.5025];
+        let crowded = spec(center, speck(center, 1.));
+        assert!(dense_enough(&view, &crowded));
+        assert!(dense_enough_to_keep(&view, &crowded));
+        // Just behind it (nearest corner at 1.125x the center depth) half
+        // the threshold applies, so the picture has no edge to pop across.
+        let behind = [0.49, 0.485, 0.5025, 0.496875];
+        let (_, nearest) = ground_footprint(&view, &behind).unwrap();
+        assert!((nearest - 1.125).abs() < 1e-9);
+        assert!(dense_enough(
+            &view,
+            &spec(behind, speck(behind, MIN_PIXELS_PER_BUILDING * 0.6))
+        ));
+        assert!(!dense_enough(
+            &view,
+            &spec(behind, speck(behind, MIN_PIXELS_PER_BUILDING * 0.4))
+        ));
+        // Straight down the whole screen is at the focus depth.
+        let flat = flat_view(1.);
+        assert!(dense_enough(&flat, &spec(center, speck(center, 1.))));
+        // Zooming back out through the LOD hysteresis judges it as before.
+        let mut leaving = pitched_view();
+        leaving.zoom = f64::from(LEAF_ZOOM) + LOD_ENTER_ZOOM - 0.01;
+        let sparse = speck(center, MIN_PIXELS_PER_BUILDING * 0.9);
+        assert!(!dense_enough(&leaving, &spec(center, sparse)));
+        leaving.zoom += 0.01;
+        assert!(dense_enough(&leaving, &spec(center, sparse)));
+        // No ground point under the center: the full threshold as before.
+        let mut sideways = pitched_view();
+        sideways.matrix[0] = 0.;
+        sideways.matrix[4] = 0.;
+        assert_eq!(focus_depth(&sideways), None);
     }
 
     fn view(bounds: Value, zoom: f64) -> String {
