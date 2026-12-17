@@ -3808,10 +3808,14 @@ fn roof_specks_to_fit(cells: &mut [Vec<Ranked<'_, '_>>], remaining: u64) {
                 .error_pixels
                 .is_some_and(|error| error <= SPECK_ROOF_ERROR_PIXELS)
     };
-    // One representative per canonical object: the copy admission takes
-    // first, whatever the order of the cells. Selected shapes come first,
-    // then `share_cells` admits every larger shape before any late one, each
-    // tier in `rank_cmp` order (a total order).
+    // One representative per canonical object, an estimate of the copy
+    // admission takes: selected shapes first, then `share_cells` admits every
+    // larger shape before any late one. Within a tier it is exact only when
+    // the copies share a cell and a cost, as copies of one outline do (the
+    // cell and the work both come from the copy's own geometry): each cell's
+    // quota pass meets them in `rank_cmp` order. Copies that differed would
+    // only change how many specks get a roof; `share_cells` still holds the
+    // budget, and each roofed copy passes the size and error gate itself.
     let admission_order = |a: &Ranked<'_, '_>, b: &Ranked<'_, '_>| {
         b.selected
             .cmp(&a.selected)
