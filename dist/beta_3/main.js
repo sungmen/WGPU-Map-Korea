@@ -3,7 +3,7 @@ import * as maplibre from '../vendor/maplibre-gl.mjs';
 import {skyAt} from '../sky.js';
 import {QUALITY_PRESETS,qualityDimensions} from '../quality.js';
 import {createRendererLifecycle} from '../renderer-lifecycle.js';
-import {createNationalStream,DEFAULT_TERRAIN_OPACITY} from './stream.js?v=retry-limits';
+import {createNationalStream,DEFAULT_TERRAIN_OPACITY} from './stream.js?v=cache-keep';
 import {fetchPage,loadApartmentIds} from './resources.js?v=retry-limits';
 import {createNationalMetrics} from './performance.js';
 import {createFrameCamera,createPlanScheduler} from './camera-frame.js?v=rest-plan';

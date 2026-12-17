@@ -10,13 +10,13 @@
   <!-- Fetch every startup module at once instead of one import level at a
        time, main.js first. tests/module-preload.test.js keeps this list equal
        to main.js and its static import graph. -->
-  <link rel="modulepreload" href="./main.js?v=rest-plan">
+  <link rel="modulepreload" href="./main.js?v=cache-keep">
   <link rel="modulepreload" href="./deployment.js?v=gunpo-light">
   <link rel="modulepreload" href="../vendor/maplibre-gl.mjs">
   <link rel="modulepreload" href="../sky.js">
   <link rel="modulepreload" href="../quality.js">
   <link rel="modulepreload" href="../renderer-lifecycle.js">
-  <link rel="modulepreload" href="./stream.js?v=retry-limits">
+  <link rel="modulepreload" href="./stream.js?v=cache-keep">
   <link rel="modulepreload" href="./resources.js?v=retry-limits">
   <link rel="modulepreload" href="./performance.js">
   <link rel="modulepreload" href="./camera-frame.js?v=rest-plan">
@@ -30,7 +30,7 @@
   <link rel="modulepreload" href="./directions.js?v=cancel-stale">
   <link rel="modulepreload" href="./favorites.js">
   <link rel="modulepreload" href="./metro-overlay.js?v=map-tools">
-  <link rel="modulepreload" href="./data-cache.js?v=retry-limits">
+  <link rel="modulepreload" href="./data-cache.js?v=cache-keep">
   <link rel="modulepreload" href="./estimated-buildings.js?v=building-estimates">
   <link rel="modulepreload" href="./measurement-ground.js?v=urban-terrain">
   <link rel="modulepreload" href="./terrain-data.js?v=urban-terrain">
@@ -229,6 +229,6 @@
     </div>
   </details>
   <div id="message" role="status" hidden></div>
-  <script type="module" src="./main.js?v=rest-plan"></script>
+  <script type="module" src="./main.js?v=cache-keep"></script>
 </body>
 </html>

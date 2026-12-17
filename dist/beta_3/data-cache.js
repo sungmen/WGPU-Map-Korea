@@ -5,7 +5,10 @@
 import {MIB,sha256} from './resources.js?v=retry-limits';
 
 const DIGEST=/^[0-9a-f]{64}$/;
-const PREFIX='wgpumap-data-v1:';
+// v2 keeps several stores per folder. The previous release (v1) deleted every
+// other v1 store of its folder; with a separate prefix neither release deletes
+// the other's stores, and v2 leaves the v1 stores alone too.
+const PREFIX='wgpumap-data-v2:';
 
 // Reading `caches` itself throws a SecurityError where storage is blocked,
 // such as an opaque-origin frame. The map then keeps only its memory cache.
@@ -14,25 +17,41 @@ function browserStorage() {
 }
 // The folder holding a dataset version: `.../data/korea/` for `.../data/korea/<id>/`.
 const versionParent=namespace=>namespace.replace(/[^/]*\/?$/,'');
+// Stores kept per dataset folder, the open one included. Different datasets of
+// one site, or versions compared side by side, keep their files; only stores
+// that were opened longest ago are deleted.
+export const STORES_PER_FOLDER=3;
+// When a store was last opened; not a digest, so never served as a file.
+const OPENED_PATH='/.wgpumap-data/opened';
 
 export function createDataCache({namespace='',memoryBytes=16*MIB,storage=browserStorage(),
-  origin=globalThis.location?.origin??'http://localhost'}={}) {
+  origin=globalThis.location?.origin??'http://localhost',now=Date.now}={}) {
   // Newest entries are last; a hit moves its entry to the end.
   const memory=new Map();let memoryUsed=0;
   const name=PREFIX+namespace;
   let persistent=false;
   try{persistent=typeof storage?.open==='function';}catch{}
-  // One persistent store per dataset folder. Stores of other versions in the
-  // same folder are deleted so old versions do not pile up on disk. Stores of
-  // other sites or folders on this origin, possibly open in another tab, stay.
+  // One persistent store per dataset. Within a dataset folder only the stores
+  // opened most recently are kept, so old versions do not pile up on disk.
+  // Stores of other sites or folders on this origin, possibly open in another
+  // tab, stay.
+  const lastOpened=async store=>{
+    try{return Number(await (await store.match(origin+OPENED_PATH))?.text())||0;}catch{return 0;}
+  };
   const opened=(async()=>{
     if(!persistent)return null;
     try {
+      const own=await storage.open(name);
+      try{await own.put(origin+OPENED_PATH,new Response(String(now())));}catch{}
+      const siblings=[];
       for(const key of await storage.keys()){
         if(!key.startsWith(PREFIX)||key===name)continue;
-        if(versionParent(key.slice(PREFIX.length))===versionParent(namespace))await storage.delete(key);
+        if(versionParent(key.slice(PREFIX.length))!==versionParent(namespace))continue;
+        siblings.push({key,opened:await lastOpened(await storage.open(key))});
       }
-      return await storage.open(name);
+      siblings.sort((a,b)=>b.opened-a.opened);
+      for(const {key} of siblings.slice(STORES_PER_FOLDER-1))await storage.delete(key);
+      return own;
     }catch{return null;}
   })();
   const entryUrl=digest=>`${origin}/.wgpumap-data/${digest}`;
