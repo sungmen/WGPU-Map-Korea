@@ -229,6 +229,67 @@ fn decode_peak_bytes(
     geometry * 6 + instances * 3 + metadata * 7 + buildings * 512
 }
 
+/// Which generator formula a footprint chunk's `cpuBytes` came from. Datasets
+/// written by earlier generators stay valid while they reserve at least what
+/// a decoded chunk keeps today; only the formulas generators wrote are known.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CpuReservation {
+    /// [`footprint_codec::resident_cpu_bytes`], the current generator.
+    Resident,
+    /// The 0ca8408 generator: also the anchored copy kept for picking
+    /// (28-byte vertices, a second u32 index set, a 104-byte record each).
+    ResidentWithAnchored,
+    /// Every generator from 11ab4a9 to 09d4c14, and preview-kogl-heights.py:
+    /// four times the packed geometry and metadata, the instances, and 512
+    /// bytes per building.
+    Legacy,
+}
+
+impl CpuReservation {
+    const ALL: [Self; 3] = [Self::Resident, Self::ResidentWithAnchored, Self::Legacy];
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Resident => "resident",
+            Self::ResidentWithAnchored => "residentWithAnchored",
+            Self::Legacy => "legacy",
+        }
+    }
+
+    /// Classifies a chunk's reservation. Less than the resident bound could
+    /// let the browser exceed its memory budget; any other value is not what
+    /// a generator wrote.
+    fn of(
+        cpu: u64,
+        vertices: usize,
+        indices: usize,
+        buildings: usize,
+        metadata_bytes: usize,
+    ) -> Result<(Self, u64)> {
+        let resident =
+            footprint_codec::resident_cpu_bytes(vertices, indices, buildings, metadata_bytes);
+        let formula = |kind| match kind {
+            Self::Resident => resident,
+            Self::ResidentWithAnchored => resident + vertices * 28 + indices * 4 + buildings * 104,
+            Self::Legacy => {
+                (vertices * 28 + indices * 4) * 4
+                    + buildings * 56
+                    + metadata_bytes * 4
+                    + buildings * 512
+            }
+        };
+        ensure!(
+            cpu >= resident as u64,
+            "Footprint memory reservation below the resident bound ({cpu} < {resident})"
+        );
+        let kind = Self::ALL
+            .into_iter()
+            .find(|&kind| formula(kind) as u64 == cpu)
+            .context("Footprint memory reservation mismatch")?;
+        Ok((kind, resident as u64))
+    }
+}
+
 /// Writes a chunk as one compact outline file. The runtime rebuilds the
 /// packed buffers with the same code, so every count here is exact.
 fn save_outline_chunk(
@@ -1088,6 +1149,14 @@ pub(super) fn decoded(root: &Path, descriptor: &Value) -> Result<Vec<u8>> {
     Ok(result)
 }
 
+/// What one verified chunk contributes to the validation report.
+struct ChunkCheck {
+    buildings: usize,
+    reservation: CpuReservation,
+    /// What the current generator would reserve for the same chunk.
+    resident_cpu_bytes: u64,
+}
+
 fn validate_chunk(
     resource: &Value,
     mesh: &[u8],
@@ -1096,7 +1165,7 @@ fn validate_chunk(
     document: &Value,
     metadata_bytes: usize,
     outline: bool,
-) -> Result<usize> {
+) -> Result<ChunkCheck> {
     ensure!(
         mesh.len().is_multiple_of(28)
             && indices.len().is_multiple_of(12)
@@ -1115,18 +1184,20 @@ fn validate_chunk(
     );
     ensure!(
         resource["gpuBytes"].as_u64() == Some((mesh.len() + indices.len()) as u64)
-            && resource["cpuBytes"].as_u64()
-                == Some(footprint_codec::resident_cpu_bytes(
-                    mesh.len() / 28,
-                    indices.len() / 4,
-                    instances.len() / 56,
-                    metadata_bytes,
-                ) as u64)
             && resource["transientBytes"]
                 .as_u64()
                 .is_some_and(|v| v <= 32 * 1024 * 1024),
         "Footprint memory reservation mismatch"
     );
+    let (reservation, resident_cpu_bytes) = CpuReservation::of(
+        resource["cpuBytes"]
+            .as_u64()
+            .context("Footprint memory reservation mismatch")?,
+        mesh.len() / 28,
+        indices.len() / 4,
+        instances.len() / 56,
+        metadata_bytes,
+    )?;
     let buildings = document["buildings"]
         .as_array()
         .context("Metadata buildings")?;
@@ -1248,7 +1319,11 @@ fn validate_chunk(
         vertex_cursor == mesh.len() / 28 && index_cursor == indices.len() / 4,
         "Unused/unowned footprint geometry"
     );
-    Ok(buildings.len())
+    Ok(ChunkCheck {
+        buildings: buildings.len(),
+        reservation,
+        resident_cpu_bytes,
+    })
 }
 
 pub fn verify(dataset: &Path) -> Result<()> {
@@ -1272,6 +1347,12 @@ pub fn verify(dataset: &Path) -> Result<()> {
     let mut max_features = 0u64;
     let mut max_node_cpu = 0u64;
     let mut max_feature_vertices = 0u64;
+    let mut total_cpu = 0u64;
+    let mut resident_cpu = 0u64;
+    let mut reservations: BTreeMap<&str, u64> = CpuReservation::ALL
+        .into_iter()
+        .map(|kind| (kind.name(), 0))
+        .collect();
     let temporary = std::env::temp_dir().join(format!(
         "wgpu-footprint-validation-{}-{}.sqlite",
         std::process::id(),
@@ -1320,9 +1401,13 @@ pub fn verify(dataset: &Path) -> Result<()> {
                     text.len(),
                 )
             };
-            let count = validate_chunk(
+            let check = validate_chunk(
                 resource, &mesh, &indices, &instances, &metadata, text, outline,
-            )? as u64;
+            )
+            .with_context(|| format!("Resource {}", resource["key"]))?;
+            let count = check.buildings as u64;
+            *reservations.entry(check.reservation.name()).or_default() += 1;
+            resident_cpu += check.resident_cpu_bytes;
             appearances += count;
             if key.z == LEAF_Z || resource["detailZoom"] == LEAF_Z {
                 leaves += count;
@@ -1351,6 +1436,7 @@ pub fn verify(dataset: &Path) -> Result<()> {
             }
             let cpu = resource["cpuBytes"].as_u64().unwrap();
             node_cpu += cpu;
+            total_cpu += cpu;
             max_cpu = max_cpu.max(cpu);
             max_gpu = max_gpu.max(resource["gpuBytes"].as_u64().unwrap());
             max_transient = max_transient.max(resource["transientBytes"].as_u64().unwrap());
@@ -1365,7 +1451,7 @@ pub fn verify(dataset: &Path) -> Result<()> {
         manifest["canonicalBuildings"].as_u64() == Some(leaves),
         "Canonical leaf coverage mismatch"
     );
-    let report = json!({"buildingRepresentation":REPRESENTATION,"complete":true,"canonicalLeafBuildings":leaves,"canonicalLeafVertices":leaf_vertices,"canonicalLeafIndices":leaf_indices,"canonicalLeafGeometryBytes":leaf_geometry,"resourceChunks":resources,"buildingAppearances":appearances,"geometryBytes":geometry,"compressedFootprintPayloadBytes":compressed,"maxResourceCpuBytes":max_cpu,"maxResourceGpuBytes":max_gpu,"maxResourceTransientBytes":max_transient,"maxResourceBuildings":max_features,"maxNodeCpuBytes":max_node_cpu,"maxCanonicalFootprintVertices":max_feature_vertices,"elapsedSeconds":started.elapsed().as_secs_f64(),"peakResidentBytes":peak_resident_bytes()});
+    let report = json!({"buildingRepresentation":REPRESENTATION,"complete":true,"canonicalLeafBuildings":leaves,"canonicalLeafVertices":leaf_vertices,"canonicalLeafIndices":leaf_indices,"canonicalLeafGeometryBytes":leaf_geometry,"resourceChunks":resources,"buildingAppearances":appearances,"geometryBytes":geometry,"compressedFootprintPayloadBytes":compressed,"maxResourceCpuBytes":max_cpu,"maxResourceGpuBytes":max_gpu,"maxResourceTransientBytes":max_transient,"maxResourceBuildings":max_features,"maxNodeCpuBytes":max_node_cpu,"maxCanonicalFootprintVertices":max_feature_vertices,"cpuReservationChunks":reservations,"totalResourceCpuBytes":total_cpu,"totalResidentCpuBytes":resident_cpu,"elapsedSeconds":started.elapsed().as_secs_f64(),"peakResidentBytes":peak_resident_bytes()});
     write_json(dataset.join("footprint-validation-report.json"), &report)?;
     let mut quality = read_json(dataset.join("quality.json"))?;
     // Keep source V2 grounding failures as provenance, not as a claim that the
@@ -1379,7 +1465,7 @@ pub fn verify(dataset: &Path) -> Result<()> {
     quality["skipReasons"] = json!({});
     write_json(dataset.join("quality.json"), &quality)?;
     println!(
-        "Verified {resources} resources, {leaves} complete canonical footprints, {appearances} appearances"
+        "Verified {resources} resources, {leaves} complete canonical footprints, {appearances} appearances; CPU reservations {reservations:?}, {total_cpu} bytes ({resident_cpu} resident)"
     );
     Ok(())
 }
@@ -1639,17 +1725,43 @@ mod tests {
             let text = decoded(&out, &resource["metadata"]).unwrap().len();
             let mut metadata: Value =
                 serde_json::from_slice(&decoded(&out, &resource["metadata"]).unwrap()).unwrap();
-            validate_chunk(
+            let check = validate_chunk(
                 &resource, &mesh, &indices, &instances, &metadata, text, false,
             )
             .unwrap();
+            assert_eq!(check.reservation, CpuReservation::Resident);
             // The reservation is exactly what a decoded chunk can keep.
             let mut short = resource.clone();
             short["cpuBytes"] = json!(resource["cpuBytes"].as_u64().unwrap() - 1);
-            assert!(
-                validate_chunk(&short, &mesh, &indices, &instances, &metadata, text, false)
-                    .is_err()
-            );
+            let error = validate_chunk(&short, &mesh, &indices, &instances, &metadata, text, false)
+                .err()
+                .unwrap();
+            assert!(error.to_string().contains("below the resident bound"));
+            // Earlier generators' larger reservations still verify; any other
+            // value above the bound is not one a generator wrote.
+            let (vertices, index_count, buildings) =
+                (mesh.len() / 28, indices.len() / 4, instances.len() / 56);
+            for (cpu, kind) in [
+                (
+                    check.resident_cpu_bytes as usize
+                        + vertices * 28
+                        + index_count * 4
+                        + buildings * 104,
+                    Some(CpuReservation::ResidentWithAnchored),
+                ),
+                (
+                    (mesh.len() + indices.len()) * 4 + instances.len() + text * 4 + buildings * 512,
+                    Some(CpuReservation::Legacy),
+                ),
+                (check.resident_cpu_bytes as usize + 1, None),
+                (64 * 1024 * 1024, None),
+            ] {
+                let mut old = resource.clone();
+                old["cpuBytes"] = json!(cpu);
+                let result =
+                    validate_chunk(&old, &mesh, &indices, &instances, &metadata, text, false);
+                assert_eq!(result.ok().map(|c| c.reservation), kind, "{cpu}");
+            }
             // Chunk metadata carries no unread fields and no f64 digit noise.
             let first = &metadata["buildings"][0];
             assert!(first.get("center").is_none());
@@ -1697,6 +1809,33 @@ mod tests {
             );
         }
         fs::remove_dir_all(out).unwrap();
+    }
+    #[test]
+    fn an_earlier_generator_reservation_must_still_cover_the_resident_bound() {
+        // One small building: the legacy formula reserves less than a decoded
+        // chunk keeps today, so the chunk needs regenerating.
+        let (vertices, indices, buildings, metadata) = (8, 36, 1, 300);
+        let resident =
+            footprint_codec::resident_cpu_bytes(vertices, indices, buildings, metadata) as u64;
+        let legacy = ((vertices * 28 + indices * 4) * 4 + 56 + metadata * 4 + 512) as u64;
+        assert!(legacy < resident);
+        let error = CpuReservation::of(legacy, vertices, indices, buildings, metadata)
+            .err()
+            .unwrap();
+        assert!(error.to_string().contains("below the resident bound"));
+        assert_eq!(
+            CpuReservation::of(resident, vertices, indices, buildings, metadata).unwrap(),
+            (CpuReservation::Resident, resident)
+        );
+        // A large chunk's legacy reservation is above the bound and accepted.
+        let (vertices, indices, buildings, metadata) = (12_852, 16_872, 204, 40_000);
+        let legacy = ((vertices * 28 + indices * 4) * 4 + buildings * 568 + metadata * 4) as u64;
+        assert_eq!(
+            CpuReservation::of(legacy, vertices, indices, buildings, metadata)
+                .unwrap()
+                .0,
+            CpuReservation::Legacy
+        );
     }
     #[test]
     fn outline_chunks_rebuild_the_packed_chunk_counts_and_pass_validation() {
