@@ -1089,6 +1089,7 @@ impl KoreaRuntime {
             }
         }
         let mut render_resources = subway_resources;
+        let mut kept_in_flight = BTreeSet::new();
         if view.buildings && self.building_representation == FOOTPRINT_REPRESENTATION {
             self.collect_footprint_resources(
                 &footprint_nodes,
@@ -1096,6 +1097,7 @@ impl KoreaRuntime {
                 &hierarchy_view,
                 &mut render_resources,
                 &mut wanted,
+                &mut kept_in_flight,
             );
             if view.ground {
                 let demand = self.building_demand(&render_resources, &wanted, &view);
@@ -1212,8 +1214,13 @@ impl KoreaRuntime {
         // Evictions are proposals until the adapter confirms them. Moving
         // Reserved to Requested only changes network and transient usage.
         let mut usage = self.usage();
-        let evictions =
-            self.eviction_candidates(&wanted, &render_resources, &hierarchy_view, &usage);
+        let evictions = self.eviction_candidates(
+            &wanted,
+            &render_resources,
+            &kept_in_flight,
+            &hierarchy_view,
+            &usage,
+        );
         // A chunk kept beside the view may be evicted under pressure. It is
         // then no longer drawn, so the adapter can release it.
         for key in &evictions {
@@ -2006,6 +2013,7 @@ impl KoreaRuntime {
         view: &View,
         render_resources: &mut BTreeSet<String>,
         wanted: &mut BTreeSet<String>,
+        kept_in_flight: &mut BTreeSet<String>,
     ) {
         let mut visible = BTreeMap::new();
         let retain = padded_bounds(view.bounds, RETAIN_PADDING);
@@ -2068,6 +2076,28 @@ impl KoreaRuntime {
                     .any(|bounds| intersects(bounds, &resource.spec.bounds))
             {
                 visible.insert(resource.spec.key.as_str(), resource);
+            }
+        }
+        // A transfer the camera just turned or zoomed away from may finish
+        // within the margin that keeps a loaded chunk drawn beside the view,
+        // so turning back does not request it again. It is not wanted:
+        // memory a waiting request needs, or a wanted request it keeps from
+        // the network, still cancels it (`eviction_candidates`), and leaving
+        // the margin cancels it on the next plan. It does not count against
+        // the pending limit, so it never holds back new requests.
+        for resource in self.resources.values() {
+            if resource.spec.kind == Kind::Overview
+                && matches!(
+                    resource.state,
+                    State::Requested | State::Downloaded | State::Decoding
+                )
+                && !visible.contains_key(resource.spec.key.as_str())
+                && resource.spec.detail_visible_at(view.zoom)
+                && intersects(&resource.spec.bounds, &retain)
+                && dense_enough_to_keep(view, &resource.spec)
+            {
+                kept_in_flight.insert(resource.spec.key.clone());
+                pending -= 1;
             }
         }
 
@@ -2489,6 +2519,7 @@ impl KoreaRuntime {
         &self,
         wanted: &BTreeSet<String>,
         render: &BTreeSet<String>,
+        kept_in_flight: &BTreeSet<String>,
         view: &View,
         usage: &RuntimeUsage,
     ) -> Vec<String> {
@@ -2530,11 +2561,47 @@ impl KoreaRuntime {
                 && r.state == State::Ready
                 && (footprints || !intersects(&r.spec.bounds, &view.bounds))
         };
+        // A kept transfer's memory is already reserved, so like a chunk kept
+        // beside the view it yields only to memory a waiting request needs,
+        // never to the soft headroom alone. Wanted requests a free network
+        // slot or transient room would not start now cancel one kept transfer
+        // each, the least recently used first.
+        let mut free = self.limits.network.saturating_sub(usage.network);
+        let mut transient = usage.transient_bytes;
+        let mut blocked = 0;
+        for r in wanted.iter().filter_map(|key| self.resources.get(key)) {
+            if r.state != State::Reserved {
+                continue;
+            }
+            if free > 0 && transient.saturating_add(r.spec.transient) <= self.limits.transient_bytes
+            {
+                free -= 1;
+                transient += r.spec.transient;
+            } else {
+                blocked += 1;
+            }
+        }
+        let mut yielding = kept_in_flight
+            .iter()
+            .filter_map(|key| Some((self.resources.get(key)?, key)))
+            .filter(|(r, key)| r.state == State::Requested && !wanted.contains(*key))
+            .map(|(r, key)| (r.used_at, key.as_str()))
+            .collect::<Vec<_>>();
+        yielding.sort_unstable();
+        yielding.truncate(blocked);
+        let yielding = yielding
+            .into_iter()
+            .map(|(_, key)| key)
+            .collect::<BTreeSet<_>>();
         let mut candidates = self
             .resources
             .iter()
             .filter(|(key, r)| {
                 (r.state.reserved()
+                    && (hard_cpu > 0
+                        || hard_gpu > 0
+                        || !kept_in_flight.contains(*key)
+                        || yielding.contains(key.as_str()))
                     || (pressure
                         && (r.state == State::Ready
                             || (r.state == State::CachedCpu && !self.cached_cpu_needed(r, view)))))
@@ -2542,7 +2609,14 @@ impl KoreaRuntime {
                     && (!render.contains(*key)
                         || (beside(key, r) && (hard_cpu > 0 || hard_gpu > 0)))
             })
-            .map(|(key, r)| (beside(key, r), !r.state.reserved(), r.used_at, key.clone()))
+            .map(|(key, r)| {
+                // A kept transfer, unless it yields its network slot, goes
+                // with the chunks kept beside the view: only until a waiting
+                // request has its memory, and before any of them.
+                let kept = beside(key, r)
+                    || (kept_in_flight.contains(key) && !yielding.contains(key.as_str()));
+                (kept, !r.state.reserved(), r.used_at, key.clone())
+            })
             .collect::<Vec<_>>();
         // Canceled transfers already release memory. Count them first so a
         // pan only drops resident GPU tiles needed to meet the budget.
@@ -4757,6 +4831,138 @@ mod tests {
         let pressure = plan(&mut runtime, &shifted_view(1.3));
         assert!(has(&pressure["evictions"]) && !has(&pressure["renderResources"]));
         runtime.evict_resource(KEY).unwrap();
+    }
+
+    #[test]
+    fn a_transfer_turned_away_from_finishes_within_the_margin_unless_it_blocks_others() {
+        const KEY: &str = "overview:7/112/50:0";
+        const NEIGHBOR: &str = "overview:7/113/50:0";
+        // KEY is downloading. The east neighbor may hold another footprint
+        // chunk, wanted from the start and waiting when there is one slot.
+        let setup = |neighbor: &[u32], network: usize, chunks: usize| {
+            let mut runtime = KoreaRuntime::with_limits(RuntimeLimits {
+                network,
+                ..RuntimeLimits::default()
+            });
+            let mut root: Value =
+                serde_json::from_str(&manifest(vec![stub(7, 112, 50), stub(7, 113, 50)])).unwrap();
+            root["buildingRepresentation"] = json!(FOOTPRINT_REPRESENTATION);
+            runtime.register_manifest_json(&root.to_string()).unwrap();
+            let mut own = footprint_page(7, 112, 50, false, &[30]);
+            for i in 1..chunks {
+                let mut more = own["overview"][0].clone();
+                more["key"] = json!(format!("overview:7/112/50:{i}"));
+                own["overview"].as_array_mut().unwrap().push(more);
+            }
+            for page in [own, footprint_page(7, 113, 50, false, neighbor)] {
+                runtime.register_node_json(&page.to_string()).unwrap();
+            }
+            ready_node(&mut runtime, "7/112/50");
+            ready_node(&mut runtime, "7/113/50");
+            let p = plan(&mut runtime, &shifted_view(0.));
+            assert!(
+                p["requests"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|r| r["key"] == KEY)
+            );
+            assert_eq!(runtime.resources[KEY].state, State::Requested);
+            runtime
+        };
+        let has = |list: &Value, key: &str| list.as_array().unwrap().contains(&json!(key));
+
+        // Out of the frustum but within RETAIN_PADDING: it finishes, is then
+        // drawn beside the view, and turning back requests nothing.
+        let mut runtime = setup(&[], 6, 1);
+        let beside = plan(&mut runtime, &shifted_view(1.3));
+        assert!(!has(&beside["evictions"], KEY));
+        assert_eq!(runtime.resources[KEY].state, State::Requested);
+        let spec = runtime.resources[KEY].spec.clone();
+        runtime
+            .mark_resource_ready(KEY, spec.cpu as f64, spec.gpu as f64)
+            .unwrap();
+        let (json, packed) = footprint_candidates(&mut runtime, KEY, &[30]);
+        runtime.register_candidates_json(&json, &packed).unwrap();
+        assert!(has(
+            &plan(&mut runtime, &shifted_view(1.3))["renderResources"],
+            KEY
+        ));
+        let back = plan(&mut runtime, &shifted_view(0.));
+        assert!(has(&back["renderResources"], KEY) && back["requests"] == json!([]));
+
+        // Beyond the padding, or across the country, it is canceled at once.
+        for shift in [2., -100.] {
+            let mut runtime = setup(&[], 6, 1);
+            assert!(has(
+                &plan(&mut runtime, &shifted_view(shift))["evictions"],
+                KEY
+            ));
+        }
+
+        // Soft headroom alone does not cancel it: its memory is reserved.
+        // Memory a waiting request needs does.
+        let mut runtime = setup(&[], 6, 1);
+        let used = runtime.usage().cpu_bytes + runtime.usage().reserved_cpu_bytes;
+        runtime.limits.cpu_bytes = used;
+        let soft = plan(&mut runtime, &shifted_view(1.3));
+        assert!(!has(&soft["evictions"], KEY));
+        runtime
+            .budget_needs
+            .insert("7/113/50".into(), BudgetNeed { cpu: used, gpu: 0 });
+        assert!(has(
+            &plan(&mut runtime, &shifted_view(1.3))["evictions"],
+            KEY
+        ));
+
+        // Two kept transfers, and a waiting request needing one byte more
+        // than the unused ground out of view holds: that ground goes first,
+        // then only one transfer, the least recently used.
+        let mut runtime = setup(&[], 6, 2);
+        let other = "overview:7/112/50:1";
+        assert_eq!(runtime.resources[other].state, State::Requested);
+        let used = runtime.usage().cpu_bytes + runtime.usage().reserved_cpu_bytes;
+        runtime.limits.cpu_bytes = used;
+        runtime
+            .budget_needs
+            .insert("7/113/50".into(), BudgetNeed { cpu: 1, gpu: 0 });
+        let short = plan(&mut runtime, &shifted_view(1.3));
+        assert_eq!(short["evictions"], json!(["terrain:7/112/50"]));
+        let mut runtime = setup(&[], 6, 2);
+        let used = runtime.usage().cpu_bytes + runtime.usage().reserved_cpu_bytes;
+        runtime.limits.cpu_bytes = used;
+        let ground = runtime.resources["terrain:7/112/50"].spec.cpu;
+        runtime.budget_needs.insert(
+            "7/113/50".into(),
+            BudgetNeed {
+                cpu: ground + 1,
+                gpu: 0,
+            },
+        );
+        let short = plan(&mut runtime, &shifted_view(1.3));
+        assert_eq!(short["evictions"], json!(["terrain:7/112/50", KEY]));
+
+        // A wanted chunk waiting for the only network slot takes it.
+        let mut runtime = setup(&[30], 1, 1);
+        assert_eq!(runtime.resources[NEIGHBOR].state, State::Reserved);
+        let turned = plan(&mut runtime, &shifted_view(1.3));
+        assert!(has(&turned["evictions"], KEY));
+        runtime.cancel_resource(KEY).unwrap();
+        let next = plan(&mut runtime, &shifted_view(1.3));
+        assert!(
+            next["requests"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|r| r["key"] == NEIGHBOR)
+        );
+        // With a slot for each, the turned-away transfer stays.
+        let mut runtime = setup(&[30], 2, 1);
+        assert_eq!(runtime.resources[NEIGHBOR].state, State::Requested);
+        assert!(!has(
+            &plan(&mut runtime, &shifted_view(1.3))["evictions"],
+            KEY
+        ));
     }
 
     #[test]

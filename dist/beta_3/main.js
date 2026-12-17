@@ -120,8 +120,8 @@ function resize(){
   Object.assign(renderSize,{width,height,quality,renderer});
 }
 async function ensureWasm(){
-  module??=await import('../pkg/korea_map.js?v=footprint-lod');
-  wasmReady??=module.default({module_or_path:new URL('../pkg/korea_map_bg.wasm?v=footprint-lod',import.meta.url)}).catch(error=>{wasmReady=null;throw error;});
+  module??=await import('../pkg/korea_map.js?v=flight-keep');
+  wasmReady??=module.default({module_or_path:new URL('../pkg/korea_map_bg.wasm?v=flight-keep',import.meta.url)}).catch(error=>{wasmReady=null;throw error;});
   await wasmReady;scope.signal.throwIfAborted();return module;
 }
 function ready(){if(!renderer||lifecycle.state!=='ready')return false;if(renderer.is_device_lost()){void lifecycle.recover().catch(()=>{});return false;}return true;}
