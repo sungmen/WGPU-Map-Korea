@@ -2865,18 +2865,52 @@ impl KoreaRuntime {
             // parent surface is not ready. Omitting would leave a hole in
             // the ground, so only a result that still covers every area
             // drawn before (by the same node or an ancestor) is taken.
-            let accepted = choices.into_iter().find_map(|(_, _, parent)| {
+            // The trial's work, and whether rebalancing also coarsened ground
+            // outside the replaced parent.
+            let coarsen = |parent: &String| {
+                let mut trial = render.clone();
+                trial.retain(|key| !is_descendant(key, parent));
+                trial.insert(parent.clone());
+                self.balance_neighbors(&mut trial);
+                let work = terrain_work(&self.nodes, &trial);
+                let spread = render
+                    .iter()
+                    .any(|key| !trial.contains(key) && !is_descendant(key, parent));
+                (work < before && covers_all(&trial, render)).then_some((work, spread, trial))
+            };
+            let mut choices = choices.into_iter().map(|(_, _, parent)| parent);
+            let mut accepted = None;
+            for parent in choices.by_ref() {
                 if !self.node_surface_ready(&parent) {
                     missing.push(parent);
-                    return None;
+                    continue;
                 }
-                let mut trial = render.clone();
-                trial.retain(|key| !is_descendant(key, &parent));
-                trial.insert(parent);
-                self.balance_neighbors(&mut trial);
-                (terrain_work(&self.nodes, &trial) < before && covers_all(&trial, render))
-                    .then_some(trial)
-            });
+                accepted = coarsen(&parent);
+                if accepted.is_some() {
+                    break;
+                }
+            }
+            // Rebalancing around a coarse far parent can pull every finer
+            // neighbor up a level, the nearest ground included, and drop far
+            // below the target in one step. When the step that brings the
+            // ground under its target spread like that, take the ordinary
+            // ready choice (only its own children replaced) that keeps the
+            // most ground under target instead, the farthest of equals. An
+            // ordinary farthest step is kept as it is.
+            if let Some((mut kept, true, _)) = accepted
+                && kept <= target
+            {
+                for parent in choices.filter(|parent| self.node_surface_ready(parent)) {
+                    if let Some((work, false, trial)) = coarsen(&parent)
+                        && work <= target
+                        && work > kept
+                    {
+                        kept = work;
+                        accepted = Some((work, false, trial));
+                    }
+                }
+            }
+            let accepted = accepted.map(|(_, _, trial)| trial);
             for parent in missing {
                 let Some(surface) = self.nodes.get(&parent).and_then(|n| n.terrain.clone()) else {
                     continue;
@@ -6382,6 +6416,10 @@ mod tests {
     /// Root 7/112/50, its four z8 children with z9 children each, and the
     /// z10 children of 9/450/200. Only the listed nodes get a ready surface.
     fn terrain_share_runtime(ready: &[&str]) -> (KoreaRuntime, View) {
+        terrain_share_tree(ready, &[(9, 450, 200)])
+    }
+    /// The same tree with z10 children under each of the `split` z9 nodes.
+    fn terrain_share_tree(ready: &[&str], split: &[(u32, u32, u32)]) -> (KoreaRuntime, View) {
         let (mut runtime, root, v) = setup(true, 0);
         for child in root["children"].as_array().unwrap() {
             let (z, x, y) = parse_key(child["key"].as_str().unwrap()).unwrap();
@@ -6389,7 +6427,7 @@ mod tests {
             runtime.register_node_json(&page.to_string()).unwrap();
             for grandchild in page["children"].as_array().unwrap() {
                 let (z, x, y) = parse_key(grandchild["key"].as_str().unwrap()).unwrap();
-                let split = (z, x, y) == (9, 450, 200);
+                let split = split.contains(&(z, x, y));
                 let page = node(z, x, y, split, 0);
                 runtime.register_node_json(&page.to_string()).unwrap();
                 if split {
@@ -6468,6 +6506,64 @@ mod tests {
                 .filter(|k| k.ends_with("/202") || k.ends_with("/203"))
                 .all(|k| render.contains(k))
         );
+    }
+
+    #[test]
+    fn a_step_that_spreads_past_its_parent_under_the_target_keeps_the_nearest_detail() {
+        // West: a z9 group under 8/224/100. Beside it two z10 groups, under
+        // 9/450/200 (north) and 9/450/201 (south, nearest the camera).
+        let west = ["9/448/200", "9/449/200", "9/448/201", "9/449/201"];
+        let north = ["10/900/400", "10/901/400", "10/900/401", "10/901/401"];
+        let south = ["10/900/402", "10/901/402", "10/900/403", "10/901/403"];
+        let east = ["9/451/200", "9/451/201"];
+        let mut ready = vec!["8/224/100", "9/450/200", "9/450/201"];
+        ready.extend(west);
+        ready.extend(north);
+        ready.extend(south);
+        ready.extend(east);
+        let (mut runtime, mut view) = terrain_share_tree(&ready, &[(9, 450, 200), (9, 450, 201)]);
+        // Farther west and north: w = 1 + 200 (east - x) + 100 (south - y).
+        let (east_edge, south_edge) = (226. / 256., 101. / 256.);
+        view.matrix[3] = -200.;
+        view.matrix[7] = -100.;
+        view.matrix[15] = 1. + 200. * east_edge + 100. * south_edge;
+        runtime.limits.submitted_work = 200;
+        let before = keys(&[&west[..], &north[..], &south[..], &east[..]].concat());
+        // 14 nodes (84) over the 70 target. The farthest choice, 8/224/100,
+        // sits beside both z10 groups: rebalancing pulls them up as well,
+        // the nearest ground included, and leaves 30 in one step.
+        let mut naive = before.clone();
+        naive.retain(|key| !is_descendant(key, "8/224/100"));
+        naive.insert("8/224/100".into());
+        runtime.balance_neighbors(&mut naive);
+        assert_eq!(
+            naive,
+            keys(&[
+                "8/224/100",
+                "9/450/200",
+                "9/450/201",
+                "9/451/200",
+                "9/451/201"
+            ])
+        );
+        // One farther group gives way instead: 66, just under the target.
+        let mut render = before.clone();
+        runtime.share_terrain_work(&mut render, &mut BTreeSet::new(), 60, 1_000, &view);
+        let expected = keys(&[&west[..], &["9/450/200"], &south[..], &east[..]].concat());
+        assert_eq!(render, expected);
+        // Without building demand the ground is left alone.
+        let mut render = before.clone();
+        runtime.share_terrain_work(&mut render, &mut BTreeSet::new(), 60, 0, &view);
+        assert_eq!(render, before);
+        // An ordinary farthest step is kept even when another would keep
+        // more ground: 36 over the 30 target, the west group gives way to
+        // 8/224/100 (18) rather than the nearer pair to 8/225/100 (30).
+        ready_node(&mut runtime, "8/225/100");
+        let pair = ["9/450/200", "9/451/200"];
+        let before = keys(&[&west[..], &pair[..]].concat());
+        let mut render = before.clone();
+        runtime.share_terrain_work(&mut render, &mut BTreeSet::new(), 140, 1_000, &view);
+        assert_eq!(render, keys(&[&["8/224/100"][..], &pair[..]].concat()));
     }
 
     #[test]

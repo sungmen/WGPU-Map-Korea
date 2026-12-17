@@ -120,8 +120,8 @@ function resize(){
   Object.assign(renderSize,{width,height,quality,renderer});
 }
 async function ensureWasm(){
-  module??=await import('../pkg/korea_map.js?v=speck-share');
-  wasmReady??=module.default({module_or_path:new URL('../pkg/korea_map_bg.wasm?v=speck-share',import.meta.url)}).catch(error=>{wasmReady=null;throw error;});
+  module??=await import('../pkg/korea_map.js?v=terrain-step');
+  wasmReady??=module.default({module_or_path:new URL('../pkg/korea_map_bg.wasm?v=terrain-step',import.meta.url)}).catch(error=>{wasmReady=null;throw error;});
   await wasmReady;scope.signal.throwIfAborted();return module;
 }
 function ready(){if(!renderer||lifecycle.state!=='ready')return false;if(renderer.is_device_lost()){void lifecycle.recover().catch(()=>{});return false;}return true;}
