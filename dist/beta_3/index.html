@@ -10,7 +10,7 @@
   <!-- Fetch every startup module at once instead of one import level at a
        time, main.js first. tests/module-preload.test.js keeps this list equal
        to main.js and its static import graph. -->
-  <link rel="modulepreload" href="./main.js?v=retry-limits">
+  <link rel="modulepreload" href="./main.js?v=admit-fast">
   <link rel="modulepreload" href="./deployment.js?v=gunpo-light">
   <link rel="modulepreload" href="../vendor/maplibre-gl.mjs">
   <link rel="modulepreload" href="../sky.js">
@@ -34,8 +34,8 @@
   <link rel="modulepreload" href="./estimated-buildings.js?v=building-estimates">
   <link rel="modulepreload" href="./measurement-ground.js?v=urban-terrain">
   <link rel="modulepreload" href="./terrain-data.js?v=urban-terrain">
-  <link rel="modulepreload" href="../pkg/korea_map.js?v=pick-rebuild">
-  <link rel="preload" href="../pkg/korea_map_bg.wasm?v=pick-rebuild" as="fetch" crossorigin>
+  <link rel="modulepreload" href="../pkg/korea_map.js?v=admit-fast">
+  <link rel="preload" href="../pkg/korea_map_bg.wasm?v=admit-fast" as="fetch" crossorigin>
 </head>
 <body>
   <main id="map-shell" aria-label="대한민국 입체지도">
@@ -229,6 +229,6 @@
     </div>
   </details>
   <div id="message" role="status" hidden></div>
-  <script type="module" src="./main.js?v=retry-limits"></script>
+  <script type="module" src="./main.js?v=admit-fast"></script>
 </body>
 </html>

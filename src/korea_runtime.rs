@@ -5,7 +5,7 @@
 //! ready; failed or over-budget refinements retain that parent without retrying.
 use crate::korea_ground::meter_scale;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 #[cfg(target_arch = "wasm32")]
 use wasm_bindgen::prelude::*;
 
@@ -430,10 +430,10 @@ struct GroundChunk {
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct AdmissionChunk {
-    key: String,
+struct AdmissionChunk<'a> {
+    key: &'a str,
     indices: Vec<u32>,
-    global_ids: Vec<String>,
+    global_ids: Vec<&'a str>,
     /// Parallel to `indices`: true selects the original polygon roof prefix.
     roof_only: Vec<bool>,
     /// Parallel to `indices`: false for a shape kept just beside the screen.
@@ -441,11 +441,11 @@ struct AdmissionChunk {
 }
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct Admission {
-    chunks: Vec<AdmissionChunk>,
+struct Admission<'a> {
+    chunks: Vec<AdmissionChunk<'a>>,
     count: u64,
     submitted_work: u64,
-    selected_ids: Vec<String>,
+    selected_ids: Vec<&'a str>,
     transitions: Vec<LodDiagnostic>,
     transition_count: u64,
 }
@@ -1450,7 +1450,7 @@ impl KoreaRuntime {
             };
             // Decide per chunk whether it is near the screen, so its shapes
             // are not rebuilt each time one of them crosses the edge.
-            let mut ranked = Vec::new();
+            let mut ranked = Vec::with_capacity(chunk.candidates.len());
             let mut nearest = f64::INFINITY;
             for candidate in &chunk.candidates {
                 // A ready but non-submitted detailed piece must not hide its
@@ -1518,7 +1518,8 @@ impl KoreaRuntime {
         let count = cells.iter().map(Vec::len).sum::<usize>();
         let mut admitted = Vec::with_capacity(count.min((remaining / 3) as usize));
         let mut remainder = Vec::new();
-        let mut unique = BTreeSet::new();
+        // Membership only: iteration order never affects the result.
+        let mut unique = HashSet::with_capacity(count);
         let mut work = 0u64;
         // A selected canonical object is admitted first at full geometry. It
         // never silently degrades to a roof to make a quota fit.
@@ -1578,7 +1579,7 @@ impl KoreaRuntime {
                 admitted.push(ranked);
             }
         }
-        let mut chunks: BTreeMap<&str, Vec<(u32, String, FootprintLod, bool)>> = BTreeMap::new();
+        let mut chunks: BTreeMap<&str, Vec<(u32, &str, FootprintLod, bool)>> = BTreeMap::new();
         let mut transitions = Vec::new();
         let mut transition_count = 0u64;
         for ranked in admitted {
@@ -1597,38 +1598,28 @@ impl KoreaRuntime {
             }
             chunks.entry(ranked.chunk).or_default().push((
                 ranked.candidate.index,
-                ranked.candidate.meta.global_id.clone(),
+                ranked.candidate.meta.global_id.as_str(),
                 ranked.lod,
                 ranked.gap == 0.,
             ));
         }
-        // The footprint LOD bit is part of the already accounted Candidate
-        // allocation. Retain history only for this frame's canonical objects.
         drop(unique);
-        for chunk in self
-            .candidates
-            .values_mut()
-            .filter(|chunk| chunk.has_lod_history)
-        {
-            for candidate in &mut chunk.candidates {
-                candidate.previous_lod = None;
-            }
-            chunk.has_lod_history = false;
-        }
+        // The result borrows the candidates' IDs, so it is serialized before
+        // this frame's LOD history is written back below.
+        let mut history = Vec::with_capacity(chunks.len());
         let chunks = chunks
             .into_iter()
             .map(|(key, mut entries)| {
                 entries.sort_by_key(|e| e.0);
-                if let Some(chunk) = self.candidates.get_mut(key)
-                    && chunk.footprint
+                if self
+                    .candidates
+                    .get(key)
+                    .is_some_and(|chunk| chunk.footprint)
                 {
-                    chunk.has_lod_history = true;
-                    for entry in &entries {
-                        chunk.candidates[entry.0 as usize].previous_lod = Some(entry.2);
-                    }
+                    history.push((key, entries.iter().map(|e| (e.0, e.2)).collect::<Vec<_>>()));
                 }
                 AdmissionChunk {
-                    key: key.to_owned(),
+                    key,
                     indices: entries.iter().map(|e| e.0).collect(),
                     roof_only: entries.iter().map(|e| e.2 == FootprintLod::Roof).collect(),
                     on_screen: entries.iter().map(|e| e.3).collect(),
@@ -1640,11 +1631,33 @@ impl KoreaRuntime {
             chunks,
             count,
             submitted_work: other_work.saturating_add(work),
-            selected_ids: self.selected.iter().cloned().collect(),
+            selected_ids: self.selected.iter().map(String::as_str).collect(),
             transitions,
             transition_count,
         };
-        serde_json::to_string(&result).map_err(json_error)
+        let json = serde_json::to_string(&result).map_err(json_error);
+        drop(result);
+        // The footprint LOD bit is part of the already accounted Candidate
+        // allocation. Retain history only for this frame's canonical objects.
+        for chunk in self
+            .candidates
+            .values_mut()
+            .filter(|chunk| chunk.has_lod_history)
+        {
+            for candidate in &mut chunk.candidates {
+                candidate.previous_lod = None;
+            }
+            chunk.has_lod_history = false;
+        }
+        for (key, entries) in history {
+            if let Some(chunk) = self.candidates.get_mut(key) {
+                chunk.has_lod_history = true;
+                for (index, lod) in entries {
+                    chunk.candidates[index as usize].previous_lod = Some(lod);
+                }
+            }
+        }
+        json
     }
 }
 
@@ -3447,18 +3460,17 @@ fn project_candidate(
         } else {
             [f64::from(candidate.floor[i]), f64::from(candidate.roof[i])]
         };
+        let x = origin[0] + corner[0] as f64;
+        let y = origin[2] + corner[1] as f64;
+        // Floor and roof share x and y. Their terms are added once, first, as
+        // in the full row product, so each clip coordinate is the same sum.
+        let flat = clip_xy(&view.matrix, x, y);
         for h in heights {
-            let position = [
-                origin[0] + corner[0] as f64,
-                origin[2] + corner[1] as f64,
+            let clip = clip_with_height(
+                &view.matrix,
+                flat,
                 h + ground_height + if view.ground { origin[1] } else { 0. },
-                1.,
-            ];
-            let clip: [f64; 4] = std::array::from_fn(|row| {
-                (0..4)
-                    .map(|col| view.matrix[col * 4 + row] * position[col])
-                    .sum()
-            });
+            );
             if clip[3] <= 1e-10 || clip.iter().any(|v| !v.is_finite()) {
                 uncertain_error = true;
                 continue;
@@ -3507,6 +3519,14 @@ fn project_candidate(
         cell: ((center[1] * 8.).floor() as usize) * 8 + (center[0] * 8.).floor() as usize,
         error_pixels: (!uncertain_error).then_some(error_pixels),
     })
+}
+/// The x and y terms of each clip row, `m[row]·x + m[4+row]·y`.
+fn clip_xy(matrix: &[f64; 16], x: f64, y: f64) -> [f64; 4] {
+    std::array::from_fn(|row| matrix[row] * x + matrix[4 + row] * y)
+}
+/// Completes `clip_xy` for the point (x, y, z, 1) in row-product order.
+fn clip_with_height(matrix: &[f64; 16], xy: [f64; 4], z: f64) -> [f64; 4] {
+    std::array::from_fn(|row| xy[row] + matrix[8 + row] * z + matrix[12 + row])
 }
 fn ground_height_at(p: [f64; 2], grounds: &[&GroundChunk]) -> Option<f64> {
     for ground in grounds {
@@ -5039,6 +5059,36 @@ mod tests {
         assert_eq!(admitted["chunks"][0]["key"], child_key);
         assert_eq!(admitted["chunks"][0]["roofOnly"], json!([true]));
         assert_eq!(admitted["transitions"][0]["reason"], "hysteresis");
+    }
+
+    #[test]
+    fn split_clip_terms_equal_the_full_row_product_bit_for_bit() {
+        // The admission projects floor and roof from shared x/y terms; ranking
+        // and LOD choices compare these values, so they must not change at all.
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        let mut next = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 11) as f64 / (1u64 << 53) as f64 * 4. - 2.
+        };
+        for _ in 0..20_000 {
+            let matrix: [f64; 16] = std::array::from_fn(|_| next() * 1e3);
+            let position = [0.85 + next() * 1e-3, 1., 0.39 + next() * 1e-3, 1.];
+            let z = next() * 300.;
+            let full: [f64; 4] = std::array::from_fn(|row| {
+                (0..4)
+                    .map(|col| matrix[col * 4 + row] * [position[0], position[2], z, 1.][col])
+                    .sum()
+            });
+            let split = clip_with_height(&matrix, clip_xy(&matrix, position[0], position[2]), z);
+            for row in 0..4 {
+                assert!(
+                    full[row].to_bits() == split[row].to_bits() || full[row] == split[row],
+                    "{full:?} {split:?}"
+                );
+            }
+        }
     }
 
     #[test]
