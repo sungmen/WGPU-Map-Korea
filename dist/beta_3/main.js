@@ -6,7 +6,7 @@ import {createRendererLifecycle} from '../renderer-lifecycle.js';
 import {createNationalStream,DEFAULT_TERRAIN_OPACITY} from './stream.js?v=retry-limits';
 import {fetchPage,loadApartmentIds} from './resources.js?v=retry-limits';
 import {createNationalMetrics} from './performance.js';
-import {createFrameCamera} from './camera-frame.js?v=render-performance';
+import {createFrameCamera,createPlanScheduler} from './camera-frame.js?v=rest-plan';
 import {connectNationalStartup,createReadyFrameHandler,disposeNationalDataset,prepareNationalDataset} from './startup.js?v=stream-validation';
 import {createMapControlSync,mapLayerIds,syncTerrainLegends} from './control-sync.js?v=terrain-elevation';
 import {connectPlaceSearch,createPlaceSearch} from './place-search.js?v=search-dedup';
@@ -45,7 +45,7 @@ const subwayLayer=$('#subway-layer');
 const layerToggle=$('#layers-toggle'),layerPanel=$('#layer-controls');
 const placeToggle=$('#place-toggle'),regionPicker=$('#region-picker');
 const placeButtons=[...regionPicker.querySelectorAll('[data-place]')];
-let module,wasmReady,runtime,atlas,stream,renderer,manifest,loadPromise,loadController,dataError,quality='balanced',matrix=null,streamTimer,noticeTimer;
+let module,wasmReady,runtime,atlas,stream,renderer,manifest,loadPromise,loadController,dataError,quality='balanced',matrix=null,noticeTimer;
 let closed=false,mapReady=false,candidates=[],renderMisses=0,background='normal',slope=$('#slope').checked;
 syncTerrainLegends($,layerVisibility.ground,slope);
 let coverageModule;
@@ -54,6 +54,7 @@ let selectionReturnFocus;
 const renderSize={width:0,height:0,quality:null,renderer:null};
 const viewTrace=[];
 const camera=createFrameCamera();
+const plans=createPlanScheduler({camera,isMoving:()=>map.isMoving(),plan:updateStreams,repaint:()=>map.triggerRepaint()});
 const reduced=matchMedia('(prefers-reduced-motion: reduce)').matches;
 const osmCredit='© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a>';
 const noTerrainTiles=Object.freeze([]);
@@ -142,7 +143,7 @@ function refreshStreamDisplay(){
   syncTerrainDrape();updateStatus();map.triggerRepaint();
 }
 function updateStreams(){
-  clearTimeout(streamTimer);streamTimer=null;
+  plans.cancel();
   if(closed||!ready()||!stream)return;
   const current=view();
   if(current){
@@ -153,7 +154,7 @@ function updateStreams(){
   }
   refreshStreamDisplay();
 }
-function scheduleStreams(){if(closed||streamTimer!=null)return;if(!camera.current()){map.triggerRepaint();return;}streamTimer=setTimeout(updateStreams,100);}
+function scheduleStreams(){if(!closed)plans.schedule();}
 // The stream tries a request that failed for a passing reason (network,
 // time limit, HTTP 408/429/5xx) again on its own, a few times. The quick
 // retries of the first ~4 s stay quiet; a longer outage is announced once per
@@ -659,7 +660,7 @@ listen(document,'visibilitychange',()=>{if(!document.hidden&&mapReady){map.setSk
 listen(window,'pagehide',event=>{
   if(event.persisted)return;
   closed=true;scope.abort();startup.dispose();controlSync.dispose();
-  clearInterval(statusTimer);clearInterval(skyTimer);clearTimeout(streamTimer);clearTimeout(noticeTimer);
+  clearInterval(statusTimer);clearInterval(skyTimer);plans.cancel();clearTimeout(noticeTimer);
   try{disposeNationalDataset({stream,runtime,atlas});}
   finally{void lifecycle.dispose();locationMarker?.remove();pinMarker?.remove();map.remove();}
 });

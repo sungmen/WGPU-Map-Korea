@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {createFrameCamera} from '../dist/beta_3/camera-frame.js';
+import {MOTION_PLAN_MS,createFrameCamera,createPlanScheduler} from '../dist/beta_3/camera-frame.js';
 
 const sample=(position=0)=>({bounds:[position,0,position+1,1],zoom:15+position/10,
   matrix:[1,0,0,0,0,1,0,0,0,0,1,0,position,0,0,1],width:1920,height:1080});
@@ -77,4 +77,57 @@ test('hidden or invalid frames cannot leave a stale camera available to the plan
   assert.equal(camera.capture({...sample(),matrix:new Array(16).fill(NaN)}),null);
   assert.equal(camera.needsPlan,false);
   assert.ok(camera.capture(sample()));assert.equal(camera.needsPlan,true);
+});
+
+function plannedScheduler() {
+  const camera=createFrameCamera(),timers=new Map(),plans=[],state={moving:true,repaints:0,id:0};
+  const scheduler=createPlanScheduler({camera,isMoving:()=>state.moving,repaint:()=>state.repaints++,
+    plan(){scheduler.cancel();const view=camera.current();if(view){plans.push(view.cameraRevision);camera.markPlanned(view.cameraRevision);}},
+    timers:{setTimeout:(run,delay)=>{timers.set(++state.id,{run,delay});return state.id;},clearTimeout:id=>timers.delete(id)}});
+  const fire=()=>{const [[id,{run}]]=timers;timers.delete(id);run();};
+  return {camera,scheduler,timers,plans,state,fire,delays:()=>[...timers.values()].map(t=>t.delay)};
+}
+
+test('movement plans stay spaced by the motion interval',()=>{
+  const {camera,scheduler,delays,fire,plans}=plannedScheduler();
+  camera.capture(sample());scheduler.schedule();
+  for(let position=1;position<5;position++){camera.invalidate();scheduler.schedule();camera.capture(sample(position));scheduler.schedule();}
+  assert.deepEqual(delays(),[MOTION_PLAN_MS],'one movement timer, not one per frame');
+  fire();assert.equal(plans.length,1);assert.equal(camera.needsPlan,false);
+});
+
+test('the final camera at rest replaces a pending movement timer and is planned once',()=>{
+  const {camera,scheduler,timers,delays,fire,plans,state}=plannedScheduler();
+  camera.capture(sample(3));scheduler.schedule();assert.deepEqual(delays(),[MOTION_PLAN_MS]);
+  state.moving=false;camera.invalidate();scheduler.schedule(); // moveend before the next render
+  assert.deepEqual(delays(),[MOTION_PLAN_MS],'without a rendered camera the pending timer stays');
+  camera.capture(sample(3));scheduler.schedule(); // the render restamps the same projection
+  assert.deepEqual(delays(),[0]);
+  scheduler.schedule();assert.equal(timers.size,1,'a settled plan is not rescheduled');
+  fire();assert.equal(plans.length,1);assert.equal(plans[0],camera.current().cameraRevision);
+  assert.equal(camera.needsPlan,false);
+  scheduler.schedule();assert.deepEqual(delays(),[MOTION_PLAN_MS],'an acknowledged camera is not planned at once again');
+});
+
+test('a camera at rest without a pending timer is planned at once',()=>{
+  const {camera,scheduler,delays,fire,plans,state}=plannedScheduler();
+  camera.capture(sample());scheduler.schedule();fire();
+  state.moving=false;camera.invalidate();camera.capture(sample(1));scheduler.schedule();
+  assert.deepEqual(delays(),[0]);fire();assert.equal(plans.length,2);
+});
+
+test('repeated requests at rest without a new camera keep the motion interval',()=>{
+  // The frame handler also asks while the stream has no plan; that must not
+  // become a plan per frame.
+  const {camera,scheduler,delays,fire,state}=plannedScheduler();
+  state.moving=false;camera.capture(sample());scheduler.schedule();fire();
+  assert.equal(camera.needsPlan,false);scheduler.schedule();
+  assert.deepEqual(delays(),[MOTION_PLAN_MS]);
+});
+
+test('without a rendered camera the scheduler only asks for a render',()=>{
+  const {scheduler,timers,state}=plannedScheduler();
+  scheduler.schedule();state.moving=false;scheduler.schedule();
+  assert.equal(timers.size,0);assert.equal(state.repaints,2);
+  assert.equal(scheduler.pending,false);
 });

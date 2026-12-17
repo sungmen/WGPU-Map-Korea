@@ -45,3 +45,24 @@ export function createFrameCamera() {
     get needsPlan(){return Boolean(current()&&plannedRevision!==revision);}
   };
 }
+
+// While the camera moves, plans are spaced MOTION_PLAN_MS apart so one plan
+// covers many movement frames. A new camera at rest has no motion left to
+// batch: it is planned at once, which replaces a pending movement timer. A plan
+// acknowledges its camera revision, so this happens at most once per revision.
+export const MOTION_PLAN_MS=100;
+export function createPlanScheduler({camera,isMoving,plan,repaint,timers=globalThis}) {
+  let timer=null,immediate=false;
+  const run=()=>{timer=null;plan();};
+  return {
+    schedule() {
+      const settled=!isMoving()&&camera.needsPlan;
+      if(timer!==null&&(immediate||!settled))return;
+      if(!camera.current()){repaint();return;}
+      if(timer!==null)timers.clearTimeout(timer);
+      immediate=settled;timer=timers.setTimeout(run,settled?0:MOTION_PLAN_MS);
+    },
+    cancel(){if(timer!==null)timers.clearTimeout(timer);timer=null;},
+    get pending(){return timer!==null;}
+  };
+}
