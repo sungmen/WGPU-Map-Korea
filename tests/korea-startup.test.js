@@ -48,6 +48,21 @@ test('a Seoul GIS dataset is described by its building source instead of a natio
   disposeNationalDataset(ready);
 });
 
+test('a GIS dataset supplemented from OSM names both sources and its region',()=>{
+  const {options}=fakeDatasetStartup();
+  const manifest={...options.manifest,canonicalBuildings:705478,buildingCoverage:'gis-osm',
+    buildingSources:{region:'서울',gis:695789,osm:9689}};
+  const ready=prepareNationalDataset({...options,manifest});
+  assert.equal(ready.buildingDetail,'서울 705,478개 · GIS 695,789 + OSM 보완 9,689 외곽선');
+  disposeNationalDataset(ready);
+  for(const buildingSources of [undefined,{region:'서울',gis:695789,osm:9688},{region:'<b>서울</b>',gis:695789,osm:9689},
+    {region:'서울',gis:-1,osm:705479},{region:'서울',gis:695789.5,osm:9688.5}]){
+    const {events,options:fresh}=fakeDatasetStartup();
+    assert.throws(()=>prepareNationalDataset({...fresh,manifest:{...manifest,buildingSources}}),/건물 출처/);
+    assert.deepEqual(events,[]);
+  }
+});
+
 test('an invalid manifest is rejected before startup reserves any native dataset resources',()=>{
   const {events,options}=fakeDatasetStartup();
   const {manifest}=options;

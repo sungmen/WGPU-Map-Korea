@@ -10,7 +10,7 @@
   <!-- Fetch every startup module at once instead of one import level at a
        time, main.js first. tests/module-preload.test.js keeps this list equal
        to main.js and its static import graph. -->
-  <link rel="modulepreload" href="./main.js?v=terrain-share">
+  <link rel="modulepreload" href="./main.js?v=gis-osm">
   <link rel="modulepreload" href="./deployment.js?v=gunpo-light">
   <link rel="modulepreload" href="../vendor/maplibre-gl.mjs">
   <link rel="modulepreload" href="../sky.js">
@@ -20,7 +20,7 @@
   <link rel="modulepreload" href="./resources.js?v=retry-limits">
   <link rel="modulepreload" href="./performance.js">
   <link rel="modulepreload" href="./camera-frame.js?v=rest-plan">
-  <link rel="modulepreload" href="./startup.js?v=stream-validation">
+  <link rel="modulepreload" href="./startup.js?v=gis-osm">
   <link rel="modulepreload" href="./control-sync.js?v=terrain-elevation">
   <link rel="modulepreload" href="./place-search.js?v=search-dedup">
   <link rel="modulepreload" href="./map-view-link.js">
@@ -229,6 +229,6 @@
     </div>
   </details>
   <div id="message" role="status" hidden></div>
-  <script type="module" src="./main.js?v=terrain-share"></script>
+  <script type="module" src="./main.js?v=gis-osm"></script>
 </body>
 </html>

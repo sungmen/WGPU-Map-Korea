@@ -7,7 +7,7 @@ import {createNationalStream,DEFAULT_TERRAIN_OPACITY} from './stream.js?v=cache-
 import {fetchPage,loadApartmentIds} from './resources.js?v=retry-limits';
 import {createNationalMetrics} from './performance.js';
 import {createFrameCamera,createPlanScheduler} from './camera-frame.js?v=rest-plan';
-import {connectNationalStartup,createReadyFrameHandler,disposeNationalDataset,prepareNationalDataset} from './startup.js?v=stream-validation';
+import {connectNationalStartup,createReadyFrameHandler,disposeNationalDataset,prepareNationalDataset} from './startup.js?v=gis-osm';
 import {createMapControlSync,mapLayerIds,syncTerrainLegends} from './control-sync.js?v=terrain-elevation';
 import {connectPlaceSearch,createPlaceSearch} from './place-search.js?v=search-dedup';
 import {MAP_VIEW_LIMITS,createMapClickMode,inMapBounds,makeViewLink,readViewLink} from './map-view-link.js';
