@@ -7,17 +7,31 @@ import {MIB,sha256} from './resources.js?v=retry-limits';
 const DIGEST=/^[0-9a-f]{64}$/;
 const PREFIX='wgpumap-data-v1:';
 
-export function createDataCache({namespace='',memoryBytes=16*MIB,storage=globalThis.caches,
+// Reading `caches` itself throws a SecurityError where storage is blocked,
+// such as an opaque-origin frame. The map then keeps only its memory cache.
+function browserStorage() {
+  try{return globalThis.caches;}catch{return undefined;}
+}
+// The folder holding a dataset version: `.../data/korea/` for `.../data/korea/<id>/`.
+const versionParent=namespace=>namespace.replace(/[^/]*\/?$/,'');
+
+export function createDataCache({namespace='',memoryBytes=16*MIB,storage=browserStorage(),
   origin=globalThis.location?.origin??'http://localhost'}={}) {
   // Newest entries are last; a hit moves its entry to the end.
   const memory=new Map();let memoryUsed=0;
-  const name=PREFIX+namespace,persistent=typeof storage?.open==='function';
-  // One persistent store per dataset folder. Stores of other dataset
-  // versions are deleted so old versions do not pile up on disk.
+  const name=PREFIX+namespace;
+  let persistent=false;
+  try{persistent=typeof storage?.open==='function';}catch{}
+  // One persistent store per dataset folder. Stores of other versions in the
+  // same folder are deleted so old versions do not pile up on disk. Stores of
+  // other sites or folders on this origin, possibly open in another tab, stay.
   const opened=(async()=>{
     if(!persistent)return null;
     try {
-      for(const key of await storage.keys())if(key.startsWith(PREFIX)&&key!==name)await storage.delete(key);
+      for(const key of await storage.keys()){
+        if(!key.startsWith(PREFIX)||key===name)continue;
+        if(versionParent(key.slice(PREFIX.length))===versionParent(namespace))await storage.delete(key);
+      }
       return await storage.open(name);
     }catch{return null;}
   })();

@@ -1,5 +1,5 @@
 import {MIB,fetchPageBytes,fetchCompressed,decodePayload,verifyPageBytes,createSerialDecoder,importMesh} from './resources.js?v=retry-limits';
-import {createDataCache} from './data-cache.js?v=stream-validation';
+import {createDataCache} from './data-cache.js?v=retry-limits';
 import {applyEstimatedBuildingHeights} from './estimated-buildings.js?v=building-estimates';
 // The native runtime makes coverage, LOD, admission and budget decisions. This
 // bridge owns asynchronous browser requests and the corresponding WASM handles.

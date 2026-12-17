@@ -468,6 +468,18 @@ async function waitFor(predicate,label,ms=5000) {
 const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 const failedBlocks=stats=>Object.values(stats.plan?.blocked??{}).filter(reason=>reason.startsWith('failed'));
 
+test('3D loads when reading the browser cache storage throws',async t=>{
+  const original=Object.getOwnPropertyDescriptor(globalThis,'caches');
+  Object.defineProperty(globalThis,'caches',{configurable:true,get(){throw new DOMException('Storage is blocked','SecurityError');}});
+  t.after(()=>{if(original)Object.defineProperty(globalThis,'caches',original);else delete globalThis.caches;});
+  const h=harness(t);await h.load();
+  assert.equal(h.errors.length,0);
+  // Returning to the view is served from the memory cache.
+  const downloads=h.downloads.length;
+  h.stream.update(h.data.far);h.stream.update(h.data.view);await flush();
+  assert.equal(h.downloads.length,downloads);
+});
+
 test('a failed download is requested again on its own after a short wait',async t=>{
   const attempts=new Map();
   const h=harness(t,{retryDelays:[5,10],payloadDownload({descriptor,bytes}){

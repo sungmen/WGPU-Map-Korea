@@ -97,3 +97,63 @@ test('a failed download leaves nothing behind to be served later',async()=>{
   await cache.load(digest,fetch);
   assert.equal(fetch.calls,1);
 });
+
+// Some frames block storage so that merely reading `caches` throws.
+function blockCacheStorage(t) {
+  const original=Object.getOwnPropertyDescriptor(globalThis,'caches');
+  let reads=0;
+  Object.defineProperty(globalThis,'caches',{configurable:true,get(){reads++;throw new DOMException('Storage is blocked','SecurityError');}});
+  t.after(()=>{if(original)Object.defineProperty(globalThis,'caches',original);else delete globalThis.caches;});
+  return ()=>reads;
+}
+
+test('a caches getter that throws leaves the network and memory cache working',async t=>{
+  const reads=blockCacheStorage(t);
+  const cache=createDataCache({namespace:'blocked/'});
+  assert.ok(reads()>0,'the default storage was looked up');
+  const {bytes,digest}=await file('chunk');
+  const fetch=counter(bytes);
+  assert.deepEqual(await cache.load(digest,fetch),bytes);
+  assert.deepEqual(await cache.load(digest,fetch),bytes);
+  assert.equal(fetch.calls,1);
+  assert.deepEqual(cache.stats,{memoryHits:1,storageHits:0,misses:1});
+});
+
+test('storage that refuses to open or list only loses the disk copy',async()=>{
+  const {bytes,digest}=await file('chunk');
+  const refusing={keys:async()=>{throw new DOMException('denied','SecurityError');},open:async()=>{throw new DOMException('denied','SecurityError');},delete:async()=>false};
+  const throwingOpen={get open(){throw new DOMException('denied','SecurityError');}};
+  for(const storage of [refusing,throwingOpen]){
+    const cache=createDataCache({storage,namespace:'x/'}),fetch=counter(bytes);
+    assert.deepEqual(await cache.load(digest,fetch),bytes);
+    assert.deepEqual(await cache.load(digest,fetch),bytes);
+    assert.equal(fetch.calls,1);
+  }
+});
+
+test('opening a dataset keeps the stores of other sites on the same origin',async()=>{
+  const storage=fakeStorage();
+  const {bytes,digest}=await file('chunk');
+  const site='http://maps.test/national/data/korea/',other='http://maps.test/seoul-gis/data/korea/';
+  for(const namespace of [site+'v5/',other+'seoul-v1/'])await createDataCache({storage,namespace}).load(digest,counter(bytes));
+  await settle();
+  // Another tab opens the next national version.
+  await createDataCache({storage,namespace:site+'v6/'}).load(digest,counter(bytes));
+  await settle();
+  assert.deepEqual([...storage.stores.keys()].sort(),[`wgpumap-data-v1:${site}v6/`,`wgpumap-data-v1:${other}seoul-v1/`].sort());
+});
+
+test('a request cancelled while the disk is read neither downloads nor stores',async()=>{
+  const storage=fakeStorage();
+  const {bytes,digest}=await file('chunk');
+  const cache=createDataCache({storage,namespace:'x/'}),fetch=counter(bytes);
+  const controller=new AbortController();
+  const loading=cache.load(digest,fetch,controller.signal);
+  controller.abort();
+  await assert.rejects(loading,{name:'AbortError'});
+  await settle();
+  assert.equal(fetch.calls,0);
+  const store=await storage.open('wgpumap-data-v1:x/');
+  assert.equal(store.entries.size,0);
+  assert.equal(cache.memoryBytes,0);
+});
