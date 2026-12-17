@@ -1,4 +1,4 @@
-import {MIB,fetchPageBytes,fetchCompressed,decodePayload,verifyPageBytes,createSerialDecoder,importMesh} from './resources.js?v=stream-validation';
+import {MIB,fetchPageBytes,fetchCompressed,decodePayload,verifyPageBytes,createSerialDecoder,importMesh} from './resources.js?v=retry-limits';
 import {createDataCache} from './data-cache.js?v=stream-validation';
 import {applyEstimatedBuildingHeights} from './estimated-buildings.js?v=building-estimates';
 // The native runtime makes coverage, LOD, admission and budget decisions. This
@@ -9,10 +9,15 @@ const EMPTY=Object.freeze([]);
 const GROUND_EDGE_MARGIN=1e-7;
 // Allow a few Float32 clip-depth ULPs at shared ground/building edges.
 const PICK_DEPTH_MARGIN=2e-7;
-// A failed download or decode is tried again on its own after these waits;
-// the last one repeats, so a connection that comes back heals the map. They
-// stay short because finer levels wait for coarser ones to load first.
+// A request that failed for a reason a later request can fix (network, time
+// limit, HTTP 408/429/5xx, a GPU upload) is tried again on its own after these
+// waits, then left for the manual retry: about 16 s in all. They stay short
+// because finer levels wait for coarser ones to load first. Missing files and
+// bytes that do not match their descriptor are reported at once instead.
 export const RETRY_DELAYS=Object.freeze([200,500,1000,2000,4000,8000]);
+// Marked by the transport (resources.js); read as a property so a cached older
+// transport module still loads, and only loses the automatic retry.
+const transientFailure=error=>error?.transient===true||error?.name==='TimeoutError';
 function sameList(a,b) {
   if(a===b)return true;
   if(!a||!b||a.length!==b.length)return false;
@@ -55,7 +60,8 @@ function footprintDetails(buildings) {
 export function createNationalStream({module,runtime,atlas,base,onChange=()=>{},onError=()=>{},metrics,footprints=false,isApartment,
   transport={fetchPageBytes,fetchCompressed,decodePayload},cache=createDataCache({namespace:base}),retryDelays=RETRY_DELAYS}) {
   const resources=new Map(),pending=new Map(),decoder=createSerialDecoder();
-  // key -> {attempt, timer}: consecutive failures and the pending retry.
+  // key -> {attempt, timer, transient}: consecutive failures, the pending
+  // automatic retry and whether the last failure may heal on its own.
   const retries=new Map();
   const nextId={terrain:100,overview:1000000,detail:2000000,subway:3000000};
   let renderer=null,closed=false,view=null,lastPlan=null,lastAdmission=null,admissionSignature=null,pumping=false,again=false;
@@ -151,7 +157,7 @@ export function createNationalStream({module,runtime,atlas,base,onChange=()=>{},
       try {
         update(view);
         if(notify&&!closed)onChange();
-      } catch(error){onError(error);}
+      } catch(error){report(error);}
     });
   }
   async function download(item) {
@@ -189,29 +195,47 @@ export function createNationalStream({module,runtime,atlas,base,onChange=()=>{},
       runtime.mark_downloaded(request.key);updateAfterIo();
     }catch(error){fail(item,error);}
   }
-  function fail(item,error) {
+  // Errors raised by callbacks the stream calls from its own timers or
+  // promise handlers have no caller to reach; hand them to onError instead.
+  function report(error,request,retry) {
+    try{onError(error,request,retry);}catch(reported){console.error(reported);}
+  }
+  function notifyChange() {
+    if(closed)return;
+    try{onChange();}catch(error){report(error);}
+  }
+  function fail(item,error,gpu=false) {
     if(!ownsRequest(item))return;
     const key=item.request.key;
     pending.delete(key);item.controller.abort();item.compressed=null;
     try{runtime.mark_resource_failed(key,String(error?.message??error));}catch{}
-    const retry=retries.get(key)??{attempt:0,timer:null};
-    const retryIn=retryDelays[Math.min(retry.attempt,retryDelays.length-1)];
+    const retry=retries.get(key)??{attempt:0,timer:null,transient:false};
+    retry.transient=gpu||transientFailure(error);
     retry.attempt++;clearTimeout(retry.timer);
+    const retryIn=retry.transient?retryDelays[retry.attempt-1]:undefined;
     retry.timer=closed||retryIn===undefined?null:setTimeout(()=>{
       retry.timer=null;
       if(closed)return;
-      runtime.retry_resource(key);update(view);onChange();
+      try{runtime.retry_resource(key);}catch(error){report(error,item.request);return;}
+      update(view);notifyChange();
     },retryIn);
     retry.timer?.unref?.();
     retries.set(key,retry);
-    update(view);onError(error,item.request,{attempt:retry.attempt,retryIn});if(!closed)onChange();
+    update(view);
+    report(error,item.request,{attempt:retry.attempt,retryIn,transient:retry.transient,
+      exhausted:retry.transient&&retryIn===undefined});
+    notifyChange();
+  }
+  function forgetRetry(key) {
+    const retry=retries.get(key);
+    if(retry){clearTimeout(retry.timer);retries.delete(key);}
   }
   function clearRetries() {
     for(const {timer} of retries.values())clearTimeout(timer);
     retries.clear();
   }
   async function decode(item) {
-    const {request,controller}=item;let owner=null,groundInserted=false;
+    const {request,controller}=item;let owner=null,groundInserted=false,uploading=false;
     try {
       if(!ownsRequest(item))return;
       if(!runtime.begin_decode(request.key))return;
@@ -286,12 +310,14 @@ export function createNationalStream({module,runtime,atlas,base,onChange=()=>{},
           resource.metadata=null;
           resource.cpuBytes=ownerBytes+resource.footprintDetails.bytes;
         }
-        markReady(resource);
+        // An upload can fail with the device; that heals with recovery.
+        uploading=request.kind!=='overview'&&!!renderer;
+        markReady(resource);uploading=false;
         if(terrain)terrainCacheRevision++;
         resources.set(request.key,resource);owner=null;
       }
       pending.delete(request.key);item.compressed=null;
-      clearTimeout(retries.get(request.key)?.timer);retries.delete(request.key);
+      forgetRetry(request.key);
       updateAfterIo(true);
     }catch(error){
       // A rejected await may resume after disposal or eviction. Its local owner
@@ -299,7 +325,7 @@ export function createNationalStream({module,runtime,atlas,base,onChange=()=>{},
       if(owner)owner.free();
       if(!ownsRequest(item))return;
       if(groundInserted)atlas.remove(request.key);
-      runtime.unregister_candidates(request.key);fail(item,error);
+      runtime.unregister_candidates(request.key);fail(item,error,uploading);
     }finally{item.queued=false;}
   }
   function clearOverview(resource) {
@@ -467,6 +493,8 @@ export function createNationalStream({module,runtime,atlas,base,onChange=()=>{},
         for(const key of plan.evictions) {
           const item=pending.get(key);
           if(item){pending.delete(key);item.controller.abort();item.compressed=null;}
+          // A tile left behind starts over when it is wanted again.
+          forgetRetry(key);
           const resource=resources.get(key);
           if(resource){release(resource);resources.delete(key);}
           // Reserved siblings can own budget before a browser request exists.
@@ -482,7 +510,7 @@ export function createNationalStream({module,runtime,atlas,base,onChange=()=>{},
           if(existing){markReady(existing);again=true;}
         }
       }while(again&&!closed);
-    }catch(error){onError(error);}
+    }catch(error){report(error);}
     finally{pumping=false;metrics?.stream?.(performance.now()-started);}
   }
   return {
@@ -490,6 +518,9 @@ export function createNationalStream({module,runtime,atlas,base,onChange=()=>{},
     install(next){
       if(closed)return;
       renderer=next;admissionSignature=null;runtime.gpu_reset();
+      // A new device heals failures that may have come from the old one, even
+      // when their automatic retries are used up. Data errors stay failed.
+      for(const [key,retry] of retries)if(retry.transient){forgetRetry(key);runtime.retry_resource(key);}
       for(const resource of resources.values()){
         if(resource.kind==='overview')clearOverview(resource);
         resource.installedRenderer=null;
@@ -521,7 +552,7 @@ export function createNationalStream({module,runtime,atlas,base,onChange=()=>{},
       }catch(error){
         // Canonical selection already changed. Let device recovery rebuild
         // the flags and let the caller redraw its list from that selection.
-        onError(error);
+        report(error);
       }finally{
         if(!closed)onChange();
       }

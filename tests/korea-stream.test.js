@@ -5,7 +5,7 @@ import {gzipSync} from 'node:zlib';
 import {createHash,webcrypto} from 'node:crypto';
 import init,* as native from '../dist/pkg/korea_map.js';
 import {createNationalStream,RETRY_DELAYS} from '../dist/beta_3/stream.js';
-import {decodePayload,validateDescriptor} from '../dist/beta_3/resources.js';
+import {DatasetRequestError,decodePayload,validateDescriptor} from '../dist/beta_3/resources.js';
 
 globalThis.crypto??=webcrypto;
 await init({module_or_path:readFileSync(new URL('../dist/pkg/korea_map_bg.wasm',import.meta.url))});
@@ -455,11 +455,24 @@ test('default retries start within a quarter second, grow, and repeat at most ev
   assert.ok(RETRY_DELAYS.at(-1)<=8000);
 });
 
+// What the transport throws for a dropped connection or an HTTP status.
+const networkFailure=()=>new DatasetRequestError('자료 요청 실패',{cause:new TypeError('Failed to fetch'),transient:true});
+const httpFailure=status=>new DatasetRequestError(`자료 요청 실패 (${status})`,{status,transient:status===408||status===429||status>=500});
+async function waitFor(predicate,label,ms=5000) {
+  const deadline=Date.now()+ms;
+  while(!predicate()){
+    assert.ok(Date.now()<deadline,label);
+    await new Promise(resolve=>setTimeout(resolve,2));
+  }
+}
+const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+const failedBlocks=stats=>Object.values(stats.plan?.blocked??{}).filter(reason=>reason.startsWith('failed'));
+
 test('a failed download is requested again on its own after a short wait',async t=>{
   const attempts=new Map();
   const h=harness(t,{retryDelays:[5,10],payloadDownload({descriptor,bytes}){
     const attempt=(attempts.get(descriptor.url)??0)+1;attempts.set(descriptor.url,attempt);
-    if(attempt<=2)throw new TypeError('Failed to fetch');
+    if(attempt<=2)throw attempt===1?networkFailure():httpFailure(503);
     return bytes.slice();
   }});
   h.stream.update(h.data.view);
@@ -471,19 +484,119 @@ test('a failed download is requested again on its own after a short wait',async 
   const byKey=Map.groupBy(h.errors,e=>e.request.key);
   assert.ok(byKey.size>0);
   for(const errors of byKey.values())
-    assert.deepEqual(errors.map(e=>[e.retry.attempt,e.retry.retryIn]),[[1,5],[2,10]],'each failure waits longer');
+    assert.deepEqual(errors.map(e=>[e.retry.attempt,e.retry.retryIn,e.retry.transient]),[[1,5,true],[2,10,true]],'each failure waits longer');
   assert.equal(h.runtimeCalls.filter(c=>c[0]==='retry_resource').length,h.errors.length);
   assert.ok(!h.runtimeCalls.some(c=>c[0]==='retry_failed'),'no manual retry was needed');
   assert.ok(!Object.values(h.stream.stats.plan.blocked).some(reason=>reason.startsWith('failed')));
 });
 
 test('a waiting automatic retry never reaches a disposed runtime',async t=>{
-  const h=harness(t,{retryDelays:[20],payloadDownload(){throw new TypeError('Failed to fetch');}});
+  const h=harness(t,{retryDelays:[20],payloadDownload(){throw networkFailure();}});
   h.stream.update(h.data.view);
   await new Promise(resolve=>{const poll=()=>h.errors.length?resolve():setTimeout(poll,2);poll();});
   assert.ok(h.stream.stats.retrying>0);
   h.dispose();
   await new Promise(resolve=>setTimeout(resolve,50));
+  assert.ok(!h.runtimeCalls.some(c=>c[0]==='retry_resource'));
+});
+
+test('automatic retries stop after the last delay and leave the manual retry',async t=>{
+  const attempts=new Map();let healthy=false;
+  const h=harness(t,{retryDelays:[2,4,6],payloadDownload({descriptor,bytes}){
+    attempts.set(descriptor.url,(attempts.get(descriptor.url)??0)+1);
+    if(!healthy)throw httpFailure(503);
+    return bytes.slice();
+  }});
+  h.stream.update(h.data.view);
+  await waitFor(()=>h.errors.some(e=>e.retry?.exhausted),'retries run out');
+  await sleep(40);
+  const failing=[...attempts.values()];
+  assert.ok(failing.length>0&&failing.every(count=>count===4),`one request and three retries per file: ${failing}`);
+  const last=h.errors.at(-1).retry;
+  assert.deepEqual([last.attempt,last.retryIn,last.transient,last.exhausted],[4,undefined,true,true]);
+  assert.equal(h.stream.stats.retrying,0,'nothing is waiting, so the map asks for the manual retry');
+  assert.ok(failedBlocks(h.stream.stats).length>0);
+  healthy=true;h.errors.length=0;h.stream.retry();await h.load();
+  assert.equal(h.errors.length,0);
+});
+
+for(const [label,options] of [
+  ['a missing file (HTTP 404)',{payloadDownload(){throw httpFailure(404);}}],
+  ['a forbidden file (HTTP 403)',{pageDownload(){throw httpFailure(403);}}],
+  ['bytes whose hash differs from the descriptor',{decodePayload(){throw new Error('자료 해시가 명세와 다릅니다.');}}],
+  ['a payload that does not decode',{decodePayload(){throw new TypeError('incorrect header check');}}],
+])test(`${label} is reported once and not requested again on its own`,async t=>{
+  // Count the injected failure per file: a bundle reads its files together.
+  const calls=new Map();
+  const wrap=fn=>(...args)=>{const file=args[0]?.descriptor?.url??args[0]?.path??args[1]?.url;calls.set(file,(calls.get(file)??0)+1);return fn(...args);};
+  const h=harness(t,{retryDelays:[2,4],...Object.fromEntries(Object.entries(options).map(([k,fn])=>[k,wrap(fn)]))});
+  h.stream.update(h.data.view);
+  await waitFor(()=>h.errors.length>0,'first failure');
+  await sleep(40);
+  assert.ok(calls.size>0&&[...calls.values()].every(count=>count===1),`one attempt per file: ${[...calls.values()]}`);
+  for(const errors of Map.groupBy(h.errors,e=>e.request.key).values()){
+    assert.equal(errors.length,1,'each failed request is reported once');
+    const {retry}=errors[0];
+    assert.deepEqual([retry.attempt,retry.retryIn,retry.transient,retry.exhausted],[1,undefined,false,false]);
+  }
+  assert.ok(!h.runtimeCalls.some(c=>c[0]==='retry_resource'));
+  assert.equal(h.stream.stats.retrying,0);assert.ok(failedBlocks(h.stream.stats).length>0);
+  // The manual retry still asks again.
+  const before=[...calls.keys()];
+  h.stream.retry();
+  await waitFor(()=>before.some(file=>calls.get(file)===2),'manual retry repeats the request');
+});
+
+test('a throwing automatic retry reaches onError instead of being lost',async t=>{
+  let failing=true;
+  const h=harness(t,{retryDelays:[2],runtimeCall:key=>{if(key==='retry_resource'&&failing)throw new Error('Injected retry failure');},
+    payloadDownload({bytes}){if(failing)throw networkFailure();return bytes.slice();}});
+  h.stream.update(h.data.view);
+  await waitFor(()=>h.errors.some(e=>/Injected retry failure/.test(String(e.error))),'timer failure reported');
+  const reported=h.errors.find(e=>/Injected retry failure/.test(String(e.error)));
+  assert.ok(reported.request?.key,'the report names the request');
+  failing=false;h.errors.length=0;h.stream.retry();await h.load();
+});
+
+test('a retry that fires after moving away requests nothing off screen; returning loads',async t=>{
+  let failing=true;
+  const h=harness(t,{retryDelays:[20],pageDownload({bytes}){if(failing)throw networkFailure();return bytes.slice();}});
+  h.stream.update(h.data.view);
+  await waitFor(()=>h.errors.length>0,'first failure');
+  assert.equal(h.stream.stats.retrying,1);
+  h.stream.update(h.data.far);
+  const downloads=h.downloads.length;failing=false;h.errors.length=0;
+  await waitFor(()=>h.runtimeCalls.some(c=>c[0]==='retry_resource'),'timer fired');
+  await sleep(10);
+  assert.equal(h.downloads.length,downloads,'the healed tile is not requested while it is off screen');
+  assert.equal(h.stream.stats.retrying,0);assert.equal(h.errors.length,0);
+  await h.load();
+});
+
+test('GPU recovery requests an upload that failed with the old device, even after its retries ran out',async t=>{
+  let broken=true;
+  const lost=fakeRenderer(),upload=lost.upload_cpu_layer;
+  lost.upload_cpu_layer=(...args)=>{if(broken)throw new Error('Injected lost device');return upload(...args);};
+  const h=harness(t,{retryDelays:[],renderer:lost});
+  h.stream.update(h.data.view);
+  await waitFor(()=>h.errors.length>0,'upload failure');
+  const {retry}=h.errors[0];
+  assert.deepEqual([retry.transient,retry.exhausted],[true,true],'an upload failure is not a data error');
+  broken=false;h.errors.length=0;
+  h.stream.forget(lost);h.stream.install(fakeRenderer());
+  assert.equal(h.runtimeCalls.filter(c=>c[0]==='retry_resource').length,1,'recovery cleared the failure');
+  await h.load();
+  assert.equal(h.errors.length,0);
+});
+
+test('a data error is not requested again by GPU recovery',async t=>{
+  const h=harness(t,{retryDelays:[],payloadDownload(){throw httpFailure(404);}});
+  h.stream.update(h.data.view);
+  await waitFor(()=>h.errors.length>0,'missing file');
+  const downloads=h.downloads.length;
+  h.stream.forget(h.renderer);h.stream.install(fakeRenderer());
+  await sleep(20);
+  assert.equal(h.downloads.length,downloads);
   assert.ok(!h.runtimeCalls.some(c=>c[0]==='retry_resource'));
 });
 

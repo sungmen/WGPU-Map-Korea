@@ -1,4 +1,4 @@
-import {decodePayload,fetchCompressed,fetchPage} from './resources.js?v=stream-validation';
+import {decodePayload,fetchCompressed,fetchPage} from './resources.js?v=retry-limits';
 import {readGround,readNode,tileCoordinates} from './terrain-data.js?v=urban-terrain';
 
 const MAX_PAGE_CACHE = 128;

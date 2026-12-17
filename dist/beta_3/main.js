@@ -3,8 +3,8 @@ import * as maplibre from '../vendor/maplibre-gl.mjs';
 import {skyAt} from '../sky.js';
 import {QUALITY_PRESETS,qualityDimensions} from '../quality.js';
 import {createRendererLifecycle} from '../renderer-lifecycle.js';
-import {createNationalStream,DEFAULT_TERRAIN_OPACITY} from './stream.js?v=pick-rebuild';
-import {fetchPage,loadApartmentIds} from './resources.js?v=stream-validation';
+import {createNationalStream,DEFAULT_TERRAIN_OPACITY} from './stream.js?v=retry-limits';
+import {fetchPage,loadApartmentIds} from './resources.js?v=retry-limits';
 import {createNationalMetrics} from './performance.js';
 import {createFrameCamera} from './camera-frame.js?v=render-performance';
 import {connectNationalStartup,createReadyFrameHandler,disposeNationalDataset,prepareNationalDataset} from './startup.js?v=stream-validation';
@@ -154,8 +154,11 @@ function updateStreams(){
   refreshStreamDisplay();
 }
 function scheduleStreams(){if(closed||streamTimer!=null)return;if(!camera.current()){map.triggerRepaint();return;}streamTimer=setTimeout(updateStreams,100);}
-// The stream tries a failed request again on its own. The quick retries of
-// the first ~4 s stay quiet; a longer outage is announced once per resource.
+// The stream tries a request that failed for a passing reason (network,
+// time limit, HTTP 408/429/5xx) again on its own, a few times. The quick
+// retries of the first ~4 s stay quiet; a longer outage is announced once per
+// resource. Missing or mismatched files, and used-up retries, need the
+// manual retry in the display settings.
 const QUIET_RETRIES=4;
 function onStreamError(error,request,retry){
   if(closed||error?.name==='AbortError')return;
@@ -163,7 +166,8 @@ function onStreamError(error,request,retry){
   (retrying&&retry.attempt<QUIET_RETRIES?console.warn:console.error)('Korea 3D',request?.key??'',error);
   if(renderer?.is_device_lost())void lifecycle.recover().catch(()=>{});
   else if(retrying){if(retry.attempt===QUIET_RETRIES)notice('일부 입체 자료를 아직 불러오지 못해 자동으로 다시 시도하고 있습니다.');}
-  else notice(request?'일부 입체 자료를 불러오지 못했습니다. 표시 설정에서 다시 불러올 수 있습니다.':'입체 자료 처리에 문제가 있습니다. 표시 설정에서 다시 불러와 주세요.');
+  else if(retry?.exhausted)notice('일부 입체 자료를 자동으로 여러 번 다시 요청했지만 불러오지 못했습니다. 표시 설정의 "자료 다시 불러오기"로 다시 시도해 주세요.');
+  else notice(request?'일부 입체 자료가 없거나 명세와 달라 불러오지 못했습니다. 표시 설정에서 다시 불러올 수 있습니다.':'입체 자료 처리에 문제가 있습니다. 표시 설정에서 다시 불러와 주세요.');
   updateStatus();
 }
 async function loadData(restart=false){

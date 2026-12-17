@@ -1,6 +1,18 @@
 // Browser transport only. Geometry, projection and ownership are Rust/WASM.
 export const MIB=1048576;
-export class DatasetRequestError extends Error {}
+// A failed transfer. `transient` marks failures a later request can fix: the
+// network, the transfer deadline, and HTTP 408/429/5xx. A missing or
+// forbidden file, and bytes that do not match their descriptor, are not.
+export class DatasetRequestError extends Error {
+  constructor(message,{cause,status,transient=false}={}){
+    super(message,cause===undefined?undefined:{cause});
+    this.name='DatasetRequestError';this.status=status;this.transient=transient;
+  }
+}
+export const isTransientStatus=status=>status===408||status===429||(status>=500&&status<=599);
+export function isTransientError(error) {
+  return error instanceof DatasetRequestError?error.transient:error?.transient===true||error?.name==='TimeoutError';
+}
 export function datasetUrl(base,path) {
   if(typeof path!=='string'||!path||/[^A-Za-z0-9_./-]/.test(path)||
     path.split('/').some(part=>!part||part==='.'||part==='..'))throw new Error('자료 경로가 유효하지 않습니다.');
@@ -47,24 +59,29 @@ export async function sha256(bytes) {
   return Array.from(digest,b=>b.toString(16).padStart(2,'0')).join('');
 }
 // Each HTTP transfer has its own deadline, including consumption of the body.
-function transferSignal(signal) {
-  const deadline = AbortSignal.timeout(30_000);
-  return signal ? AbortSignal.any([signal, deadline]) : deadline;
-}
+export const TRANSFER_TIMEOUT_MS=30_000;
 async function fetchBytes(base,path,signal,length,kind) {
-  const requestSignal=transferSignal(signal);
+  const deadline=AbortSignal.timeout(TRANSFER_TIMEOUT_MS);
+  const requestSignal=signal?AbortSignal.any([signal,deadline]):deadline;
+  // The caller's own abort stays an AbortError; the deadline is a transient failure.
+  const interrupted=error=>{
+    signal?.throwIfAborted();
+    if(deadline.aborted)throw new DatasetRequestError(`${kind} 요청 시간 초과`,{cause:deadline.reason,transient:true});
+    return error;
+  };
   const url=datasetUrl(base,path);
   const response=await fetch(url,{signal:requestSignal,cache:'no-cache',redirect:'error'}).catch(error=>{
-    requestSignal.throwIfAborted();
-    throw new DatasetRequestError(`${kind} 요청 실패`,{cause:error});
+    interrupted(error);
+    throw new DatasetRequestError(`${kind} 요청 실패`,{cause:error,transient:true});
   });
   if(!response.ok){
     void response.body?.cancel().catch(()=>{});
-    throw new DatasetRequestError(`${kind} 요청 실패 (${response.status})`);
+    const status=response.status;
+    throw new DatasetRequestError(`${kind} 요청 실패 (${status})`,{status,transient:isTransientStatus(status)});
   }
   return boundedBody(response.body,length,requestSignal).catch(error=>{
-    requestSignal.throwIfAborted();
-    if(error instanceof TypeError)throw new DatasetRequestError(`${kind} 응답 읽기 실패`,{cause:error});
+    interrupted(error);
+    if(error instanceof TypeError)throw new DatasetRequestError(`${kind} 응답 읽기 실패`,{cause:error,transient:true});
     throw error;
   });
 }

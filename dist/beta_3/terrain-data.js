@@ -1,4 +1,4 @@
-import {MIB,fetchPageBytes,verifyPageBytes} from './resources.js?v=stream-validation';
+import {MIB,fetchPageBytes,verifyPageBytes} from './resources.js?v=retry-limits';
 
 export const GRID_SIZE = 129;
 const GRID = GRID_SIZE ** 2;

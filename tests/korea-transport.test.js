@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {gzipSync} from 'node:zlib';
 import {createHash,webcrypto} from 'node:crypto';
-import {DatasetRequestError,datasetUrl,validateDescriptor,fetchCompressed,decodePayload,fetchPage,createSerialDecoder} from '../dist/beta_3/resources.js';
+import {DatasetRequestError,isTransientError,datasetUrl,validateDescriptor,fetchCompressed,decodePayload,fetchPage,createSerialDecoder} from '../dist/beta_3/resources.js';
 globalThis.crypto??=webcrypto;
 const hash=bytes=>createHash('sha256').update(bytes).digest('hex');
 function payload(source=Buffer.from('verified public geometry')) {
@@ -93,7 +93,51 @@ test('deadline aborts a manifest body that stalls after HTTP headers',async t=>{
   const server=createServer((_req,res)=>{res.writeHead(200);res.write('{');});
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
   t.after(()=>{server.closeAllConnections();server.close();});
-  await assert.rejects(fetchPage('http://127.0.0.1:'+server.address().port+'/','manifest.json'),{name:'TimeoutError'});
+  const error=await fetchPage('http://127.0.0.1:'+server.address().port+'/','manifest.json').catch(error=>error);
+  assert.ok(error instanceof DatasetRequestError&&error.transient&&isTransientError(error),String(error));
+  assert.match(error.message,/시간 초과/);assert.equal(error.cause?.name,'TimeoutError');
+});
+
+test('transfer failures say whether a later request can fix them',async t=>{
+  const {d,compressed}=payload(),base='http://localhost/data/korea/snapshot/';
+  let respond;
+  t.mock.method(globalThis,'fetch',async(_url,{signal})=>{signal.throwIfAborted();return respond();});
+  const failure=async run=>{try{await run();}catch(error){return error;}assert.fail('expected a failure');};
+  // Network, deadline and server-side or rate-limit statuses heal on their own.
+  respond=()=>{throw new TypeError('Failed to fetch');};
+  let error=await failure(()=>fetchCompressed(base,d));
+  assert.ok(error instanceof DatasetRequestError&&error.transient,'network failure');
+  for(const status of [408,429,500,502,503,504]){
+    respond=()=>new Response('',{status});
+    error=await failure(()=>fetchCompressed(base,d));
+    assert.ok(isTransientError(error)&&error.status===status,`HTTP ${status}`);
+  }
+  // A missing or forbidden file, and bytes unlike their descriptor, do not.
+  for(const status of [400,401,403,404,410]){
+    respond=()=>new Response('',{status});
+    error=await failure(()=>fetchPage(base,'manifest.json'));
+    assert.ok(error instanceof DatasetRequestError&&!isTransientError(error)&&error.status===status,`HTTP ${status}`);
+  }
+  respond=()=>new Response(compressed);
+  error=await failure(()=>fetchCompressed(base,{...d,sha256:'0'.repeat(64)}));
+  assert.match(error.message,/해시/);assert.equal(isTransientError(error),false);
+  respond=()=>new Response(compressed.subarray(1));
+  error=await failure(()=>fetchCompressed(base,d));
+  assert.match(error.message,/용량/);assert.equal(isTransientError(error),false);
+  error=await failure(()=>decodePayload(Buffer.from('not gzip at all'),{...d,compressedByteLength:15}));
+  assert.equal(isTransientError(error),false,'undecodable bytes');
+  respond=()=>new Response('{bad json');
+  error=await failure(()=>fetchPage(base,'manifest.json'));
+  assert.ok(error instanceof SyntaxError&&!isTransientError(error));
+  // The caller's own cancellation stays an abort, not a failure to retry.
+  respond=()=>new Response(compressed);
+  const controller=new AbortController();controller.abort();
+  error=await failure(()=>fetchCompressed(base,d,controller.signal));
+  assert.equal(error.name,'AbortError');assert.equal(isTransientError(error),false);
+  // The deadline is a transient failure even when it fires before the response.
+  t.mock.method(AbortSignal,'timeout',()=>AbortSignal.abort(new DOMException('Deadline','TimeoutError')));
+  error=await failure(()=>fetchCompressed(base,d));
+  assert.ok(error instanceof DatasetRequestError&&error.transient,String(error));
 });
 
 test('national transport rejects redirects and accepts the direct packaged URL',async t=>{

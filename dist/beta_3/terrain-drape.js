@@ -1,4 +1,4 @@
-import {decodePayload,fetchCompressed} from './resources.js?v=stream-validation';
+import {decodePayload,fetchCompressed} from './resources.js?v=retry-limits';
 import {readGround,readNode,tileCoordinates} from './terrain-data.js?v=urban-terrain';
 import {DEM_SIZE,terrainRgb,terrainSources} from './terrain-raster.js?v=dem-coverage';
 

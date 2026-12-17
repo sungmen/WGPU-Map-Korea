@@ -1,4 +1,4 @@
-import {MIB, datasetUrl, fetchPageBytes, verifyPageBytes} from './resources.js?v=stream-validation';
+import {MIB, datasetUrl, fetchPageBytes, verifyPageBytes} from './resources.js?v=retry-limits';
 
 const encoding = new TextDecoder('utf-8', {fatal: true});
 const networkPath = /^\.\.\/(data\/metro\/[A-Za-z0-9_-]+)\/network\.geojson$/u;

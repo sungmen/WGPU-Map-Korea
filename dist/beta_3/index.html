@@ -10,14 +10,14 @@
   <!-- Fetch every startup module at once instead of one import level at a
        time, main.js first. tests/module-preload.test.js keeps this list equal
        to main.js and its static import graph. -->
-  <link rel="modulepreload" href="./main.js?v=pick-rebuild">
+  <link rel="modulepreload" href="./main.js?v=retry-limits">
   <link rel="modulepreload" href="./deployment.js?v=gunpo-light">
   <link rel="modulepreload" href="../vendor/maplibre-gl.mjs">
   <link rel="modulepreload" href="../sky.js">
   <link rel="modulepreload" href="../quality.js">
   <link rel="modulepreload" href="../renderer-lifecycle.js">
-  <link rel="modulepreload" href="./stream.js?v=pick-rebuild">
-  <link rel="modulepreload" href="./resources.js?v=stream-validation">
+  <link rel="modulepreload" href="./stream.js?v=retry-limits">
+  <link rel="modulepreload" href="./resources.js?v=retry-limits">
   <link rel="modulepreload" href="./performance.js">
   <link rel="modulepreload" href="./camera-frame.js?v=render-performance">
   <link rel="modulepreload" href="./startup.js?v=stream-validation">
@@ -229,6 +229,6 @@
     </div>
   </details>
   <div id="message" role="status" hidden></div>
-  <script type="module" src="./main.js?v=pick-rebuild"></script>
+  <script type="module" src="./main.js?v=retry-limits"></script>
 </body>
 </html>
