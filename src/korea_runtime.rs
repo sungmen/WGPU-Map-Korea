@@ -1063,6 +1063,24 @@ impl KoreaRuntime {
             }
         }
         let mut render_resources = subway_resources;
+        if view.buildings && self.building_representation == FOOTPRINT_REPRESENTATION {
+            self.collect_footprint_resources(
+                &render,
+                &protected_nodes,
+                &hierarchy_view,
+                &mut render_resources,
+                &mut wanted,
+            );
+            if view.ground {
+                let demand = self.building_demand(&render_resources, &wanted, &view);
+                self.share_terrain_work(
+                    &mut render,
+                    view.other_work.saturating_add(subway_work),
+                    demand,
+                    &view,
+                );
+            }
+        }
         let mut base_work = view.other_work.saturating_add(subway_work);
         for key in &render {
             if let Some(node) = self.nodes.get(key) {
@@ -1080,15 +1098,6 @@ impl KoreaRuntime {
                     }
                 }
             }
-        }
-        if view.buildings && self.building_representation == FOOTPRINT_REPRESENTATION {
-            self.collect_footprint_resources(
-                &render,
-                &protected_nodes,
-                &hierarchy_view,
-                &mut render_resources,
-                &mut wanted,
-            );
         }
         // Legacy details have terrain height baked into their vertices.
         if view.ground && self.details_active && self.building_representation.is_empty() {
@@ -2779,6 +2788,112 @@ impl KoreaRuntime {
             self.balance_neighbors(render);
         }
     }
+
+    /// Full-geometry work of the footprint chunks drawn or loading in the
+    /// camera's view: what the buildings on screen could use at most.
+    fn building_demand(
+        &self,
+        rendered: &BTreeSet<String>,
+        wanted: &BTreeSet<String>,
+        view: &View,
+    ) -> u64 {
+        rendered
+            .iter()
+            .chain(wanted.iter().filter(|key| !rendered.contains(*key)))
+            .filter_map(|key| self.resources.get(key))
+            .filter(|r| {
+                r.spec.kind == Kind::Overview
+                    && r.state != State::Failed
+                    && intersects(&r.spec.bounds, &view.bounds)
+                    && frustum_sees(view, &r.spec.bounds)
+            })
+            .fold(0, |sum, r| sum.saturating_add(r.spec.work))
+    }
+
+    /// Terrain and buildings share one submitted-work budget. Ground alone
+    /// may use all of it, so with a dense city on screen the buildings near
+    /// the camera were left unadmitted while far terrain kept its finest
+    /// grid. While the buildings in view could use more, coarsen terrain,
+    /// farthest node group first, but never below half of the budget, so
+    /// the ground stays continuous and nearby. Only ready parent surfaces are
+    /// used: this is a preference, never a reason to drop terrain.
+    fn share_terrain_work(
+        &self,
+        render: &mut BTreeSet<String>,
+        other_work: u64,
+        demand: u64,
+        view: &View,
+    ) {
+        let budget = self.limits.submitted_work.saturating_sub(other_work);
+        let target = budget.saturating_sub(demand).max(budget / 2);
+        let terrain_work = |render: &BTreeSet<String>| {
+            render
+                .iter()
+                .filter_map(|k| self.nodes.get(k)?.terrain.as_ref())
+                .fold(0u64, |sum, t| sum.saturating_add(t.work))
+        };
+        while terrain_work(render) > target {
+            // Each parent with the work of its children drawn now and the
+            // depth of the nearest one. A parent over a deeper descendant
+            // would also swallow that finer ground, so it is not a choice.
+            let mut parents: BTreeMap<String, (u64, f64, f64, bool)> = BTreeMap::new();
+            for node in render.iter().filter_map(|k| self.nodes.get(k)) {
+                for z in 7..node.z {
+                    let parent = ancestor_key(node.z, node.x, node.y, z);
+                    let entry =
+                        parents
+                            .entry(parent)
+                            .or_insert((0, f64::INFINITY, f64::INFINITY, true));
+                    if z + 1 == node.z {
+                        entry.0 += node.terrain.as_ref().map_or(0, |t| t.work);
+                        entry.1 = entry.1.min(nearest_depth(view, &node.bounds));
+                        entry.2 = entry.2.min(bounds_screen_distance(node.bounds, view));
+                    } else {
+                        entry.3 = false;
+                    }
+                }
+            }
+            let mut choices = parents
+                .into_iter()
+                .filter_map(|(parent, (children, depth, offset, direct))| {
+                    let node = self.nodes.get(&parent)?;
+                    let work = node.terrain.as_ref().map_or(0, |t| t.work);
+                    (direct && children > work && self.node_surface_ready(&parent))
+                        .then_some((depth, offset, parent))
+                })
+                .collect::<Vec<_>>();
+            // Farthest first; at the same depth (a row across the screen),
+            // the side away from the screen center.
+            choices.sort_by(|(a, a_offset, a_key), (b, b_offset, b_key)| {
+                b.total_cmp(a)
+                    .then_with(|| b_offset.total_cmp(a_offset))
+                    .then_with(|| a_key.cmp(b_key))
+            });
+            let before = terrain_work(render);
+            // Rebalancing may coarsen a neighbor too, or omit one whose
+            // parent surface is not ready. Omitting would leave a hole in
+            // the ground, so only a result that still covers every area
+            // drawn before (by the same node or an ancestor) is taken.
+            let accepted = choices.into_iter().find_map(|(_, _, parent)| {
+                let mut trial = render.clone();
+                trial.retain(|key| !is_descendant(key, &parent));
+                trial.insert(parent);
+                self.balance_neighbors(&mut trial);
+                (terrain_work(&trial) < before && covers_all(&trial, render)).then_some(trial)
+            });
+            let Some(trial) = accepted else {
+                break;
+            };
+            *render = trial;
+        }
+    }
+}
+
+/// Whether every node of `before` is drawn by itself or an ancestor in `after`.
+fn covers_all(after: &BTreeSet<String>, before: &BTreeSet<String>) -> bool {
+    before
+        .iter()
+        .all(|key| after.contains(key) || after.iter().any(|a| is_descendant(key, a)))
 }
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
@@ -3016,6 +3131,13 @@ fn covers_pixels(view: &View, spec: &ResourceSpec, pixels_per_building: f64) -> 
             ((nearest / focus - 1.) / FOCUS_DEPTH_RAMP).clamp(0., 1.)
         });
     area >= f64::from(spec.instances) * pixels_per_building * ramp
+}
+/// Clip depth (w) of a ground box's nearest corner; larger is farther away.
+fn nearest_depth(view: &View, b: &[f64; 4]) -> f64 {
+    [(b[0], b[1]), (b[2], b[1]), (b[2], b[3]), (b[0], b[3])]
+        .into_iter()
+        .map(|(x, y)| view.matrix[3] * x + view.matrix[7] * y + view.matrix[15])
+        .fold(f64::INFINITY, f64::min)
 }
 /// Screen pixels of a ground box and the clip depth of its nearest corner, or
 /// `None` when a corner is at or behind the camera plane.
@@ -6156,6 +6278,138 @@ mod tests {
         assert_eq!(
             render,
             BTreeSet::from(["8/225/100".into(), "7/113/50".into()])
+        );
+    }
+
+    /// Root 7/112/50, its four z8 children with z9 children each, and the
+    /// z10 children of 9/450/200. Only the listed nodes get a ready surface.
+    fn terrain_share_runtime(ready: &[&str]) -> (KoreaRuntime, View) {
+        let (mut runtime, root, v) = setup(true, 0);
+        for child in root["children"].as_array().unwrap() {
+            let (z, x, y) = parse_key(child["key"].as_str().unwrap()).unwrap();
+            let page = node(z, x, y, true, 0);
+            runtime.register_node_json(&page.to_string()).unwrap();
+            for grandchild in page["children"].as_array().unwrap() {
+                let (z, x, y) = parse_key(grandchild["key"].as_str().unwrap()).unwrap();
+                let split = (z, x, y) == (9, 450, 200);
+                let page = node(z, x, y, split, 0);
+                runtime.register_node_json(&page.to_string()).unwrap();
+                if split {
+                    register_children(&mut runtime, &page, 0);
+                }
+            }
+        }
+        for key in ready {
+            ready_node(&mut runtime, key);
+        }
+        (runtime, parse_view(&v).unwrap())
+    }
+    fn keys(list: &[&str]) -> BTreeSet<String> {
+        list.iter().map(|k| (*k).to_owned()).collect()
+    }
+
+    #[test]
+    fn buildings_get_terrain_work_down_to_half_the_budget_and_none_without_demand() {
+        let z8 = ["8/224/100", "8/225/100", "8/224/101", "8/225/101"];
+        let mut ready = vec!["7/112/50"];
+        ready.extend(z8);
+        let (mut runtime, view) = terrain_share_runtime(&ready);
+        runtime.limits.submitted_work = 30;
+        // Four children cost 24 of 30. Nothing to draw (or buildings off):
+        // the ground keeps its finest ready level.
+        let mut render = keys(&z8);
+        runtime.share_terrain_work(&mut render, 0, 0, &view);
+        assert_eq!(render, keys(&z8));
+        // A few buildings fit beside the ground: unchanged as well.
+        runtime.share_terrain_work(&mut render, 0, 6, &view);
+        assert_eq!(render, keys(&z8));
+        // A dense city: ground may give way, but only down to half (15),
+        // and only to a ready parent that covers the same area.
+        runtime.share_terrain_work(&mut render, 0, 1_000, &view);
+        assert_eq!(render, keys(&["7/112/50"]));
+        // Other layers come off the budget first: 24 left, so 12 of
+        // building demand already makes the ground give way.
+        let mut render = keys(&z8);
+        runtime.share_terrain_work(&mut render, 6, 0, &view);
+        assert_eq!(render, keys(&z8));
+        runtime.share_terrain_work(&mut render, 6, 12, &view);
+        assert_eq!(render, keys(&["7/112/50"]));
+    }
+
+    #[test]
+    fn terrain_gives_way_farthest_first_on_a_pitched_camera() {
+        let z8 = ["8/224/100", "8/225/100", "8/224/101", "8/225/101"];
+        let z9 = z8
+            .iter()
+            .flat_map(|k| {
+                let (z, x, y) = parse_key(k).unwrap();
+                (0..4).map(move |n| format!("{}/{}/{}", z + 1, x * 2 + n % 2, y * 2 + n / 2))
+            })
+            .collect::<Vec<_>>();
+        let mut ready = z8.to_vec();
+        ready.extend(z9.iter().map(String::as_str));
+        ready.extend(["10/900/400", "10/901/400", "10/900/401", "10/901/401"]);
+        let (mut runtime, mut view) = terrain_share_runtime(&ready);
+        // Smaller y (north) is farther: w = 1 + 100 * (south edge - y).
+        let south = 51. / 128.;
+        view.matrix[7] = -100.;
+        view.matrix[15] = 1. + 100. * south;
+        runtime.limits.submitted_work = 160;
+        let mut render = z9.iter().cloned().collect::<BTreeSet<_>>();
+        // 16 x 6 = 96 over the 80 floor: one northern group gives way.
+        runtime.share_terrain_work(&mut render, 0, 1_000, &view);
+        assert_eq!(render.len(), 13);
+        let coarse = render
+            .iter()
+            .filter(|k| k.starts_with("8/"))
+            .collect::<Vec<_>>();
+        assert_eq!(coarse.len(), 1);
+        assert!(coarse[0].ends_with("/100"), "{coarse:?}");
+        assert!(
+            z9.iter()
+                .filter(|k| k.ends_with("/202") || k.ends_with("/203"))
+                .all(|k| render.contains(k))
+        );
+    }
+
+    #[test]
+    fn terrain_share_never_omits_a_neighbor_whose_parents_are_not_ready() {
+        // 8/224/100 has a ready surface; 9/450/200, 8/225/100 and the root do
+        // not. Coarsening 8/224/100 would put a z8 node beside the z10
+        // children of 9/450/200, and rebalancing could only omit them.
+        let west = ["9/448/200", "9/449/200", "9/448/201", "9/449/201"];
+        let east = ["10/900/400", "10/901/400", "10/900/401", "10/901/401"];
+        let rest = [
+            "9/451/200",
+            "9/450/201",
+            "9/451/201",
+            "8/224/101",
+            "8/225/101",
+        ];
+        let mut ready = vec!["8/224/100"];
+        ready.extend(west);
+        ready.extend(east);
+        ready.extend(rest);
+        let (mut runtime, view) = terrain_share_runtime(&ready);
+        runtime.limits.submitted_work = 200;
+        let before = keys(&[&west[..], &east[..], &rest[..]].concat());
+        // The old behavior: rebalancing after that coarsening drops ground.
+        let mut naive = before.clone();
+        naive.retain(|key| !is_descendant(key, "8/224/100"));
+        naive.insert("8/224/100".into());
+        runtime.balance_neighbors(&mut naive);
+        assert!(!covers_all(&naive, &before));
+        // 13 nodes (78) over the 30 target, but every choice would leave a hole.
+        let mut render = before.clone();
+        runtime.share_terrain_work(&mut render, 140, 1_000, &view);
+        assert_eq!(render, before);
+        // Once 9/450/200 is ready, the east side can rebalance onto it.
+        ready_node(&mut runtime, "9/450/200");
+        runtime.share_terrain_work(&mut render, 140, 1_000, &view);
+        assert!(covers_all(&render, &before));
+        assert!(
+            render.contains("8/224/100") && render.contains("9/450/200"),
+            "{render:?}"
         );
     }
 
