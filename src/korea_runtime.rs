@@ -1075,6 +1075,7 @@ impl KoreaRuntime {
                 let demand = self.building_demand(&render_resources, &wanted, &view);
                 self.share_terrain_work(
                     &mut render,
+                    &mut wanted,
                     view.other_work.saturating_add(subway_work),
                     demand,
                     &view,
@@ -2818,21 +2819,22 @@ impl KoreaRuntime {
     /// the ground stays continuous and nearby. Only ready parent surfaces are
     /// used: this is a preference, never a reason to drop terrain.
     fn share_terrain_work(
-        &self,
+        &mut self,
         render: &mut BTreeSet<String>,
+        wanted: &mut BTreeSet<String>,
         other_work: u64,
         demand: u64,
         view: &View,
     ) {
         let budget = self.limits.submitted_work.saturating_sub(other_work);
         let target = budget.saturating_sub(demand).max(budget / 2);
-        let terrain_work = |render: &BTreeSet<String>| {
+        let terrain_work = |nodes: &BTreeMap<String, NodePage>, render: &BTreeSet<String>| {
             render
                 .iter()
-                .filter_map(|k| self.nodes.get(k)?.terrain.as_ref())
+                .filter_map(|k| nodes.get(k)?.terrain.as_ref())
                 .fold(0u64, |sum, t| sum.saturating_add(t.work))
         };
-        while terrain_work(render) > target {
+        while terrain_work(&self.nodes, render) > target {
             // Each parent with the work of its children drawn now and the
             // depth of the nearest one. A parent over a deeper descendant
             // would also swallow that finer ground, so it is not a choice.
@@ -2858,8 +2860,7 @@ impl KoreaRuntime {
                 .filter_map(|(parent, (children, depth, offset, direct))| {
                     let node = self.nodes.get(&parent)?;
                     let work = node.terrain.as_ref().map_or(0, |t| t.work);
-                    (direct && children > work && self.node_surface_ready(&parent))
-                        .then_some((depth, offset, parent))
+                    (direct && children > work).then_some((depth, offset, parent))
                 })
                 .collect::<Vec<_>>();
             // Farthest first; at the same depth (a row across the screen),
@@ -2869,18 +2870,35 @@ impl KoreaRuntime {
                     .then_with(|| b_offset.total_cmp(a_offset))
                     .then_with(|| a_key.cmp(b_key))
             });
-            let before = terrain_work(render);
+            let before = terrain_work(&self.nodes, render);
+            // A parent surface released while the camera was closer (only
+            // ready ancestors are kept wanted) is requested again, so the
+            // ground can give way once it arrives instead of starving the
+            // buildings for as long as the camera rests.
+            let mut missing = Vec::new();
             // Rebalancing may coarsen a neighbor too, or omit one whose
             // parent surface is not ready. Omitting would leave a hole in
             // the ground, so only a result that still covers every area
             // drawn before (by the same node or an ancestor) is taken.
             let accepted = choices.into_iter().find_map(|(_, _, parent)| {
+                if !self.node_surface_ready(&parent) {
+                    missing.push(parent);
+                    return None;
+                }
                 let mut trial = render.clone();
                 trial.retain(|key| !is_descendant(key, &parent));
                 trial.insert(parent);
                 self.balance_neighbors(&mut trial);
-                (terrain_work(&trial) < before && covers_all(&trial, render)).then_some(trial)
+                (terrain_work(&self.nodes, &trial) < before && covers_all(&trial, render))
+                    .then_some(trial)
             });
+            for parent in missing {
+                let Some(surface) = self.nodes.get(&parent).and_then(|n| n.terrain.clone()) else {
+                    continue;
+                };
+                self.reserve_group(std::slice::from_ref(&surface.key), &parent);
+                wanted.insert(surface.key);
+            }
             let Some(trial) = accepted else {
                 break;
             };
@@ -6318,21 +6336,21 @@ mod tests {
         // Four children cost 24 of 30. Nothing to draw (or buildings off):
         // the ground keeps its finest ready level.
         let mut render = keys(&z8);
-        runtime.share_terrain_work(&mut render, 0, 0, &view);
+        runtime.share_terrain_work(&mut render, &mut BTreeSet::new(), 0, 0, &view);
         assert_eq!(render, keys(&z8));
         // A few buildings fit beside the ground: unchanged as well.
-        runtime.share_terrain_work(&mut render, 0, 6, &view);
+        runtime.share_terrain_work(&mut render, &mut BTreeSet::new(), 0, 6, &view);
         assert_eq!(render, keys(&z8));
         // A dense city: ground may give way, but only down to half (15),
         // and only to a ready parent that covers the same area.
-        runtime.share_terrain_work(&mut render, 0, 1_000, &view);
+        runtime.share_terrain_work(&mut render, &mut BTreeSet::new(), 0, 1_000, &view);
         assert_eq!(render, keys(&["7/112/50"]));
         // Other layers come off the budget first: 24 left, so 12 of
         // building demand already makes the ground give way.
         let mut render = keys(&z8);
-        runtime.share_terrain_work(&mut render, 6, 0, &view);
+        runtime.share_terrain_work(&mut render, &mut BTreeSet::new(), 6, 0, &view);
         assert_eq!(render, keys(&z8));
-        runtime.share_terrain_work(&mut render, 6, 12, &view);
+        runtime.share_terrain_work(&mut render, &mut BTreeSet::new(), 6, 12, &view);
         assert_eq!(render, keys(&["7/112/50"]));
     }
 
@@ -6357,7 +6375,7 @@ mod tests {
         runtime.limits.submitted_work = 160;
         let mut render = z9.iter().cloned().collect::<BTreeSet<_>>();
         // 16 x 6 = 96 over the 80 floor: one northern group gives way.
-        runtime.share_terrain_work(&mut render, 0, 1_000, &view);
+        runtime.share_terrain_work(&mut render, &mut BTreeSet::new(), 0, 1_000, &view);
         assert_eq!(render.len(), 13);
         let coarse = render
             .iter()
@@ -6401,16 +6419,48 @@ mod tests {
         assert!(!covers_all(&naive, &before));
         // 13 nodes (78) over the 30 target, but every choice would leave a hole.
         let mut render = before.clone();
-        runtime.share_terrain_work(&mut render, 140, 1_000, &view);
+        runtime.share_terrain_work(&mut render, &mut BTreeSet::new(), 140, 1_000, &view);
         assert_eq!(render, before);
         // Once 9/450/200 is ready, the east side can rebalance onto it.
         ready_node(&mut runtime, "9/450/200");
-        runtime.share_terrain_work(&mut render, 140, 1_000, &view);
+        runtime.share_terrain_work(&mut render, &mut BTreeSet::new(), 140, 1_000, &view);
         assert!(covers_all(&render, &before));
         assert!(
             render.contains("8/224/100") && render.contains("9/450/200"),
             "{render:?}"
         );
+    }
+
+    #[test]
+    fn a_released_parent_surface_is_requested_again_before_the_ground_gives_way() {
+        // After a closer look, the four z8 children are drawn and the parent
+        // surface has been released (never loaded here).
+        let z8 = ["8/224/100", "8/225/100", "8/224/101", "8/225/101"];
+        let (mut runtime, view) = terrain_share_runtime(&z8);
+        runtime.limits.submitted_work = 30;
+        let surface = runtime.nodes["7/112/50"]
+            .terrain
+            .as_ref()
+            .unwrap()
+            .key
+            .clone();
+        assert_eq!(runtime.resources[&surface].state, State::Dormant);
+        // Without building demand nothing is requested.
+        let (mut render, mut wanted) = (keys(&z8), BTreeSet::new());
+        runtime.share_terrain_work(&mut render, &mut wanted, 0, 0, &view);
+        assert!(wanted.is_empty());
+        // A dense city: the ground keeps its children (no hole) and asks for
+        // the parent surface instead of starving the buildings for good.
+        runtime.share_terrain_work(&mut render, &mut wanted, 0, 1_000, &view);
+        assert_eq!(render, keys(&z8));
+        assert_eq!(wanted, keys(&[&surface]));
+        assert_eq!(runtime.resources[&surface].state, State::Reserved);
+        // Once it arrives, the ground gives way on the next plan.
+        ready_node(&mut runtime, "7/112/50");
+        let mut wanted = BTreeSet::new();
+        runtime.share_terrain_work(&mut render, &mut wanted, 0, 1_000, &view);
+        assert_eq!(render, keys(&["7/112/50"]));
+        assert!(wanted.is_empty());
     }
 
     #[test]
