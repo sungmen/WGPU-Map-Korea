@@ -45,6 +45,10 @@ const ROOF_EXIT_PIXELS: f64 = 0.75;
 /// of specks while the dense cells where the camera looks run out. When every
 /// shape is a speck (a zoomed-out city) this is the plain equal-share order.
 const SPECK_PIXELS: f64 = 5.5;
+/// The most wall error a speck may show as its roof prefix to fit the budget
+/// (`roof_specks_to_fit`): half of the largest speck. Above it a speck keeps its
+/// walls, or is left out, as before.
+const SPECK_ROOF_ERROR_PIXELS: f64 = SPECK_PIXELS / 2.;
 const FULL_ENTER_PIXELS: f64 = 1.25;
 const LOD_DIAGNOSTIC_LIMIT: usize = 128;
 const FOOTPRINT_COVERAGE_LIMIT: u64 = 256 * 1024;
@@ -1537,6 +1541,7 @@ impl KoreaRuntime {
                 }
             }
         }
+        roof_specks_to_fit(&mut cells, remaining);
         for cell in &mut cells {
             cell.sort_by(rank_cmp);
         }
@@ -3783,6 +3788,87 @@ fn choose_footprint_lod(
         (previous.unwrap_or(FootprintLod::Full), "hysteresis")
     }
 }
+/// Specks share only the work larger on-screen shapes leave (`share_cells`).
+/// When all larger shapes fit but the late shapes at full geometry do not, a
+/// speck (its own projected size under `SPECK_PIXELS`) whose wall error is at
+/// most `SPECK_ROOF_ERROR_PIXELS` draws its existing roof prefix, lowest
+/// error first, until the late shapes fit. Leaving a speck out loses its
+/// whole screen size; its roof prefix loses only the wall strip, at most
+/// `error_pixels` tall (the largest on-screen floor-to-roof distance at a
+/// footprint corner). Larger warm-only shapes, selected shapes, shapes whose
+/// error is unknown and the legacy dataset keep full geometry.
+fn roof_specks_to_fit(cells: &mut [Vec<Ranked<'_, '_>>], remaining: u64) {
+    let eligible = |ranked: &Ranked<'_, '_>| {
+        ranked.footprint
+            && ranked.late
+            && !ranked.selected
+            && ranked.lod == FootprintLod::Full
+            && ranked.size < SPECK_PIXELS
+            && ranked
+                .error_pixels
+                .is_some_and(|error| error <= SPECK_ROOF_ERROR_PIXELS)
+    };
+    // One representative per canonical object: the copy admission takes
+    // first, whatever the order of the cells. Selected shapes come first,
+    // then `share_cells` admits every larger shape before any late one, each
+    // tier in `rank_cmp` order (a total order).
+    let admission_order = |a: &Ranked<'_, '_>, b: &Ranked<'_, '_>| {
+        b.selected
+            .cmp(&a.selected)
+            .then_with(|| a.late.cmp(&b.late))
+            .then_with(|| rank_cmp(a, b))
+    };
+    let mut first: HashMap<&str, &Ranked<'_, '_>> = HashMap::new();
+    for ranked in cells.iter().flat_map(|cell| cell.iter()) {
+        first
+            .entry(ranked.candidate.meta.global_id.as_str())
+            .and_modify(|kept| {
+                if admission_order(ranked, kept).is_lt() {
+                    *kept = ranked;
+                }
+            })
+            .or_insert(ranked);
+    }
+    let (mut larger, mut late) = (0u64, 0u64);
+    // The error, ID and work a roof prefix would save, per eligible speck.
+    let mut walls = Vec::new();
+    for (id, ranked) in first {
+        if !ranked.late || ranked.selected {
+            larger = larger.saturating_add(ranked.work);
+            continue;
+        }
+        late = late.saturating_add(ranked.work);
+        if eligible(ranked)
+            && let Some(error) = ranked.error_pixels
+        {
+            let roof = u64::from(ranked.candidate.meta.roof_work);
+            walls.push((error, id, ranked.work.saturating_sub(roof)));
+        }
+    }
+    // When larger shapes do not all fit, late shapes are left no work at all.
+    let Some(room) = remaining.checked_sub(larger) else {
+        return;
+    };
+    let Some(mut over) = late.checked_sub(room).filter(|over| *over > 0) else {
+        return;
+    };
+    walls.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(b.1)));
+    let mut roofs = HashSet::new();
+    for (_, id, saving) in walls {
+        if over == 0 {
+            break;
+        }
+        roofs.insert(id);
+        over = over.saturating_sub(saving);
+    }
+    for ranked in cells.iter_mut().flat_map(|cell| cell.iter_mut()) {
+        if roofs.contains(ranked.candidate.meta.global_id.as_str()) && eligible(ranked) {
+            ranked.lod = FootprintLod::Roof;
+            ranked.work = u64::from(ranked.candidate.meta.roof_work);
+            ranked.reason = "speck-roof-within-budget";
+        }
+    }
+}
 /// Admits on-screen shapes in two rounds, larger (`late == false`) first:
 /// each round gives the 64 screen cells equal shares of the work left, then
 /// lets the shapes over a share take what empty cells left, by rank.
@@ -4915,6 +5001,105 @@ mod tests {
         // it is the plain equal-share order: one per cell.
         assert_eq!(admit(&cells(Some(false))), (1, 64, 64));
         assert_eq!(admit(&cells(Some(true))), (1, 64, 64));
+    }
+
+    #[test]
+    fn specks_the_budget_would_drop_draw_their_roof_lowest_wall_error_first() {
+        let (runtime, _, _) = footprint_setup(&[30; 9]);
+        let list = &runtime.candidates["overview:7/112/50:0"].candidates;
+        // (wall error, projected size, selected, late) per candidate: two
+        // larger shapes, a speck over the error cap, three eligible specks
+        // (1, 2 and 1.5 px), one without a known error, a larger late shape
+        // of a warm-only chunk and a selected speck.
+        let shapes = [
+            (None, 20., false, false),
+            (None, 20., false, false),
+            (Some(3.), 4., false, true),
+            (Some(1.), 4., false, true),
+            (Some(2.), 4., false, true),
+            (None, 4., false, true),
+            (Some(0.5), 8., false, true),
+            (Some(0.5), 4., true, true),
+            (Some(1.5), 4., false, true),
+        ];
+        // `twin`: a second occurrence of candidate 3 (as from an overlapping
+        // chunk) in that cell, with its size, tier and chunk zoom.
+        let cells = |twin: Option<(usize, f64, bool, u32)>| {
+            let mut cells: [Vec<Ranked<'_, '_>>; 64] = std::array::from_fn(|_| Vec::new());
+            let twin =
+                twin.map(|(cell, size, late, z)| (cell, 3, (Some(1.), size, false, late), z));
+            for (cell, i, (error, size, selected, late), node_z) in shapes
+                .into_iter()
+                .enumerate()
+                .map(|(i, s)| (i * 3, i, s, 13))
+                .chain(twin)
+            {
+                cells[cell].push(Ranked {
+                    chunk: "overview:7/112/50:0",
+                    candidate: &list[i],
+                    size,
+                    cell,
+                    selected,
+                    lod: FootprintLod::Full,
+                    work: 30,
+                    error_pixels: error,
+                    reason: "test",
+                    node_z,
+                    footprint: true,
+                    gap: 0.,
+                    late,
+                });
+            }
+            cells
+        };
+        // As `admit_overview_json`: the selected shape first, then the cells.
+        let admitted = |cells: &[Vec<Ranked<'_, '_>>], remaining: u64| {
+            let (mut work, mut unique, mut admitted) = (0, HashSet::new(), Vec::new());
+            for ranked in cells.iter().flatten().filter(|r| r.selected) {
+                unique.insert(ranked.candidate.meta.global_id.as_str());
+                work += ranked.work;
+                admitted.push(ranked);
+            }
+            share_cells(cells, remaining, &mut work, &mut unique, &mut admitted);
+            assert!(work <= remaining);
+            admitted.len()
+        };
+        let admit = |remaining: u64, twin: Option<(usize, f64, bool, u32)>| {
+            let mut cells = cells(twin);
+            roof_specks_to_fit(&mut cells, remaining);
+            let roofs = cells
+                .iter()
+                .flatten()
+                .filter(|r| r.lod == FootprintLod::Roof)
+                .map(|r| r.candidate.index)
+                .collect::<BTreeSet<_>>();
+            (roofs, admitted(&cells, remaining))
+        };
+        let roofs = |list: &[u32]| list.iter().copied().collect::<BTreeSet<_>>();
+        // Every shape fits at full geometry: nothing changes.
+        assert_eq!(admit(270, None), (roofs(&[]), 9));
+        // 30 short: the lowest errors (1 px, then 1.5 px) draw their roof
+        // prefix (6 instead of 30) and all nine fit. The 3 px speck, the one
+        // without a known error, the larger warm-only shape and the selected
+        // speck keep their walls.
+        assert_eq!(admit(240, None), (roofs(&[3, 8]), 9));
+        // Without this step one late shape would be left out.
+        assert_eq!(admitted(&cells(None), 240), 8);
+        // Even every eligible roof cannot fit: only those three change.
+        assert_eq!(admit(150, None).0, roofs(&[3, 4, 8]));
+        // Larger shapes do not all fit: late shapes get no work, no change.
+        assert_eq!(admit(80, None), (roofs(&[]), 2));
+        // Candidate 3 also appears larger in another chunk. Its first
+        // occurrence in admission order is not a speck, so it keeps its walls
+        // wherever the cells list it, and the result does not depend on that.
+        for twin in [1, 62] {
+            assert_eq!(admit(240, Some((twin, 8., true, 13))), (roofs(&[4, 8]), 9));
+            // An early (not late) copy in a coarser chunk: `rank_cmp` alone
+            // prefers the z13 speck, but admission takes the early copy in
+            // its first round at full geometry. A roof on the speck would
+            // save nothing and leave a late shape out.
+            assert_eq!(admit(240, Some((twin, 8., false, 12))), (roofs(&[4, 8]), 9));
+        }
     }
 
     #[test]
