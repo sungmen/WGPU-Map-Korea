@@ -38,6 +38,13 @@ const PROJECT_LIMIT: f64 = 3.;
 /// few kilobytes of charged catalog memory; only farther pages are pruned.
 const CATALOG_RETAIN_PADDING: f64 = 1.;
 const ROOF_EXIT_PIXELS: f64 = 0.75;
+/// An on-screen shape smaller than this (the side of the
+/// `MIN_PIXELS_PER_BUILDING` area) is a speck. Larger shapes get the equal
+/// screen-cell shares first; specks then share what is left the same way.
+/// Otherwise the far cells of a pitched camera spend their shares on hundreds
+/// of specks while the dense cells where the camera looks run out. When every
+/// shape is a speck (a zoomed-out city) this is the plain equal-share order.
+const SPECK_PIXELS: f64 = 5.5;
 const FULL_ENTER_PIXELS: f64 = 1.25;
 const LOD_DIAGNOSTIC_LIMIT: usize = 128;
 const FOOTPRINT_COVERAGE_LIMIT: u64 = 256 * 1024;
@@ -478,6 +485,9 @@ struct Ranked<'key, 'candidate> {
     footprint: bool,
     /// Screen sizes beyond the viewport edge; zero when on screen.
     gap: f64,
+    /// Shares only what larger shapes leave: a speck, or a shape of a
+    /// resident chunk this view would not load (see `SPECK_PIXELS`).
+    late: bool,
 }
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
@@ -1458,6 +1468,9 @@ impl KoreaRuntime {
             } else {
                 &[]
             };
+            // Loaded for a closer camera: drawn while work is left, but it does
+            // not take the shares that a cold start gives the coarser chunk.
+            let warm_only = chunk.footprint && !dense_enough(&view, &self.resources[key].spec);
             // Decide per chunk whether it is near the screen, so its shapes
             // are not rebuilt each time one of them crosses the edge.
             let mut ranked = Vec::with_capacity(chunk.candidates.len());
@@ -1504,6 +1517,8 @@ impl KoreaRuntime {
                         node_z,
                         footprint: chunk.footprint,
                         gap: projected.gap,
+                        // The legacy cube dataset keeps its single equal-share order.
+                        late: chunk.footprint && (warm_only || projected.size < SPECK_PIXELS),
                     });
                 }
             }
@@ -1527,7 +1542,6 @@ impl KoreaRuntime {
         }
         let count = cells.iter().map(Vec::len).sum::<usize>();
         let mut admitted = Vec::with_capacity(count.min((remaining / 3) as usize));
-        let mut remainder = Vec::new();
         // Membership only: iteration order never affects the result.
         let mut unique = HashSet::with_capacity(count);
         let mut work = 0u64;
@@ -1547,36 +1561,7 @@ impl KoreaRuntime {
                 admitted.push(ranked);
             }
         }
-        let quota = remaining.saturating_sub(work) / 64;
-        for cell in &cells {
-            let mut cell_work = 0u64;
-            for ranked in cell {
-                if ranked.selected || unique.contains(ranked.candidate.meta.global_id.as_str()) {
-                    continue;
-                }
-                if cell_work.saturating_add(ranked.work) <= quota
-                    && work.saturating_add(ranked.work) <= remaining
-                {
-                    unique.insert(ranked.candidate.meta.global_id.as_str());
-                    cell_work += ranked.work;
-                    work += ranked.work;
-                    admitted.push(ranked);
-                } else {
-                    remainder.push(ranked);
-                }
-            }
-        }
-        // Empty cells give their unused quota to occupied cells. The global ID
-        // tie-breaker makes repeated pans/frames and hash iteration stable.
-        remainder.sort_by(|a, b| rank_cmp(a, b));
-        for ranked in remainder {
-            if work.saturating_add(ranked.work) <= remaining
-                && unique.insert(ranked.candidate.meta.global_id.as_str())
-            {
-                work += ranked.work;
-                admitted.push(ranked);
-            }
-        }
+        share_cells(&cells, remaining, &mut work, &mut unique, &mut admitted);
         let count = unique.len() as u64;
         // Shapes beside the screen use only the work left after every
         // on-screen shape, nearest first.
@@ -3764,6 +3749,53 @@ fn choose_footprint_lod(
         (previous.unwrap_or(FootprintLod::Full), "hysteresis")
     }
 }
+/// Admits on-screen shapes in two rounds, larger (`late == false`) first:
+/// each round gives the 64 screen cells equal shares of the work left, then
+/// lets the shapes over a share take what empty cells left, by rank.
+fn share_cells<'a, 'k, 'c>(
+    cells: &'a [Vec<Ranked<'k, 'c>>],
+    remaining: u64,
+    work: &mut u64,
+    unique: &mut HashSet<&'c str>,
+    admitted: &mut Vec<&'a Ranked<'k, 'c>>,
+) {
+    let mut remainder = Vec::new();
+    for speck in [false, true] {
+        let quota = remaining.saturating_sub(*work) / 64;
+        for cell in cells {
+            let mut cell_work = 0u64;
+            for ranked in cell {
+                if ranked.selected
+                    || ranked.late != speck
+                    || unique.contains(ranked.candidate.meta.global_id.as_str())
+                {
+                    continue;
+                }
+                if cell_work.saturating_add(ranked.work) <= quota
+                    && (*work).saturating_add(ranked.work) <= remaining
+                {
+                    unique.insert(ranked.candidate.meta.global_id.as_str());
+                    cell_work += ranked.work;
+                    *work += ranked.work;
+                    admitted.push(ranked);
+                } else {
+                    remainder.push(ranked);
+                }
+            }
+        }
+        // Empty cells give their unused quota to occupied cells. The global ID
+        // tie-breaker makes repeated pans/frames and hash iteration stable.
+        remainder.sort_by(|a, b| rank_cmp(a, b));
+        for ranked in remainder.drain(..) {
+            if (*work).saturating_add(ranked.work) <= remaining
+                && unique.insert(ranked.candidate.meta.global_id.as_str())
+            {
+                *work += ranked.work;
+                admitted.push(ranked);
+            }
+        }
+    }
+}
 fn candidate_area(candidate: &Candidate) -> f64 {
     if candidate.meta.area_meters2 > 0. {
         return candidate.meta.area_meters2;
@@ -4801,6 +4833,54 @@ mod tests {
         // way/00000 has 10 m * 1e-8 Mercator units in this controlled fixture.
         v["matrix"][9] = json!(pixels / (10. * 1e-8 * 400.));
         v.to_string()
+    }
+
+    #[test]
+    fn far_specks_and_warm_only_shapes_leave_the_dense_center_its_overflow() {
+        let (runtime, _, _) = footprint_setup(&[30; 66]);
+        let list = &runtime.candidates["overview:7/112/50:0"].candidates;
+        // Three shapes in the center cell; one late shape in each other cell
+        // (a speck, or a shape of a resident chunk this view would not load).
+        let cells = |late: Option<bool>| {
+            let mut cells: [Vec<Ranked<'_, '_>>; 64] = std::array::from_fn(|_| Vec::new());
+            let others = (0..64).filter(|&c| c != 27);
+            for (i, cell) in [27, 27, 27].into_iter().chain(others).enumerate() {
+                let center = cell == 27;
+                cells[cell].push(Ranked {
+                    chunk: "overview:7/112/50:0",
+                    candidate: &list[i],
+                    size: if center { 20. } else { 4. },
+                    cell,
+                    selected: false,
+                    lod: FootprintLod::Full,
+                    work: 30,
+                    error_pixels: None,
+                    reason: "test",
+                    node_z: 13,
+                    footprint: true,
+                    gap: 0.,
+                    late: late.unwrap_or(!center),
+                });
+            }
+            for cell in &mut cells {
+                cell.sort_by(rank_cmp);
+            }
+            cells
+        };
+        let admit = |cells: &[Vec<Ranked<'_, '_>>]| {
+            let (mut work, mut unique, mut admitted) = (0, HashSet::new(), Vec::new());
+            share_cells(cells, 64 * 30, &mut work, &mut unique, &mut admitted);
+            assert!(work <= 64 * 30);
+            let center = admitted.iter().filter(|r| r.cell == 27).count();
+            (center, admitted.len(), unique.len())
+        };
+        // Late shapes share only what the center leaves: all three drawn,
+        // 61 of the 63 others, the same total under the same cap, no repeats.
+        assert_eq!(admit(&cells(None)), (3, 64, 64));
+        // Without the tier (or with every shape late, as in a zoomed-out city)
+        // it is the plain equal-share order: one per cell.
+        assert_eq!(admit(&cells(Some(false))), (1, 64, 64));
+        assert_eq!(admit(&cells(Some(true))), (1, 64, 64));
     }
 
     #[test]
