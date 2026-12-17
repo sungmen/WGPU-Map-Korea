@@ -1064,6 +1064,10 @@ impl KoreaRuntime {
                 }
             }
         }
+        // The nodes the camera's level of detail chose, before the ground
+        // coarsens for continuity or work. Footprints follow these, as they do
+        // with the ground off.
+        let lod_nodes = render.clone();
         if view.ground {
             self.balance_neighbors(&mut render);
             self.bound_terrain_work(&mut render, view.other_work.saturating_add(subway_work));
@@ -1076,10 +1080,18 @@ impl KoreaRuntime {
                 }
             }
         }
+        let footprint_nodes = footprint_nodes(&lod_nodes, &render);
+        for key in &footprint_nodes {
+            if let Some(node) = self.nodes.get(key) {
+                for parent_z in 7..=node.z {
+                    protected_nodes.insert(ancestor_key(node.z, node.x, node.y, parent_z));
+                }
+            }
+        }
         let mut render_resources = subway_resources;
         if view.buildings && self.building_representation == FOOTPRINT_REPRESENTATION {
             self.collect_footprint_resources(
-                &render,
+                &footprint_nodes,
                 &protected_nodes,
                 &hierarchy_view,
                 &mut render_resources,
@@ -3557,6 +3569,23 @@ fn is_footprint_spec(spec: &ResourceSpec) -> bool {
 fn ancestor_key(z: u32, x: u32, y: u32, target: u32) -> String {
     format!("{}/{}/{}", target, x >> (z - target), y >> (z - target))
 }
+/// The nodes whose footprints a plan collects: the rendered ground, plus each
+/// node the level of detail chose that a coarser rendered node still covers
+/// (`balance_neighbors` or `bound_terrain_work` raised its ground). Their
+/// buildings reanchor to that ground. A node whose ground was dropped has no
+/// surface to stand on and is left out.
+fn footprint_nodes(lod: &BTreeSet<String>, render: &BTreeSet<String>) -> BTreeSet<String> {
+    let mut nodes = render.clone();
+    for key in lod {
+        let Ok((z, x, y)) = parse_key(key) else {
+            continue;
+        };
+        if (7..z).any(|parent_z| render.contains(&ancestor_key(z, x, y, parent_z))) {
+            nodes.insert(key.clone());
+        }
+    }
+    nodes
+}
 fn is_descendant(key: &str, ancestor: &str) -> bool {
     let (Ok((z, x, y)), Ok((az, ax, ay))) = (parse_key(key), parse_key(ancestor)) else {
         return false;
@@ -5285,6 +5314,74 @@ mod tests {
                 .count()
                 <= 1
         );
+    }
+
+    #[test]
+    fn footprints_load_under_ground_the_work_limit_coarsened() {
+        let setup = |work: u64| {
+            let mut runtime = KoreaRuntime::with_limits(RuntimeLimits {
+                submitted_work: work,
+                ..RuntimeLimits::default()
+            });
+            let s = stub(7, 112, 50);
+            let mut root: Value = serde_json::from_str(&manifest(vec![s.clone()])).unwrap();
+            root["buildingRepresentation"] = json!(FOOTPRINT_REPRESENTATION);
+            runtime.register_manifest_json(&root.to_string()).unwrap();
+            let parent = footprint_page(7, 112, 50, true, &[]);
+            runtime.register_node_json(&parent.to_string()).unwrap();
+            ready_node(&mut runtime, "7/112/50");
+            let mut children = Vec::new();
+            for child in parent["children"].as_array().unwrap() {
+                let key = child["key"].as_str().unwrap();
+                let (z, x, y) = parse_key(key).unwrap();
+                let page = footprint_page(z, x, y, false, &[30]);
+                runtime.register_node_json(&page.to_string()).unwrap();
+                ready_node(&mut runtime, key);
+                children.push(format!("overview:{key}:0"));
+            }
+            (runtime, view(s["bounds"].clone(), 8.5), children)
+        };
+        // Four child grounds (work 6 each) fit; their footprints load.
+        let (mut runtime, v, children) = setup(2_000_000);
+        let p = plan(&mut runtime, &v);
+        assert_eq!(p["renderNodes"].as_array().unwrap().len(), 4);
+        let loading = |runtime: &KoreaRuntime| {
+            children
+                .iter()
+                .filter(|key| runtime.resources[*key].state.reserved())
+                .count()
+        };
+        assert_eq!(loading(&runtime), 4);
+        // Only the parent ground fits. The same buildings stand on it, so the
+        // same chunks load as with the finer ground.
+        let (mut runtime, v, _) = setup(20);
+        let p = plan(&mut runtime, &v);
+        assert_eq!(p["renderNodes"], json!(["7/112/50"]));
+        assert_eq!(loading(&runtime), 4);
+    }
+
+    #[test]
+    fn footprint_nodes_keep_covered_detail_and_drop_bare_nodes() {
+        let set = |keys: &[&str]| {
+            keys.iter()
+                .map(|k| (*k).to_owned())
+                .collect::<BTreeSet<_>>()
+        };
+        let lod = set(&["9/450/200", "9/451/200", "8/226/101", "9/460/210"]);
+        // 8/225/100 covers both z9 nodes; 7/113/50 covers 8/226/101. The z9
+        // node at 460/210 lost its ground (no ready ancestor) and stays out.
+        let render = set(&["8/225/100", "7/113/50"]);
+        assert_eq!(
+            footprint_nodes(&lod, &render),
+            set(&[
+                "8/225/100",
+                "7/113/50",
+                "9/450/200",
+                "9/451/200",
+                "8/226/101"
+            ])
+        );
+        assert_eq!(footprint_nodes(&render, &render), render);
     }
 
     #[test]
