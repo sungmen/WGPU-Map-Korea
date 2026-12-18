@@ -25,3 +25,12 @@ __pycache__/
 /release-data/
 /.national-package-*/
 /.national-package.lock
+
+/.openai/
+/dist/data/
+/dist/beta_2/
+.venv/
+venv/
+.idea/
+.vscode/
+*.swp
