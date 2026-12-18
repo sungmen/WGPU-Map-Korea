@@ -2563,36 +2563,60 @@ impl KoreaRuntime {
         };
         // A kept transfer's memory is already reserved, so like a chunk kept
         // beside the view it yields only to memory a waiting request needs,
-        // never to the soft headroom alone. Wanted requests a free network
-        // slot or transient room would not start now cancel one kept transfer
-        // each, the least recently used first.
-        let mut free = self.limits.network.saturating_sub(usage.network);
-        let mut transient = usage.transient_bytes;
-        let mut blocked = 0;
-        for r in wanted.iter().filter_map(|key| self.resources.get(key)) {
-            if r.state != State::Reserved {
-                continue;
-            }
-            if free > 0 && transient.saturating_add(r.spec.transient) <= self.limits.transient_bytes
-            {
-                free -= 1;
-                transient += r.spec.transient;
-            } else {
-                blocked += 1;
-            }
-        }
-        let mut yielding = kept_in_flight
+        // never to the soft headroom alone. It yields its network slot only to
+        // a wanted request that the next plan could not start otherwise: the
+        // transfers cancelled below whatever happens (reserved, not wanted,
+        // not drawn, not kept) free their slots and transient room first, and
+        // a kept transfer, the least recently used first, is given up only when
+        // that lets the waiting request start.
+        let mut kept = kept_in_flight
             .iter()
             .filter_map(|key| Some((self.resources.get(key)?, key)))
             .filter(|(r, key)| r.state == State::Requested && !wanted.contains(*key))
-            .map(|(r, key)| (r.used_at, key.as_str()))
+            .map(|(r, key)| (r.used_at, key.as_str(), r.spec.transient))
             .collect::<Vec<_>>();
-        yielding.sort_unstable();
-        yielding.truncate(blocked);
-        let yielding = yielding
-            .into_iter()
-            .map(|(_, key)| key)
-            .collect::<BTreeSet<_>>();
+        let mut yielding = BTreeSet::new();
+        if !kept.is_empty() {
+            kept.sort_unstable();
+            let mut free = self.limits.network.saturating_sub(usage.network);
+            let mut transient = usage.transient_bytes;
+            for (key, r) in &self.resources {
+                if r.state.reserved()
+                    && !wanted.contains(key)
+                    && !render.contains(key)
+                    && !kept_in_flight.contains(key)
+                {
+                    free += usize::from(r.state == State::Requested);
+                    if !matches!(r.state, State::Reserved | State::Reupload) {
+                        transient = transient.saturating_sub(r.spec.transient);
+                    }
+                }
+            }
+            // Kept transfers before `given` are given up for requests that
+            // start; a trial that would still not start one gives up none.
+            let mut given = 0;
+            for r in wanted.iter().filter_map(|key| self.resources.get(key)) {
+                if r.state != State::Reserved {
+                    continue;
+                }
+                let fits = |free: usize, transient: u64| {
+                    free > 0
+                        && transient.saturating_add(r.spec.transient) <= self.limits.transient_bytes
+                };
+                let (mut trial, mut trial_free, mut trial_transient) = (given, free, transient);
+                while !fits(trial_free, trial_transient) && trial < kept.len() {
+                    trial_free += 1;
+                    trial_transient = trial_transient.saturating_sub(kept[trial].2);
+                    trial += 1;
+                }
+                if fits(trial_free, trial_transient) {
+                    given = trial;
+                    free = trial_free - 1;
+                    transient = trial_transient + r.spec.transient;
+                }
+            }
+            yielding.extend(kept[..given].iter().map(|(_, key, _)| *key));
+        }
         let mut candidates = self
             .resources
             .iter()
@@ -4963,6 +4987,62 @@ mod tests {
             &plan(&mut runtime, &shifted_view(1.3))["evictions"],
             KEY
         ));
+    }
+
+    #[test]
+    fn a_turned_away_transfer_yields_its_slot_only_to_a_start_it_allows() {
+        const KEY: &str = "overview:7/112/50:0";
+        const NEIGHBOR: &str = "overview:7/113/50:0";
+        const FAR: &str = "overview:7/20/50:0";
+        // KEY downloads, NEIGHBOR waits; FAR is a third node far west.
+        let setup = |network: usize, neighbor: &[u32], transient_of_key: bool| {
+            let mut runtime = KoreaRuntime::with_limits(RuntimeLimits {
+                network,
+                ..RuntimeLimits::default()
+            });
+            let stubs = vec![stub(7, 112, 50), stub(7, 113, 50), stub(7, 20, 50)];
+            let mut root: Value = serde_json::from_str(&manifest(stubs)).unwrap();
+            root["buildingRepresentation"] = json!(FOOTPRINT_REPRESENTATION);
+            runtime.register_manifest_json(&root.to_string()).unwrap();
+            for page in [
+                footprint_page(7, 112, 50, false, &[30]),
+                footprint_page(7, 113, 50, false, neighbor),
+                footprint_page(7, 20, 50, false, &[30]),
+            ] {
+                runtime.register_node_json(&page.to_string()).unwrap();
+            }
+            for node in ["7/112/50", "7/113/50", "7/20/50"] {
+                ready_node(&mut runtime, node);
+            }
+            if transient_of_key {
+                runtime.limits.transient_bytes = runtime.resources[KEY].spec.transient;
+            }
+            runtime
+        };
+        let evicts =
+            |p: &Value, key: &str| p["evictions"].as_array().unwrap().contains(&json!(key));
+
+        // A transfer cancelled anyway frees its slot first: FAR, started for
+        // an earlier view, makes room for NEIGHBOR, so KEY finishes.
+        let mut runtime = setup(1, &[30], false);
+        plan(&mut runtime, &shifted_view(-92.));
+        assert_eq!(runtime.resources[FAR].state, State::Requested);
+        runtime.limits.network = 2;
+        assert!(evicts(&plan(&mut runtime, &shifted_view(0.)), FAR));
+        assert_eq!(runtime.resources[KEY].state, State::Requested);
+        assert_eq!(runtime.resources[NEIGHBOR].state, State::Reserved);
+        let turned = plan(&mut runtime, &shifted_view(1.3));
+        assert!(evicts(&turned, FAR) && !evicts(&turned, KEY));
+
+        // Room for transient bytes: KEY gives it up when that lets NEIGHBOR
+        // start, never for a request too large to start either way.
+        for (neighbor, yields) in [(&[30][..], true), (&[30, 30][..], false)] {
+            let mut runtime = setup(6, neighbor, true);
+            plan(&mut runtime, &shifted_view(0.));
+            assert_eq!(runtime.resources[KEY].state, State::Requested);
+            assert_eq!(runtime.resources[NEIGHBOR].state, State::Reserved);
+            assert_eq!(evicts(&plan(&mut runtime, &shifted_view(1.3)), KEY), yields);
+        }
     }
 
     #[test]
