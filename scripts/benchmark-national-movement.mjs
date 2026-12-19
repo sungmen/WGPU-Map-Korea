@@ -111,7 +111,7 @@ await withBenchmarkBrowser({report,save,
       },{label,place,offset});
       await collect(label);
     };
-    for(const place of ['seoul','local','busan','daejeon','gwangju','jeju','ulleung','dokdo','baengnyeong'])await move(place,place);
+    for(const place of ['seoul','busan','daejeon','gwangju','jeju','ulleung','dokdo','baengnyeong'])await move(place,place);
     await move('seoul-revisit','seoul');
     await move('seoul-pan-east',null,[600,0]);
     await move('seoul-pan-south',null,[0,450]);

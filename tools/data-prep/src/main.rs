@@ -134,38 +134,6 @@ enum Command {
         #[arg(long)]
         pbf: Option<PathBuf>,
     },
-    Terrain {
-        #[arg(long, default_value = "../data/south-korea/processed/terrain.vrt")]
-        source: PathBuf,
-        #[arg(long, default_value = ".local-data/local")]
-        out: PathBuf,
-        #[arg(long)]
-        skip_dem: bool,
-    },
-    City {
-        #[arg(long, default_value = ".local-data/local")]
-        out: PathBuf,
-    },
-    Local {
-        #[arg(
-            long,
-            default_value = "../data/south-korea/processed/buildings.geojson"
-        )]
-        source: PathBuf,
-        #[arg(long, default_value = ".local-data/local")]
-        out: PathBuf,
-    },
-    Subway {
-        #[arg(long, default_value = "../data/south-korea/raw/subway")]
-        source: PathBuf,
-        #[arg(
-            long,
-            default_value = "../data/south-korea/raw/osm/south-korea-261009.osm.pbf"
-        )]
-        pbf: PathBuf,
-        #[arg(long, default_value = ".local-data/local")]
-        out: PathBuf,
-    },
     SeoulTerrain {
         #[arg(long, default_value = "../data/south-korea/processed/terrain.vrt")]
         source: PathBuf,
@@ -248,22 +216,14 @@ fn main() -> Result<()> {
             &data,
             &pbf.unwrap_or_else(|| data.join("raw/osm/south-korea-261009.osm.pbf")),
         )?,
-        Command::Terrain {
-            source,
-            out,
-            skip_dem,
-        } => terrain::generate(&source, &out, false, skip_dem)?,
         Command::SeoulTerrain {
             source,
             out,
             skip_dem,
-        } => terrain::generate(&source, &out, true, skip_dem)?,
-        Command::City { out } => terrain::city(&out)?,
-        Command::Local { source, out } => buildings::local(&source, &out)?,
+        } => terrain::generate(&source, &out, skip_dem)?,
         Command::SeoulBuildings { source, pbf, out } => buildings::seoul(&source, &pbf, &out)?,
         Command::SeoulOverview { out } => overview::generate(&out)?,
-        Command::Subway { source, pbf, out } => subway::generate(&source, &pbf, &out, false)?,
-        Command::SeoulSubway { source, pbf, out } => subway::generate(&source, &pbf, &out, true)?,
+        Command::SeoulSubway { source, pbf, out } => subway::generate(&source, &pbf, &out)?,
     }
     println!("Completed in {:.2} s", started.elapsed().as_secs_f64());
     Ok(())

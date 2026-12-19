@@ -10,7 +10,7 @@
   <!-- Fetch every startup module at once instead of one import level at a
        time, main.js first. tests/module-preload.test.js keeps this list equal
        to main.js and its static import graph. -->
-  <link rel="modulepreload" href="./main.js?v=osm-credit">
+  <link rel="modulepreload" href="./main.js?v=place-cleanup">
   <link rel="modulepreload" href="./deployment.js?v=gunpo-light">
   <link rel="modulepreload" href="../vendor/maplibre-gl.mjs">
   <link rel="modulepreload" href="../sky.js">
@@ -85,7 +85,6 @@
     <div class="region-options">
       <button data-place="korea" class="active" aria-pressed="true">전국</button>
       <button data-place="seoul">서울</button>
-      <button data-place="local" data-region="서울">기준 지역</button>
       <button data-place="busan">부산</button>
       <button data-place="daejeon">대전</button>
       <button data-place="gwangju">광주</button>
@@ -239,6 +238,6 @@
       <button id="webgpu-fallback-close" type="button">닫기</button>
     </div>
   </aside>
-  <script type="module" src="./main.js?v=osm-credit"></script>
+  <script type="module" src="./main.js?v=place-cleanup"></script>
 </body>
 </html>

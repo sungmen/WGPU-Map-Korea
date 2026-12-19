@@ -12,19 +12,13 @@ cargo build --release --locked --manifest-path tools/data-prep/Cargo.toml
 # tools/data-prep/target/release/wgpu-map-data
 ```
 
-이미 저장된 원본을 사용하면 다운로드와 전국 추출을 생략할 수 있다. 기준 지역·서울 이전 버전의 전처리 명령은 자료 재현용이며, 생성 파일은 기본적으로 배포 폴더 밖의 `.local-data/`에 둔다. 파일을 다시 만들기 전에 결과를 별도 `--out` 디렉터리로 생성하여 비교할 수 있다.
+이미 저장된 원본을 사용하면 다운로드와 전국 추출을 생략할 수 있다. 서울 이전 버전의 전처리 명령은 자료 재현용이며, 생성 파일은 기본적으로 배포 폴더 밖의 `.local-data/`에 둔다. 파일을 다시 만들기 전에 결과를 별도 `--out` 디렉터리로 생성하여 비교할 수 있다.
 
 ```sh
 # 전국 공개 원본. 기본은 검증에 사용한 2026-10-09 OSM 스냅샷.
 tools/data-prep/target/release/wgpu-map-data download --data ../data/south-korea --snapshot 261009 --workers 4
 # 다른 스냅샷이면 prepare-country에 --pbf로 해당 파일을 지정한다.
 tools/data-prep/target/release/wgpu-map-data prepare-country --data ../data/south-korea
-
-# 기준 지역 이전 자료 재생성 (.local-data/local)
-tools/data-prep/target/release/wgpu-map-data terrain
-tools/data-prep/target/release/wgpu-map-data city
-tools/data-prep/target/release/wgpu-map-data local
-tools/data-prep/target/release/wgpu-map-data subway
 
 # 서울 이전 자료 재생성 (.local-data/seoul)
 tools/data-prep/target/release/wgpu-map-data seoul-terrain
@@ -36,7 +30,7 @@ tools/data-prep/target/release/wgpu-map-data serve --dir dist --port 8091 \
   --data-root ../data/south-korea/derived/beta_3/korea-261009-footprint-v3
 ```
 
-`terrain`/`seoul-terrain`은 `--source` VRT와 `--out`, `--skip-dem`을 지원한다. VRT는 EPSG:4326의 전체 Copernicus 원본 셀 SimpleSource 조합을 지원하고 다른 리샘플링·좌표 변환은 오류로 거부한다. `seoul-buildings`는 `--source` 전국 GeoJSON, `--pbf` 경계 원본과 `--out`을 받는다. 지하철은 `--source` CSV 디렉터리, `--pbf`와 `--out`을 받는다. `--help`에서 전체 인수를 확인한다.
+`seoul-terrain`은 `--source` VRT와 `--out`, `--skip-dem`을 지원한다. VRT는 EPSG:4326의 전체 Copernicus 원본 셀 SimpleSource 조합을 지원하고 다른 리샘플링·좌표 변환은 오류로 거부한다. `seoul-buildings`는 `--source` 전국 GeoJSON, `--pbf` 경계 원본과 `--out`을 받는다. 지하철은 `--source` CSV 디렉터리, `--pbf`와 `--out`을 받는다. `--help`에서 전체 인수를 확인한다.
 
 ## 교체된 처리
 
@@ -44,10 +38,6 @@ tools/data-prep/target/release/wgpu-map-data serve --dir dist --port 8091 \
 | --- | --- |
 | 전국 공개 다운로드 | `download` / `country.rs` |
 | 전국 TIFF 검증·VRT·건물 GeoJSON·품질 보고 | `prepare-country` / `country.rs`, `osm.rs` |
-| 기준 지역 산·지형·산 이름·RGB DEM | `terrain` / `terrain.rs` |
-| 도시 지면·등고선·DEM 연결 | `city` / `terrain.rs` |
-| 기준 지역 건물·선택 메타데이터 | `local` / `buildings.rs` |
-| 기준 지역 지하철·역 | `subway` / `subway.rs` |
 | 서울 공통 지면·3 LOD 지형·DEM | `seoul-terrain` / `terrain.rs`, `common.rs` |
 | 서울 행정 경계·건물·압축 타일 | `seoul-buildings` / `buildings.rs`, `osm.rs` |
 | 서울 1~8호선·공식 역 심도 | `seoul-subway` / `subway.rs` |
@@ -65,7 +55,7 @@ tools/data-prep/target/release/wgpu-map-data serve --dir dist --port 8091 \
 - 엄격한 clippy 및 release 빌드를 통과했다.
 - 기존 저장 원본을 별도 임시 출력으로 실제 처리했다. 서울 지형 432타일·RGB DEM 240개, 건물 166,110개·777타일, 지하철 310구간·276역이다. 실제 자료 검사 8개가 전 타일 메타데이터 해시·개수·정점 용량·선택 ID, 대표 지면/LOD/건물 바닥/DEM/역 심도를 검증했다. 대표 16,914개 바닥 정점의 지면 오차는 최대 약 0.027mm였다.
 - 공통 지면 2,362,369개 샘플 중 47개의 Float32 반올림이 기존 파일과 달랐으며 최대 차이는 약 0.0153mm였다. 지붕 삼각 분할과 PNG/gzip 인코더가 바뀌므로 파일 바이트가 동일할 필요는 없다.
-- 기준 지역 지형·도시 지면·건물·지하철도 실제로 생성했다. 전국 31개 TIFF 검증·VRT·PBF 추출도 실행했다. 전국 Rust 추출 결과는 1,367,757개 Feature, 형상 실패 44개이며 ID와 이유를 `quality_report.json`에 기록한다. 기존 도구와의 차이는 원본 way/relation 조립 및 형상 복원 규칙에서 발생한다. 전국 재추출 자료를 사용하는 경우 건물 개수도 바뀔 수 있다.
+- 서울 지형·건물·지하철도 실제로 생성했다. 전국 31개 TIFF 검증·VRT·PBF 추출도 실행했다. 전국 Rust 추출 결과는 1,367,757개 Feature, 형상 실패 44개이며 ID와 이유를 `quality_report.json`에 기록한다. 기존 도구와의 차이는 원본 way/relation 조립 및 형상 복원 규칙에서 발생한다. 전국 재추출 자료를 사용하는 경우 건물 개수도 바뀔 수 있다.
 - 이번 배포는 카메라 가림 수정과 도구 이관을 포함하며, 이미 검증해 배포하던 정적 데이터는 유지한다. 재생성은 위 명령으로 명시적으로 수행한다.
 
 ```sh

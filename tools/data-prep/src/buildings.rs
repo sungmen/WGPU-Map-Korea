@@ -436,69 +436,6 @@ pub fn seoul(source: &Path, pbf: &Path, out: &Path) -> Result<()> {
     println!("{} buildings, {} tiles", total, tiles.len());
     Ok(())
 }
-pub fn local(source: &Path, out: &Path) -> Result<()> {
-    let p = Projection::local();
-    let [w, s, e, n] = p.bounds(1400.);
-    let boundary = MultiPolygon(vec![Polygon::new(
-        LineString::from(vec![(w, s), (e, s), (e, n), (w, n), (w, s)]),
-        vec![],
-    )]);
-    let (records, _) = records(source, &boundary, p)?;
-    let clip = MultiPolygon(vec![Polygon::new(
-        LineString::from(vec![
-            (-1100., -1100.),
-            (1100., -1100.),
-            (1100., 1100.),
-            (-1100., 1100.),
-            (-1100., -1100.),
-        ]),
-        vec![],
-    )]);
-    let mut mesh_values = Vec::new();
-    let mut buildings = Vec::new();
-    let mut counts = json!({"registered":0,"estimated":0,"unknown":0});
-    for mut r in records {
-        r.geometry = r.geometry.intersection(&clip);
-        if r.geometry.unsigned_area() < 2. {
-            continue;
-        }
-        r.bounds = bounds(&r.geometry)?;
-        let id = buildings.len() + 1;
-        let start = mesh_values.len();
-        mesh_values.extend(mesh(&r, id, None)?);
-        if mesh_values.len() == start {
-            continue;
-        }
-        let kind = match r.properties["source"].as_str().unwrap() {
-            "OSM height" => "registered",
-            "building:levels" => "estimated",
-            _ => "unknown",
-        };
-        counts[kind] = json!(counts[kind].as_u64().unwrap() + 1);
-        let polygons: Vec<_> = r
-            .geometry
-            .0
-            .iter()
-            .map(|p| {
-                std::iter::once(p.exterior())
-                    .chain(p.interiors())
-                    .map(|r| {
-                        r.0.iter()
-                            .map(|p| [round(p.x, 2), round(p.y, 2)])
-                            .collect::<Vec<_>>()
-                    })
-                    .collect::<Vec<_>>()
-            })
-            .collect();
-        buildings.push(json!({"id":id,"source_id":r.properties["globalId"],"name":r.properties["name"],"kind":kind,"height":r.properties["height"],"levels":r.properties["levels"],"bounds":r.bounds.map(|v|round(v,2)),"polygons":polygons,"source":if kind=="registered"{Some("OSM height")}else if kind=="estimated"{Some("levels × 3.0m")}else{None}}));
-    }
-    write(out.join("scene.bin"), float_bytes(&mesh_values))?;
-    write_json(
-        out.join("local.json"),
-        &json!({"title":"기준역 주변","center":{"lon":p.lon,"lat":p.lat,"osm_station_id":0u64},"extent_m":1100,"snapshot":"2026-10-09","floor_height_m":3.,"buildings":buildings,"counts":counts,"vertices":mesh_values.len()/10,"mercator_units_per_meter":p.scale,"source":"© OpenStreetMap contributors / Geofabrik","license":"ODbL 1.0","projection":"Normalized Web Mercator; X east, Y up, Z south. Flat ground."}),
-    )?;
-    Ok(())
-}
 #[cfg(test)]
 mod tests {
     use super::*;

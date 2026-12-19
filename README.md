@@ -9,7 +9,6 @@
 | 바로 보기 | 주소 |
 |---|---|
 | 서울 도심 3D | `<배포 주소>/beta_3/?place=seoul` |
-| 기준역 주변 | `<배포 주소>/beta_3/?place=local` |
 | 전국 | `<배포 주소>/beta_3/` |
 | WebGPU 미지원 안내 화면 | `<배포 주소>/beta_3/?webgpu=off` |
 | 데모 영상(10초, MP4) | [dist/media/korea-3d-demo.mp4](dist/media/korea-3d-demo.mp4) |
@@ -72,7 +71,7 @@ cargo run --release --locked --manifest-path tools/data-prep/Cargo.toml -- \
   --data-root ../data/south-korea/derived/beta_3/korea-261009-footprint-v3
 ```
 
-WebGPU 지원 브라우저에서 [전국 지도](http://127.0.0.1:8091/beta_3/)를 연다. 기준역은 `?place=local`, 서울 도심은 `?place=seoul`로 바로 열 수 있다.
+WebGPU 지원 브라우저에서 [전국 지도](http://127.0.0.1:8091/beta_3/)를 연다. 서울 도심은 `?place=seoul`, 부산은 `?place=busan`으로 바로 열 수 있다.
 
 오른쪽 **내 위치**를 누르고 브라우저에서 위치 접근을 허용하면 현재 위치로 이동하고 파란 점이 표시된다. 앱은 좌표와 정확도를 브라우저 메모리에서 사용한다. 지도와 데이터 제공 서버에는 화면에 표시할 지역의 타일을 요청한다.
 

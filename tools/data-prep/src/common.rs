@@ -32,9 +32,6 @@ impl Projection {
     pub fn seoul() -> Self {
         Self::new(126.978, 37.5665)
     }
-    pub fn local() -> Self {
-        Self::new(126.9779692, 37.5662952)
-    }
     pub fn local(self, lon: f64, lat: f64) -> [f64; 2] {
         [
             (lon + 180.0) / 360.0 - self.ox,

@@ -232,19 +232,11 @@ fn rail(point: [f64; 2], stations: &[Value], line: u8) -> Result<f64> {
     let w1 = 1. / values[1].0.max(1.);
     Ok((values[0].1 * w0 + values[1].1 * w1) / (w0 + w1))
 }
-pub fn generate(source: &Path, pbf: &Path, out: &Path, seoul: bool) -> Result<()> {
-    let p = if seoul {
-        Projection::seoul()
-    } else {
-        Projection::local()
-    };
-    let extent = if seoul { 23040. } else { 1800. };
-    let grid = if seoul {
-        Some(Grid::load(out, true)?)
-    } else {
-        None
-    };
-    let (objects, ways) = osm::route_objects(pbf, !seoul)?;
+pub fn generate(source: &Path, pbf: &Path, out: &Path) -> Result<()> {
+    let p = Projection::seoul();
+    let extent = 23040.;
+    let grid = Grid::load(out, true)?;
+    let (objects, ways) = osm::route_objects(pbf, false)?;
     let mut paths = Vec::new();
     for (id, line) in ways {
         let Some(OsmObj::Way(w)) = objects.get(&osmpbfreader::OsmId::Way(osmpbfreader::WayId(id)))
@@ -254,7 +246,7 @@ pub fn generate(source: &Path, pbf: &Path, out: &Path, seoul: bool) -> Result<()
         if !w
             .tags
             .get("railway")
-            .is_some_and(|v| v == "subway" || seoul && v == "light_rail")
+            .is_some_and(|v| v == "subway" || v == "light_rail")
         {
             continue;
         }
@@ -286,57 +278,50 @@ pub fn generate(source: &Path, pbf: &Path, out: &Path, seoul: bool) -> Result<()
     let coordinates = keyed(coordinates);
     let depths = keyed(depths);
     let mut nodes = Vec::new();
-    if seoul {
-        osm::visit(pbf, |obj| {
-            if let OsmObj::Node(n) = obj {
-                let tags = &n.tags;
-                if tags.get("railway").map(|v| v.as_str()) != Some("station") {
-                    return Ok(());
-                }
-                let subway = tags.get("station").is_some_and(|v| v == "subway")
-                    || tags.get("subway").is_some_and(|v| v == "yes");
-                let network = ["network", "network:en", "operator", "operator:en"]
-                    .iter()
-                    .filter_map(|key| tags.get(*key))
-                    .map(|v| v.as_str())
-                    .collect::<Vec<_>>()
-                    .join(" ");
-                let metro = [
-                    "서울교통공사",
-                    "Seoul Metro",
-                    "수도권 전철",
-                    "Seoul Metropolitan Subway",
-                ]
-                .iter()
-                .any(|v| network.contains(v));
-                if !subway
-                    && (!metro
-                        || tags.get("station").is_some_and(|v| v == "train")
-                        || tags.get("train").is_some_and(|v| v == "yes"))
-                {
-                    return Ok(());
-                }
-                let [x, z] = p.local(n.lon(), n.lat());
-                if x.abs().max(z.abs()) <= extent {
-                    nodes.push(n);
-                }
+    osm::visit(pbf, |obj| {
+        if let OsmObj::Node(n) = obj {
+            let tags = &n.tags;
+            if tags.get("railway").map(|v| v.as_str()) != Some("station") {
+                return Ok(());
             }
-            Ok(())
-        })?;
-    }
+            let subway = tags.get("station").is_some_and(|v| v == "subway")
+                || tags.get("subway").is_some_and(|v| v == "yes");
+            let network = ["network", "network:en", "operator", "operator:en"]
+                .iter()
+                .filter_map(|key| tags.get(*key))
+                .map(|v| v.as_str())
+                .collect::<Vec<_>>()
+                .join(" ");
+            let metro = [
+                "서울교통공사",
+                "Seoul Metro",
+                "수도권 전철",
+                "Seoul Metropolitan Subway",
+            ]
+            .iter()
+            .any(|v| network.contains(v));
+            if !subway
+                && (!metro
+                    || tags.get("station").is_some_and(|v| v == "train")
+                    || tags.get("train").is_some_and(|v| v == "yes"))
+            {
+                return Ok(());
+            }
+            let [x, z] = p.local(n.lon(), n.lat());
+            if x.abs().max(z.abs()) <= extent {
+                nodes.push(n);
+            }
+        }
+        Ok(())
+    })?;
     let mut stations = Vec::new();
     let mut omissions = Vec::new();
     let mut corrections = Vec::new();
     let mut aliases = Vec::new();
     let keys: std::collections::BTreeSet<_> =
         coordinates.keys().chain(depths.keys()).cloned().collect();
-    let origin_ground = depths
-        .get(&(5, "기준 지역".into()))
-        .and_then(|r| r.get("지반고"))
-        .and_then(|v| v.parse::<f64>().ok())
-        .unwrap_or(100.3);
     for (line, name) in keys {
-        if !(1..=8).contains(&line) || !seoul && line != 5 {
+        if !(1..=8).contains(&line) {
             continue;
         }
         let row = coordinates.get(&(line, name.clone()));
@@ -395,7 +380,7 @@ pub fn generate(source: &Path, pbf: &Path, out: &Path, seoul: bool) -> Result<()
         };
         let [x, z] = p.local(lon, lat);
         if x.abs().max(z.abs()) > extent
-            || seoul && candidate.is_none() && corridor([x, z], line, &paths) > 300.
+            || candidate.is_none() && corridor([x, z], line, &paths) > 300.
         {
             omissions.push(json!({"line":line,"name":name,"reason":"station_coordinate_not_verified_near_same_line_path"}));
             continue;
@@ -405,15 +390,7 @@ pub fn generate(source: &Path, pbf: &Path, out: &Path, seoul: bool) -> Result<()
             .context("Station depth")?
             .parse()?;
         ensure!(depth.is_finite(), "Invalid station depth");
-        let rail = if let Some(g) = &grid {
-            g.sample(x, z, false)? - depth
-        } else {
-            depth_row
-                .get("레일면고")
-                .context("Rail height")?
-                .parse::<f64>()?
-                - 100.3
-        };
+        let rail = grid.sample(x, z, false)? - depth;
         let displacement = original.map(|v| {
             let a = p.local(v[0], v[1]);
             round((a[0] - x).hypot(a[1] - z), 1)
@@ -430,63 +407,17 @@ pub fn generate(source: &Path, pbf: &Path, out: &Path, seoul: bool) -> Result<()
         if !raw_names.is_empty() {
             aliases.push(json!({"line":line,"name":name,"raw_names":raw_names}));
         }
-        stations.push(json!({"name":name,"line":line,"lon":lon,"lat":lat,"x":x,"z":z,"depth_m":depth,"rail_elevation_m":rail,"display_height_m":if seoul{rail}else{depth_row["레일면고"].parse::<f64>()?-origin_ground},"coordinate_source":if candidate.is_some(){"OpenStreetMap subway station node; exact/explicit-alias name and same-line path corridor"}else{"Official coordinate CSV; same-line path corridor verified; no matching OSM subway node"},"osm_node_id":candidate.map(|n|n.id.0),"osm_station_name":candidate.and_then(|n|n.tags.get("name:ko").or(n.tags.get("name"))).map(|v|v.as_str()),"coordinate_csv_name":row.and_then(|r|r.get("역명")),"depth_csv_name":depth_row["역명"],"coordinate_displacement_m":displacement}));
+        stations.push(json!({"name":name,"line":line,"lon":lon,"lat":lat,"x":x,"z":z,"depth_m":depth,"rail_elevation_m":rail,"display_height_m":rail,"coordinate_source":if candidate.is_some(){"OpenStreetMap subway station node; exact/explicit-alias name and same-line path corridor"}else{"Official coordinate CSV; same-line path corridor verified; no matching OSM subway node"},"osm_node_id":candidate.map(|n|n.id.0),"osm_station_name":candidate.and_then(|n|n.tags.get("name:ko").or(n.tags.get("name"))).map(|v|v.as_str()),"coordinate_csv_name":row.and_then(|r|r.get("역명")),"depth_csv_name":depth_row["역명"],"coordinate_displacement_m":displacement}));
     }
     let mut mesh = Vec::new();
     let mut lengths: BTreeMap<u8, f64> = BTreeMap::new();
     let mut features = Vec::new();
-    if !seoul {
-        stations.sort_by(|a, b| {
-            a["x"]
-                .as_f64()
-                .unwrap()
-                .total_cmp(&b["x"].as_f64().unwrap())
-        });
-    }
     for path in &paths {
         if stations.iter().filter(|s| s["line"] == path.line).count() < 2 {
             continue;
         }
-        let points = densify(&path.points, if seoul { 80. } else { 20. });
-        let height = |point: [f64; 2]| -> Result<f64> {
-            if seoul {
-                rail(point, &stations, path.line)
-            } else {
-                let pair = stations
-                    .windows(2)
-                    .min_by(|a, b| {
-                        let dist = |pair: &[Value]| {
-                            distance(
-                                point,
-                                [
-                                    pair[0]["x"].as_f64().unwrap(),
-                                    pair[0]["z"].as_f64().unwrap(),
-                                ],
-                                [
-                                    pair[1]["x"].as_f64().unwrap(),
-                                    pair[1]["z"].as_f64().unwrap(),
-                                ],
-                            )
-                        };
-                        dist(a).total_cmp(&dist(b))
-                    })
-                    .context("Station pair")?;
-                let a = [
-                    pair[0]["x"].as_f64().unwrap(),
-                    pair[0]["z"].as_f64().unwrap(),
-                ];
-                let b = [
-                    pair[1]["x"].as_f64().unwrap(),
-                    pair[1]["z"].as_f64().unwrap(),
-                ];
-                let dx = b[0] - a[0];
-                let dz = b[1] - a[1];
-                let t = (((point[0] - a[0]) * dx + (point[1] - a[1]) * dz) / (dx * dx + dz * dz))
-                    .clamp(0., 1.);
-                Ok(pair[0]["display_height_m"].as_f64().unwrap() * (1. - t)
-                    + pair[1]["display_height_m"].as_f64().unwrap() * t)
-            }
-        };
+        let points = densify(&path.points, 80.);
+        let height = |point: [f64; 2]| rail(point, &stations, path.line);
         let points: Vec<_> = points
             .into_iter()
             .map(|v| Ok([v[0], height(v)?, v[1]]))
@@ -496,13 +427,9 @@ pub fn generate(source: &Path, pbf: &Path, out: &Path, seoul: bool) -> Result<()
                 &mut mesh,
                 edge[0],
                 edge[1],
-                if seoul { 6 } else { 12 },
-                if seoul {
-                    COLORS[path.line as usize - 1]
-                } else {
-                    [0.68, 0.38, 0.98]
-                },
-                if seoul { 0. } else { 1. },
+                6,
+                COLORS[path.line as usize - 1],
+                0.,
             );
         }
         *lengths.entry(path.line).or_default() += length(&path.points);
@@ -510,46 +437,15 @@ pub fn generate(source: &Path, pbf: &Path, out: &Path, seoul: bool) -> Result<()
             json!({"osm_way_id":path.way,"points_local_m":points,"length_m":length(&path.points)}),
         );
     }
-    if !seoul {
-        for s in &stations {
-            let point = |i: usize, j: usize| {
-                let phi = std::f64::consts::PI * i as f64 / 8.;
-                let theta = std::f64::consts::TAU * j as f64 / 16.;
-                let n = [phi.sin() * theta.cos(), phi.cos(), phi.sin() * theta.sin()];
-                (
-                    [
-                        s["x"].as_f64().unwrap() + 10. * n[0],
-                        s["display_height_m"].as_f64().unwrap() + 10. * n[1],
-                        s["z"].as_f64().unwrap() + 10. * n[2],
-                    ],
-                    n,
-                )
-            };
-            for i in 0..8 {
-                for j in 0..16 {
-                    let (a, n) = point(i, j);
-                    let (b, _) = point(i + 1, j);
-                    let (c, _) = point(i + 1, j + 1);
-                    let (d, _) = point(i, j + 1);
-                    triangle(&mut mesh, [a, b, c], n, [0.95, 0.78, 1.], 1.);
-                    triangle(&mut mesh, [a, c, d], n, [0.95, 0.78, 1.], 1.);
-                }
-            }
-        }
-    }
     ensure!(
         !mesh.is_empty() && mesh.len() % 30 == 0 && mesh.iter().all(|v| v.is_finite()),
         "Invalid subway mesh"
     );
     let bytes = float_bytes(&mesh);
     let compressed = gzip(&bytes, 9)?;
-    let mut metadata = json!({"name":"수도권 전철 5호선","origin":p.origin(),"extent_m":extent,"vertexCount":mesh.len()/10,"vertex_count":mesh.len()/10,"byteLength":bytes.len(),"paths":if seoul{json!(features.len())}else{json!(features)},"stations":stations,"lines":lengths.iter().map(|(line,len)|json!({"line":line,"color":COLORS[*line as usize-1],"length_m":len.round()})).collect::<Vec<_>>(),"height_method":if seoul{"Copernicus estimated ground minus official station depth, inverse-distance interpolation between two closest same-line stations. Display approximation; no surveyed tunnel elevations."}else{"Official station rail elevations; interpolated between stations. Flat ground display datum at the reference station."},"scope":"OSM Seoul subway routes 1–8 inside the terrain square; other operators and extensions may be missing.","omissions":omissions,"coordinate_corrections":corrections,"name_aliases_used":aliases,"coordinates_policy":"Prefer exact/explicit-alias OSM subway station names within 300 m of that line path; numeric station codes disambiguate same-name stations.","interpolation_limitations":"Nearest anchors can be nonadjacent or on different branches. This is not a surveyed rail profile.","mesh_step_m":if seoul{80}else{20},"tube_sides":if seoul{6}else{12},"tube_radius_m":3.5,"tube_width_is_display_only":true,"compressedByteLength":compressed.len(),"sha256":sha(&compressed),"sources":["https://download.geofabrik.de/asia/south-korea.html","https://www.data.go.kr/data/15071319/fileData.do","https://www.data.go.kr/data/15099316/fileData.do"]});
-    if seoul {
-        metadata["groundGridSha256"] = json!(sha(&fs::read(out.join("ground-grid.bin"))?));
-        write(out.join("subway.bin.gz"), compressed)?;
-    } else {
-        write(out.join("subway.bin"), bytes)?;
-    }
+    let mut metadata = json!({"name":"서울 지하철 1~8호선","origin":p.origin(),"extent_m":extent,"vertexCount":mesh.len()/10,"vertex_count":mesh.len()/10,"byteLength":bytes.len(),"paths":features.len(),"stations":stations,"lines":lengths.iter().map(|(line,len)|json!({"line":line,"color":COLORS[*line as usize-1],"length_m":len.round()})).collect::<Vec<_>>(),"height_method":"Copernicus estimated ground minus official station depth, inverse-distance interpolation between two closest same-line stations. Display approximation; no surveyed tunnel elevations.","scope":"OSM Seoul subway routes 1–8 inside the terrain square; other operators and extensions may be missing.","omissions":omissions,"coordinate_corrections":corrections,"name_aliases_used":aliases,"coordinates_policy":"Prefer exact/explicit-alias OSM subway station names within 300 m of that line path; numeric station codes disambiguate same-name stations.","interpolation_limitations":"Nearest anchors can be nonadjacent or on different branches. This is not a surveyed rail profile.","mesh_step_m":80,"tube_sides":6,"tube_radius_m":3.5,"tube_width_is_display_only":true,"compressedByteLength":compressed.len(),"sha256":sha(&compressed),"sources":["https://download.geofabrik.de/asia/south-korea.html","https://www.data.go.kr/data/15071319/fileData.do","https://www.data.go.kr/data/15099316/fileData.do"]});
+    metadata["groundGridSha256"] = json!(sha(&fs::read(out.join("ground-grid.bin"))?));
+    write(out.join("subway.bin.gz"), compressed)?;
     write_json(out.join("subway.json"), &metadata)?;
     println!(
         "Subway: {} paths, {} stations",
