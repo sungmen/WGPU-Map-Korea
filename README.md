@@ -68,10 +68,10 @@ flowchart LR
 
 지형은 Copernicus GLO-30 DSM에서 추정한 지면이다. 전국 상세판의 건물 1,360,400개는 2026-10-09 OpenStreetMap 스냅샷의 외곽선·안뜰을 사용한다. 화면에 맞는 타일만 불러와 카메라에 따라 지붕과 입체 형상을 고른다. 높이는 OSM 높이 태그와 층수×3m를 우선 사용한다. 두 정보가 모두 없으면 지도 외곽선을 유지하고 아파트는 50m, 빌라·연립과 일반 건물은 12m 높이의 모형으로 그린다. 선택창에는 실제 높이와 크기를 “데이터 없음”으로 표시하고 지도 외곽선 면적을 안내한다. 서울 지하철의 높이는 역 심도와 지면을 바탕으로 연결한 근사값이다.
 
-- [전국 외곽선 및 데이터 계약](KOREA_FOOTPRINT_IMPLEMENTATION.md)
+- [전국 외곽선 및 데이터 계약](docs/notes/KOREA_FOOTPRINT_IMPLEMENTATION.md)
 - [데이터 생성·검증](tools/data-prep/README.md)
-- [전국 지도 검증과 측정 환경](KOREA_CODE_REVIEW.md)
-- [기준 지역·서울 이전 버전 설명](BETA_2.md)
+- [전국 지도 검증과 측정 환경](docs/notes/KOREA_CODE_REVIEW.md)
+- [기준 지역·서울 이전 버전 설명](docs/notes/BETA_2.md)
 
 ## 로컬 실행
 
@@ -249,7 +249,19 @@ python3 scripts/package-national.py @.local-data/national-release.args --site-on
 
 ## 공개용 소스
 
-개발 저장소의 과거 커밋에는 이전 베타 가공 데이터와 초기 빌드 파일이 남아 있다. 저장소 소스를 공개할 때는 검토한 커밋을 `git archive HEAD`로 내보낸 뒤 새 Git 저장소의 첫 커밋으로 만든다. 내보내기에서 로컬 데이터, 운영 연결 설정, 원시 성능 보고서는 제외된다. 코드와 현재 라이선스 고지는 포함된다. 사이트를 게시할 때는 위 배포 명령으로 만든 `out/`을 사용한다.
+개발 저장소의 과거 커밋에는 이전 베타 가공 데이터, 초기 빌드 파일과 개인 작성자 정보가 남아 있다. 소스를 공개할 때는 이력을 옮기지 않고 아래 스크립트로 새 저장소를 만든다.
+
+```sh
+bash scripts/export-public.sh ../WGpuMap-public-new "<이름>" "<ID>+<계정>@users.noreply.github.com"
+```
+
+- `main`: 현재 HEAD를 `git archive`로 내보낸 소스다. `.gitattributes`의 export-ignore에 따라 로컬 데이터, 운영 연결 설정, 원시 성능 보고서가 빠진다.
+- `site`: 위 배포 명령으로 만든 `out/`이다. 지도 자료는 로컬 원본에서만 만들 수 있어 Actions가 다시 빌드하지 않는다.
+- 두 브랜치의 커밋은 지정한 이름과 GitHub noreply 주소만 쓴다. 홈 디렉터리 경로나 이 저장소의 git 이메일이 나오면 중단한다.
+
+GitHub에 빈 저장소를 만들고 `main`과 `site`를 push한 뒤 **Settings → Pages → Source**를 **GitHub Actions**로 바꾼다. [Pages 워크플로](.github/workflows/pages.yml)는 `main`에 push하거나 직접 실행하면 `npm test`를 통과한 뒤 `site` 브랜치를 게시한다. 사이트만 바꿀 때는 `site`를 push하고 워크플로를 직접 실행한다. 게시 주소가 정해지면 README 첫 화면 표의 `<배포 주소>`를 바꾼다.
+
+개발 기록 문서는 [docs/notes](docs/notes)에 있다.
 
 ## 라이선스
 
