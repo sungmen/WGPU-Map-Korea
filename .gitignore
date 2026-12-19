@@ -34,3 +34,22 @@ venv/
 .idea/
 .vscode/
 *.swp
+
+# AI 도구 대화 기록·캐시·로컬 설정 (저장소 규칙 AGENTS.md는 추적)
+.claude/
+CLAUDE.local.md
+.codex/
+rollout-*.jsonl
+.cursor/
+.aider*
+.continue/
+.windsurf/
+.gemini/
+.copilot/
+.cline/
+.roo/
+.serena/
+.specstory/
+.history/
+.playwright-mcp/
+.mcp.json
