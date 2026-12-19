@@ -151,7 +151,7 @@ def stage_shared_search(source, site):
     index.write_bytes(raw)
     (destination / DATA_LICENSE_PATH).write_text(
         "대한민국 OSM 장소 검색 데이터\n\n"
-        "© OpenStreetMap contributors. 원자료 제공 Geofabrik. 가공 검색 데이터는 ODbL 1.0으로 제공합니다.\n"
+        "© OpenStreetMap. 원자료 제공 Geofabrik. 가공 검색 데이터는 ODbL 1.0으로 제공합니다.\n"
         f"{OSM_COPYRIGHT}\n{ODBL_URL}\n{GEOFABRIK_URL}\n\n"
         f"원본 추출본: {OSM_FILE} ({OSM_SNAPSHOT})\n"
         f"원본 SHA-256: {OSM_SHA256}\n\n"

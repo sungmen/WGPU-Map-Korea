@@ -178,7 +178,7 @@ def stage_public_metro(site, raw):
     (directory / "network.geojson").write_bytes(raw)
     (directory / "DATA-LICENSE.txt").write_text(
         "대한민국 도시철도 위치 데이터 · korea-261009-osm-v1\n\n"
-        "© OpenStreetMap contributors. 원자료 제공 Geofabrik. 가공 데이터는 ODbL 1.0으로 제공합니다.\n"
+        "© OpenStreetMap. 원자료 제공 Geofabrik. 가공 데이터는 ODbL 1.0으로 제공합니다.\n"
         f"{OSM_COPYRIGHT}\n{ODBL_URL}\n{GEOFABRIK_URL}\n\n"
         f"OSM 추출본: {OSM_FILE} ({SOURCE_FIELDS['replication_timestamp']})\n"
         f"원본 SHA-256: {OSM_SHA256}\n\n"

@@ -57,7 +57,7 @@ const viewTrace=[];
 const camera=createFrameCamera();
 const plans=createPlanScheduler({camera,isMoving:()=>map.isMoving(),plan:updateStreams,repaint:()=>map.triggerRepaint()});
 const reduced=matchMedia('(prefers-reduced-motion: reduce)').matches;
-const osmCredit='© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a>';
+const osmCredit='© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>';
 const noTerrainTiles=Object.freeze([]);
 const sources={
   normal:{type:'raster',tiles:['https://tile.openstreetmap.org/{z}/{x}/{y}.png'],tileSize:256,maxzoom:19,attribution:osmCredit}
