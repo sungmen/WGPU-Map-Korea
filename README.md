@@ -189,7 +189,7 @@ python3 scripts/package-national.py @.local-data/national-release.args --site-on
 
 ## 라이선스
 
-- 프로젝트 자체 코드는 권리자가 MIT 라이선스를 부여할 수 있다. 실제 적용에는 권리자의 승인과 저작권자 표기가 필요하다. [MIT 라이선스 원문](https://opensource.org/license/mit)
+- 프로젝트 자체 코드(`src/`, `dist/`의 앱 코드, `scripts/`, `tools/`, `tests/`, `examples/`)는 MIT 라이선스로 배포한다. 제3자 구성 요소와 지도 데이터에는 아래 각 조건이 적용된다. [LICENSE](LICENSE)
 - MapLibre GL JS와 함께 배포하는 구성 요소의 BSD·MIT·ISC·Apache 고지, Rust/WASM 의존성과 표준 라이브러리 고지를 배포본에 포함한다. [MapLibre 및 JS 의존성](dist/vendor/MAPLIBRE-LICENSE.txt) · [WASM 의존성](dist/vendor/THIRD_PARTY_NOTICES.txt) · [Rust 표준 라이브러리](dist/vendor/RUST-LIBRARY-COPYRIGHT.html)
 - 로컬 데이터 전처리 도구를 바이너리로 별도 배포하는 경우 해당 도구의 의존성 조건도 적용된다. `smartstring`에 포함된 MPL 적용 소스는 수신자가 확보할 수 있도록 안내해야 한다. [MPL 배포 안내](https://www.mozilla.org/en-US/MPL/2.0/FAQ/#q8)
 - 지도 데이터는 출처별 조건을 따른다. OSM 가공 데이터는 ODbL, Copernicus 지형은 출처와 면책 고지가 적용된다. 서울 GIS 비교판의 건물은 국토교통부 GIS건물통합정보(공공누리 제1유형, 브이월드 CC BY)로 출처를 표시한다. 기본 배경 지도 타일의 이용 조건도 별도로 적용된다. [데이터 이용 조건](dist/beta_3/DATA-LICENSE.txt) · [OpenStreetMap 타일 이용 정책](https://operations.osmfoundation.org/policies/tiles/)
