@@ -386,6 +386,11 @@ select {
   display: none;
 }
 
+.places:has(#place-search-results:not(:empty)) .place-favorites,
+.places:has(#place-search-results:not(:empty)) .region-options {
+  display: none;
+}
+
 #place-search-results {
   max-height: min(34dvh, 240px);
   margin: 4px 0 0;
@@ -394,6 +399,10 @@ select {
   overscroll-behavior: contain;
   list-style: none;
   scrollbar-width: thin;
+}
+
+.places:has(#place-search-results:not(:empty)) #place-search-results {
+  max-height: none;
 }
 
 #place-search-results button {
@@ -1330,13 +1339,14 @@ select {
 
 @media (max-width: 600px) {
   :root {
-    --toolbar-height: 85px;
+    --toolbar-height: 100px;
     --map-gutter: 9px;
   }
 
+  /* Touch targets are at least 44px tall; the second row holds the tools. */
   .topbar {
     grid-template-columns: minmax(0, 1fr) auto;
-    grid-template-rows: minmax(0, 1fr) minmax(0, 1fr);
+    grid-template-rows: 44px 50px;
     align-items: center;
     gap: 0 6px;
     padding-block: 3px;
@@ -1348,6 +1358,7 @@ select {
 
   .place-toggle {
     justify-self: end;
+    min-height: 44px;
   }
 
   .place-toggle strong {
@@ -1361,13 +1372,17 @@ select {
   }
 
   .toolbar-actions button,
-  .segmented button {
-    min-height: 33px;
+  .segmented button,
+  .toolbar-actions #pin-clear {
+    min-width: 42px;
+    min-height: 44px;
   }
 
+  /* Leave the zoom and location buttons at the bottom right uncovered. */
   .places {
     right: var(--map-gutter);
     left: auto;
+    max-height: calc(100dvh - var(--map-panel-top) - 232px);
   }
 
   .region-options button {
@@ -1375,11 +1390,11 @@ select {
   }
 
   .map-tools {
-    width: 44px;
+    width: 50px;
   }
 
   .map-tools button {
-    min-height: 37px;
+    min-height: 44px;
   }
 
   .selection {
@@ -1390,6 +1405,11 @@ select {
   }
 
   /* The bottom edge holds the zoom and location buttons on a phone. */
+  #message {
+    top: calc(var(--map-panel-top) + 4px);
+    bottom: auto;
+  }
+
   .webgpu-fallback {
     top: var(--map-panel-top);
     bottom: auto;
@@ -1415,14 +1435,18 @@ select {
 
 @media (max-width: 400px) {
   .toolbar-controls {
-    gap: 3px;
+    gap: 4px;
   }
 
   .toolbar-actions button,
   .segmented button {
-    min-width: 25px;
-    padding-inline: 3px;
-    font-size: 11px;
+    min-width: 40px;
+    padding-inline: 4px;
+    font-size: 12px;
+  }
+
+  .toolbar-actions #pin-clear {
+    min-width: 40px;
   }
 }
 

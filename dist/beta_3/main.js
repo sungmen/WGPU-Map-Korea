@@ -9,7 +9,7 @@ import {createNationalMetrics} from './performance.js';
 import {createFrameCamera,createPlanScheduler} from './camera-frame.js?v=rest-plan';
 import {connectNationalStartup,createReadyFrameHandler,disposeNationalDataset,prepareNationalDataset} from './startup.js?v=gis-osm';
 import {createMapControlSync,mapLayerIds,syncTerrainLegends} from './control-sync.js?v=terrain-elevation';
-import {connectPlaceSearch,createPlaceSearch} from './place-search.js?v=search-dedup';
+import {connectPlaceSearch,createPlaceSearch} from './place-search.js?v=search-labels';
 import {MAP_VIEW_LIMITS,createMapClickMode,inMapBounds,makeViewLink,readViewLink} from './map-view-link.js';
 import {buildingDetails,createDetailList} from './feature-details.js?v=registered-height';
 import {connectMeasurement} from './measurement.js?v=urban-terrain';
@@ -75,6 +75,23 @@ const map=new maplibre.Map({
   style:{version:8,projection:{type:'mercator'},sky:skyAt(),sources,
     layers:Object.keys(sources).map(id=>({id,type:'raster',source:id,layout:{visibility:id==='normal'?'visible':'none'},paint:{'raster-fade-duration':0}}))}
 });
+// The fixed national zoom crops the mainland on a phone. Zoom out there until
+// the mainland corners project inside the map; this uses the real pitched
+// camera, so wide screens, where it already fits, keep the preset view.
+const KOREA_MAINLAND=[[126.05,38.62],[129.6,38.62],[126.05,34.3],[129.6,34.3]];
+function placeCamera(id){
+  const place=PLACES[id];
+  if(id!=='korea')return place;
+  const previous={center:map.getCenter(),zoom:map.getZoom(),pitch:map.getPitch(),bearing:map.getBearing()};
+  const {clientWidth:width,clientHeight:height}=map.getContainer();
+  const fits=()=>KOREA_MAINLAND.every(corner=>{const {x,y}=map.project(corner);return x>=0&&x<=width&&y>=0&&y<=height-24;});
+  let zoom=place.zoom;
+  map.jumpTo(place);
+  while(!fits()&&zoom>MAP_VIEW_LIMITS.minZoom){zoom=Math.max(MAP_VIEW_LIMITS.minZoom,zoom-.1);map.jumpTo({zoom});}
+  map.jumpTo(previous);
+  return {...place,zoom};
+}
+if(!sharedView.camera&&initialPlace==='korea')map.jumpTo(placeCamera('korea'));
 map.addControl(new maplibre.ScaleControl({maxWidth:100,unit:'metric'}),'bottom-left');
 map.addControl(new maplibre.AttributionControl({compact:false,customAttribution:osmCredit}),'bottom-right');
 function syncTerrainDrape(){
@@ -527,7 +544,7 @@ for(const button of placeButtons)listen(button,'click',()=>{
   setActivePlace(place);
   regionPicker.hidePopover();
   setSelectionOpen(false);
-  map.easeTo({...PLACES[place],duration:reduced?0:800});
+  map.easeTo({...placeCamera(place),duration:reduced?0:800});
 });
 listen(pitchInput,'input',event=>map.setPitch(Number(event.target.value)));listen(flatButton,'click',()=>map.easeTo({pitch:0,bearing:0,duration:reduced?0:400}));listen(tiltButton,'click',()=>map.easeTo({pitch:60,duration:reduced?0:400}));
 listen($('#zoom-in'),'click',()=>map.zoomIn({duration:reduced?0:200}));listen($('#zoom-out'),'click',()=>map.zoomOut({duration:reduced?0:200}));listen($('#north'),'click',()=>map.easeTo({bearing:0,duration:reduced?0:400}));

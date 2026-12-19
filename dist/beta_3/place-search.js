@@ -6,6 +6,27 @@ const labels = {place: '지역', building: '건물', address: 'OSM 주소', stat
 const collator = new Intl.Collator('ko', {numeric: true});
 const decoder = new TextDecoder('utf-8', {fatal: true});
 
+// OSM names a station without "역" ("강남", "회현(남대문시장)"); people search
+// and read it with the suffix, before any parenthesized line or exit name.
+export function placeDisplayName(record) {
+  if (record.type !== 'station') return record.name;
+  const match = record.name.match(/^(.*?)(\s*\(.*\))?$/u);
+  const base = match[1], rest = match[2] ?? '';
+  return !base || base.endsWith('역') ? record.name : `${base}역${rest}`;
+}
+
+// Distance from the map center tells apart results that share a name or have
+// no address better than raw coordinates do.
+export function distanceLabel(center, record) {
+  if (!center) return '';
+  const rad = Math.PI / 180, dLat = (record.lat - center.lat) * rad, dLng = (record.lng - center.lng) * rad;
+  const a = Math.sin(dLat / 2) ** 2 + Math.cos(center.lat * rad) * Math.cos(record.lat * rad) * Math.sin(dLng / 2) ** 2;
+  const meters = 2 * 6371008.8 * Math.asin(Math.min(1, Math.sqrt(a)));
+  const text = meters < 1000 ? `${Math.max(10, Math.round(meters / 10) * 10)}m`
+    : `${(meters / 1000).toFixed(meters < 10000 ? 1 : 0)}km`;
+  return `화면 중심에서 ${text}`;
+}
+
 export function searchWords(value) {
   return value.normalize('NFKC').toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
 }
@@ -138,7 +159,7 @@ export function connectPlaceSearch({panel, input, results, status, search, getCe
     request?.abort();
   }
 
-  function show(records, incomplete) {
+  function show(records, incomplete, center) {
     const counts = new Map();
     for (const {type, name} of records) {
       const key = `${type}/${name}`;
@@ -150,12 +171,12 @@ export function connectPlaceSearch({panel, input, results, status, search, getCe
       const name = document.createElement('strong');
       const detail = document.createElement('small');
       button.type = 'button';
-      name.textContent = record.name;
-      const coordinates = `${record.lat.toFixed(4)}, ${record.lng.toFixed(4)}`;
-      detail.textContent = [labels[record.type], record.detail,
-        !record.detail || counts.get(`${record.type}/${record.name}`) > 1 ? coordinates : ''].filter(Boolean).join(' · ');
+      const shown = {...record, name: placeDisplayName(record)};
+      name.textContent = shown.name;
+      const hint = !record.detail || counts.get(`${record.type}/${record.name}`) > 1 ? distanceLabel(center, record) : '';
+      detail.textContent = [labels[record.type], record.detail, hint].filter(Boolean).join(' · ');
       button.append(name, detail);
-      button.addEventListener('click', () => onSelect(record));
+      button.addEventListener('click', () => onSelect(shown));
       row.append(button);
       return row;
     }));
@@ -176,8 +197,9 @@ export function connectPlaceSearch({panel, input, results, status, search, getCe
     request = controller;
     timer = setTimeout(async () => {
       try {
-        const found = await search(query, getCenter(), controller.signal);
-        if (!controller.signal.aborted) show(found.results, found.incomplete);
+        const center = getCenter();
+        const found = await search(query, center, controller.signal);
+        if (!controller.signal.aborted) show(found.results, found.incomplete, center);
       } catch {
         if (!controller.signal.aborted) show([], true);
       }

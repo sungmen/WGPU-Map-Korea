@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {gzipSync} from 'node:zlib';
-import {createPlaceSearch, rankPlaceResults, searchBucket, searchWords} from '../dist/beta_3/place-search.js';
+import {createPlaceSearch, distanceLabel, placeDisplayName, rankPlaceResults, searchBucket, searchWords} from '../dist/beta_3/place-search.js';
 
 const center = {lng: 126.978, lat: 37.566};
 const signal = () => new AbortController().signal;
@@ -113,4 +113,20 @@ test('keeps matches from an available shard when the other shard fails and retri
   assert.deepEqual(new Set(full.results.map(row => row.id)), new Set(['way/42', 'way/43']));
   assert.equal(full.incomplete, false);
   assert.deepEqual(requests.slice(3), [failedUrl]);
+});
+
+test('station results read with the 역 suffix, before any parenthesized name', () => {
+  assert.equal(placeDisplayName({type: 'station', name: '강남'}), '강남역');
+  assert.equal(placeDisplayName({type: 'station', name: '회현(남대문시장)'}), '회현역(남대문시장)');
+  assert.equal(placeDisplayName({type: 'station', name: '서울역'}), '서울역');
+  assert.equal(placeDisplayName({type: 'building', name: '강남'}), '강남');
+});
+
+test('results without an address show their distance from the map center', () => {
+  const center = {lng: 127.0276, lat: 37.4979};
+  assert.equal(distanceLabel(center, {lng: 127.0276, lat: 37.4979}), '화면 중심에서 10m');
+  assert.equal(distanceLabel(center, {lng: 127.0276, lat: 37.5024}), '화면 중심에서 500m');
+  assert.equal(distanceLabel(center, {lng: 127.0276, lat: 37.5429}), '화면 중심에서 5.0km');
+  assert.equal(distanceLabel(center, {lng: 129.0756, lat: 35.1796}), '화면 중심에서 316km');
+  assert.equal(distanceLabel(null, {lng: 0, lat: 0}), '');
 });

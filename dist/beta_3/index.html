@@ -5,12 +5,12 @@
   <meta name="theme-color" content="#fdfdfc">
   <title>대한민국 입체지도</title>
   <link rel="stylesheet" href="../vendor/maplibre-gl.css">
-  <link rel="stylesheet" href="./style.css?v=webgpu-fallback-2">
+  <link rel="stylesheet" href="./style.css?v=mobile-touch-4">
   <link rel="stylesheet" href="./metro.css?v=metro-static">
   <!-- Fetch every startup module at once instead of one import level at a
        time, main.js first. tests/module-preload.test.js keeps this list equal
        to main.js and its static import graph. -->
-  <link rel="modulepreload" href="./main.js?v=webgpu-fallback">
+  <link rel="modulepreload" href="./main.js?v=mobile-touch-3">
   <link rel="modulepreload" href="./deployment.js?v=gunpo-light">
   <link rel="modulepreload" href="../vendor/maplibre-gl.mjs">
   <link rel="modulepreload" href="../sky.js">
@@ -22,7 +22,7 @@
   <link rel="modulepreload" href="./camera-frame.js?v=rest-plan">
   <link rel="modulepreload" href="./startup.js?v=gis-osm">
   <link rel="modulepreload" href="./control-sync.js?v=terrain-elevation">
-  <link rel="modulepreload" href="./place-search.js?v=search-dedup">
+  <link rel="modulepreload" href="./place-search.js?v=search-labels">
   <link rel="modulepreload" href="./map-view-link.js">
   <link rel="modulepreload" href="./feature-details.js?v=registered-height">
   <link rel="modulepreload" href="./measurement.js?v=urban-terrain">
@@ -239,6 +239,6 @@
       <button id="webgpu-fallback-close" type="button">닫기</button>
     </div>
   </aside>
-  <script type="module" src="./main.js?v=webgpu-fallback"></script>
+  <script type="module" src="./main.js?v=mobile-touch-3"></script>
 </body>
 </html>
