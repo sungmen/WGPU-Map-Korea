@@ -16,8 +16,6 @@
 
 `<배포 주소>`는 GitHub Pages 게시 후 `https://<계정>.github.io/<저장소>`로 바꾼다. 3D는 WebGPU를 지원하는 브라우저(Chrome·Edge 113 이상, Safari 26 이상, Windows Firefox 141 이상)에서 보인다. 지원하지 않는 브라우저에서는 배경지도, 위치 검색, 도시철도 호선을 그대로 쓰고 3D 대신 안내와 데모 영상 링크를 보여 준다.
 
-만든 과정, 기술적 결정 3가지와 AI 도구를 쓴 방식은 [만든 과정](docs/making-of.md)에 정리했다.
-
 ## 무엇을 만들었나
 
 - **전국 3D 건물과 지형:** OSM 건물 외곽선 약 140만 개를 높이 태그·층수로 세우고, Copernicus GLO-30 DSM에서 추정한 지면 위에 올린다.
@@ -61,19 +59,6 @@ flowchart LR
 - 서울 도심에서 8초 동안 360도 회전(새 타일을 받으면서 7,672개 건물 표시): `requestAnimationFrame` 60 fps, 앱이 잰 이동 중 프레임 간격 p95 29.8 ms(가장 느린 5% 프레임이 약 34 fps), 렌더 제출 CPU p95 0.2 ms, GPU 형상 43 MiB / 예산 96 MiB.
 - 같은 출처 전송량에는 WASM(1.3 MB)과 MapLibre가 들어 있다. 배경지도 타일은 OpenStreetMap 타일 서버에서 받으므로 이 표에 들어 있지 않다.
 - 수치는 앱의 **레이어 → 표시 설정** 패널에 표시되는 계측값(`dist/beta_3/performance.js`)과 브라우저 Resource Timing으로 얻었다.
-
-## 개발 문서
-
-국내 지형·건물을 웹에서 탐색하는 지도다. 전국 도시철도는 OSM 자료를 별도로 패키징해 함께 표시할 수 있다. 배경은 MapLibre, 입체 형상은 Rust/wgpu와 WebAssembly로 그린다. 루트 주소는 `/beta_3/`로 이동한다.
-
-국내 지형·건물을 웹에서 탐색하는 지도다. 전국 도시철도는 OSM 자료를 별도로 패키징해 함께 표시할 수 있다. 배경은 MapLibre, 입체 형상은 Rust/wgpu와 WebAssembly로 그린다. 루트 주소는 `/beta_3/`로 이동한다.
-
-지형은 Copernicus GLO-30 DSM에서 추정한 지면이다. 전국 상세판의 건물 1,360,400개는 2026-10-09 OpenStreetMap 스냅샷의 외곽선·안뜰을 사용한다. 화면에 맞는 타일만 불러와 카메라에 따라 지붕과 입체 형상을 고른다. 높이는 OSM 높이 태그와 층수×3m를 우선 사용한다. 두 정보가 모두 없으면 지도 외곽선을 유지하고 아파트는 50m, 빌라·연립과 일반 건물은 12m 높이의 모형으로 그린다. 선택창에는 실제 높이와 크기를 “데이터 없음”으로 표시하고 지도 외곽선 면적을 안내한다. 서울 지하철의 높이는 역 심도와 지면을 바탕으로 연결한 근사값이다.
-
-- [전국 외곽선 및 데이터 계약](docs/notes/KOREA_FOOTPRINT_IMPLEMENTATION.md)
-- [데이터 생성·검증](tools/data-prep/README.md)
-- [전국 지도 검증과 측정 환경](docs/notes/KOREA_CODE_REVIEW.md)
-- [기준 지역·서울 이전 버전 설명](docs/notes/BETA_2.md)
 
 ## 로컬 실행
 
@@ -262,8 +247,6 @@ bash scripts/export-public.sh ../WGpuMap-public-new "<이름>" "<ID>+<계정>@us
 - 두 브랜치의 커밋은 지정한 이름과 GitHub noreply 주소만 쓴다. 홈 디렉터리 경로나 이 저장소의 git 이메일이 나오면 중단한다.
 
 GitHub에 빈 저장소를 만들고 `main`과 `site`를 push한 뒤 **Settings → Pages → Source**를 **GitHub Actions**로 바꾼다. [Pages 워크플로](.github/workflows/pages.yml)는 `main`에 push하거나 직접 실행하면 `npm test`를 통과한 뒤 `site` 브랜치를 게시한다. 사이트만 바꿀 때는 `site`를 push하고 워크플로를 직접 실행한다. 게시 주소가 정해지면 README 첫 화면 표의 `<배포 주소>`를 바꾼다.
-
-개발 기록 문서는 [docs/notes](docs/notes)에 있다.
 
 ## 라이선스
 

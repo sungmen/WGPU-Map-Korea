@@ -35,7 +35,7 @@ venv/
 .vscode/
 *.swp
 
-# AI 도구 대화 기록·캐시·로컬 설정 (저장소 규칙 AGENTS.md는 추적)
+# AI 도구 대화 기록·캐시·로컬 설정
 .claude/
 CLAUDE.local.md
 .codex/
@@ -53,3 +53,9 @@ rollout-*.jsonl
 .history/
 .playwright-mcp/
 .mcp.json
+
+# 개인용 개발 과정 기록 (공개하지 않음)
+/AGENTS.md
+/docs/notes/
+/docs/making-of.md
+/reports/
