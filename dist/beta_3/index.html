@@ -5,12 +5,12 @@
   <meta name="theme-color" content="#fdfdfc">
   <title>대한민국 입체지도</title>
   <link rel="stylesheet" href="../vendor/maplibre-gl.css">
-  <link rel="stylesheet" href="./style.css?v=map-tools">
+  <link rel="stylesheet" href="./style.css?v=webgpu-fallback-2">
   <link rel="stylesheet" href="./metro.css?v=metro-static">
   <!-- Fetch every startup module at once instead of one import level at a
        time, main.js first. tests/module-preload.test.js keeps this list equal
        to main.js and its static import graph. -->
-  <link rel="modulepreload" href="./main.js?v=exact-yield">
+  <link rel="modulepreload" href="./main.js?v=webgpu-fallback">
   <link rel="modulepreload" href="./deployment.js?v=gunpo-light">
   <link rel="modulepreload" href="../vendor/maplibre-gl.mjs">
   <link rel="modulepreload" href="../sky.js">
@@ -30,6 +30,7 @@
   <link rel="modulepreload" href="./directions.js?v=cancel-stale">
   <link rel="modulepreload" href="./favorites.js">
   <link rel="modulepreload" href="./metro-overlay.js?v=map-tools">
+  <link rel="modulepreload" href="./webgpu-support.js">
   <link rel="modulepreload" href="./data-cache.js?v=cache-keep">
   <link rel="modulepreload" href="./estimated-buildings.js?v=building-estimates">
   <link rel="modulepreload" href="./measurement-ground.js?v=urban-terrain">
@@ -229,6 +230,15 @@
     </div>
   </details>
   <div id="message" role="status" hidden></div>
-  <script type="module" src="./main.js?v=exact-yield"></script>
+  <aside id="webgpu-fallback" class="webgpu-fallback" aria-labelledby="webgpu-fallback-title" hidden>
+    <h2 id="webgpu-fallback-title">3D는 WebGPU 지원 브라우저에서 보입니다</h2>
+    <p>이 브라우저에서는 WebGPU를 쓸 수 없어 3D 건물과 지형을 그리지 않습니다. 배경지도, 위치 검색, 도시철도 호선은 그대로 사용할 수 있습니다.</p>
+    <p class="webgpu-fallback-browsers">지원 브라우저: Chrome·Edge 113 이상, Safari 26 이상, Windows의 Firefox 141 이상</p>
+    <div class="webgpu-fallback-actions">
+      <a href="../media/korea-3d-demo.mp4" target="_blank" rel="noopener">3D 데모 영상 보기</a>
+      <button id="webgpu-fallback-close" type="button">닫기</button>
+    </div>
+  </aside>
+  <script type="module" src="./main.js?v=webgpu-fallback"></script>
 </body>
 </html>

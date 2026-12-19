@@ -1259,6 +1259,75 @@ select {
   outline-offset: 0;
 }
 
+.webgpu-fallback {
+  position: absolute;
+  z-index: 5;
+  bottom: calc(var(--map-attribution-clearance) + 56px);
+  left: 50%;
+  width: min(440px, calc(100vw - 2 * var(--map-gutter)));
+  padding: 14px 16px;
+  transform: translateX(-50%);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+  box-shadow: 0 4px 16px #15232c2e;
+  color: var(--ink);
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+.webgpu-fallback[hidden] {
+  display: none;
+}
+
+.webgpu-fallback h2 {
+  margin: 0 0 6px;
+  font-size: 16px;
+}
+
+.webgpu-fallback p {
+  margin: 0 0 6px;
+}
+
+.webgpu-fallback-browsers {
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.webgpu-fallback-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.webgpu-fallback-actions a,
+.webgpu-fallback-actions button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  padding: 0 16px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--soft);
+  color: var(--ink);
+  font: inherit;
+  font-weight: 600;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.webgpu-fallback-actions a {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: white;
+}
+
+.webgpu-fallback-actions :focus-visible {
+  outline: 3px solid #2f7bd6;
+  outline-offset: 2px;
+}
+
 @media (max-width: 600px) {
   :root {
     --toolbar-height: 85px;
@@ -1318,6 +1387,13 @@ select {
     width: auto;
     max-width: 360px;
     max-height: min(52dvh, calc(100dvh - var(--map-panel-top) - 82px));
+  }
+
+  /* The bottom edge holds the zoom and location buttons on a phone. */
+  .webgpu-fallback {
+    top: var(--map-panel-top);
+    bottom: auto;
+    font-size: 13px;
   }
 }
 

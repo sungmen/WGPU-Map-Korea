@@ -17,6 +17,7 @@ import {createMetroNetworkLoader} from './metro-network.js';
 import {connectDirections,routingBase} from './directions.js?v=cancel-stale';
 import {connectFavorites} from './favorites.js';
 import {installMetroOverlay} from './metro-overlay.js?v=map-tools';
+import {WebGpuUnsupportedError,detectWebGpu,isWebGpuUnsupported} from './webgpu-support.js';
 const $=s=>document.querySelector(s),scope=new AbortController(),listen=(target,type,fn)=>target.addEventListener(type,fn,{signal:scope.signal});
 const PLACES={
   korea:{center:[127.6,35.95],zoom:7.2,pitch:40,bearing:0},
@@ -212,11 +213,15 @@ async function loadData(restart=false){
     .finally(()=>{if(loadController===controller){loadController=null;loadPromise=null;updateStatus();}});return loadPromise;
 }
 const lifecycle=createRendererLifecycle({
-  async create(){if(!navigator.gpu)throw new Error('이 브라우저에서 WebGPU를 사용할 수 없습니다.');await ensureWasm();resize();return module.MapRenderer.create(canvas);},
+  async create(){const support=await detectWebGpu();if(!support.supported)throw new WebGpuUnsupportedError(support.reason);await ensureWasm();resize();return module.MapRenderer.create(canvas);},
   install(next){renderer=next;next.set_sample_count(QUALITY_PRESETS[quality].samples);resize();stream?.install(next);},
   dispose(old){stream?.forget(old);try{old.dispose();}finally{if(renderer===old)renderer=null;old.free();}},
-  onState(state,error){if(closed)return;canvas.hidden=state!=='ready';$('#restart').disabled=state==='recovering';if(state==='ready'){renderMisses=0;map.triggerRepaint();scheduleStreams();}if(state==='failed'){notice('3D 표시를 초기화하지 못했습니다. 표시 설정에서 다시 초기화해 주세요.');console.error(error);}syncTerrainDrape();updateStatus();}
+  onState(state,error){if(closed)return;canvas.hidden=state!=='ready';$('#restart').disabled=state==='recovering';if(state==='ready'){renderMisses=0;map.triggerRepaint();scheduleStreams();}if(state==='failed'){if(isWebGpuUnsupported(error))showWebGpuFallback();else{notice('3D 표시를 초기화하지 못했습니다. 표시 설정에서 다시 초기화해 주세요.');console.error(error);}}syncTerrainDrape();updateStatus();}
 });
+// Without WebGPU the basemap, search and metro tools still work; say so once
+// and hide the reinitialize button that cannot help in this browser.
+function showWebGpuFallback(){const panel=$('#webgpu-fallback');$('#restart').hidden=true;if(panel.dataset.dismissed)return;panel.hidden=false;}
+listen($('#webgpu-fallback-close'),'click',()=>{const panel=$('#webgpu-fallback');panel.hidden=true;panel.dataset.dismissed='true';});
 const settingsPanel=$('#settings'),diagnostics=$('#diagnostics');
 const statusText=$('#status'),streamState=$('#stream-state'),streamDetail=$('#stream-detail');
 const gpuStats=$('#gpu-stats'),performanceStats=$('#performance-stats'),streamDiagnostics=$('#stream-diagnostics');
@@ -225,11 +230,11 @@ function updateText(element,value){if(element.textContent!==value)element.textCo
 function updateStatus(){
   if(closed)return;
   const stats=stream?.stats,plan=stats?.plan,pending=stats?.pending??0;
-  const rendererFailed=lifecycle.state==='failed';
+  const rendererFailed=lifecycle.state==='failed',unsupported=rendererFailed&&isWebGpuUnsupported(lifecycle.error);
   const roof=stats?.overviewCount??0,detail=stats?.detailCount??0;
   const blocked=Object.values(plan?.blocked??{});
-  updateText(statusText,dataError?'전국 자료 연결 확인 필요':rendererFailed?'배경지도 사용 가능 · 3D 복원 필요':manifest?'대한민국 · 지형과 건물 · 화면별 자료 불러오기':'전국 지도 · 3D 준비 중');
-  updateText(streamState,dataError?'지도 데이터 연결 확인':rendererFailed?'3D 복원 필요':
+  updateText(statusText,unsupported?'배경지도만 표시 · 이 브라우저는 WebGPU 미지원':dataError?'전국 자료 연결 확인 필요':rendererFailed?'배경지도 사용 가능 · 3D 복원 필요':manifest?'대한민국 · 지형과 건물 · 화면별 자료 불러오기':'전국 지도 · 3D 준비 중');
+  updateText(streamState,unsupported?'3D 표시 안 함 (WebGPU 미지원)':dataError?'지도 데이터 연결 확인':rendererFailed?'3D 복원 필요':
     blocked.some(reason=>reason.startsWith('failed'))?(stats.retrying?'일부 타일 자동 재시도 중':'일부 타일 재시도 필요'):pending||!manifest?'지도 데이터 불러오는 중':
     blocked.includes('budget')?'넓은 지역의 형상 유지 중':'지도 표시 중');
   const counts=`타일 ${plan?.renderNodes.length??0}개 · 건물 ${(roof+detail).toLocaleString()}개 · 요청 ${pending}개`;
