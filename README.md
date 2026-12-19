@@ -1,4 +1,68 @@
-# 대한민국 입체지도 · beta_3
+# 대한민국 입체지도 · Korea 3D Map
+
+**A browser map that draws all of South Korea in 3D: about 1.4 million buildings and 30 m terrain, rendered by a custom Rust/wgpu engine compiled to WebAssembly.**
+**OpenStreetMap and Copernicus open data are processed offline into static tiles, so the whole site runs on GitHub Pages with no backend.**
+**MapLibre GL draws the basemap and owns the camera; the WebGPU layer streams only the tiles the camera needs and picks a level of detail per tile.**
+
+![서울 도심 3D 회전 데모](docs/media/korea-3d-demo.gif)
+
+| 바로 보기 | 주소 |
+|---|---|
+| 서울 도심 3D | `<배포 주소>/beta_3/?place=seoul` |
+| 기준역 주변 | `<배포 주소>/beta_3/?place=local` |
+| 전국 | `<배포 주소>/beta_3/` |
+| WebGPU 미지원 안내 화면 | `<배포 주소>/beta_3/?webgpu=off` |
+| 데모 영상(10초, MP4) | [dist/media/korea-3d-demo.mp4](dist/media/korea-3d-demo.mp4) |
+
+`<배포 주소>`는 GitHub Pages 게시 후 `https://<계정>.github.io/<저장소>`로 바꾼다. 3D는 WebGPU를 지원하는 브라우저(Chrome·Edge 113 이상, Safari 26 이상, Windows Firefox 141 이상)에서 보인다. 지원하지 않는 브라우저에서는 배경지도, 위치 검색, 도시철도 호선을 그대로 쓰고 3D 대신 안내와 데모 영상 링크를 보여 준다.
+
+## 무엇을 만들었나
+
+- **전국 3D 건물과 지형:** OSM 건물 외곽선 약 140만 개를 높이 태그·층수로 세우고, Copernicus GLO-30 DSM에서 추정한 지면 위에 올린다.
+- **화면 단위 스트리밍:** 카메라에 걸린 타일만 받아서, 멀리는 지붕만, 가까이는 입체 형상을 그린다. 선택·LOD·메모리 예산은 Rust가 결정한다.
+- **지도 도구:** 장소·역·도로명 검색, 즐겨찾기, 레이어(지형·건물·경사), 전국 도시철도 36개 호선, 공유 링크, 거리·고도 측정.
+- **정적 배포:** 자료 가공부터 무결성 검사까지 스크립트로 만들고, 결과물 `out/`(약 175 MB, 파일 1만 4천여 개)을 그대로 GitHub Pages에 올린다.
+
+## 구조
+
+```mermaid
+flowchart LR
+  subgraph offline["오프라인 자료 가공"]
+    osm["OSM 대한민국 추출본<br/>(Geofabrik PBF)"] --> prep["tools/data-prep<br/>Rust CLI"]
+    dem["Copernicus GLO-30 DSM"] --> prep
+    prep --> tiles["건물 외곽선 청크 · 지형 격자<br/>manifest · 검색 색인"]
+    tiles --> pkg["scripts/package-national.py<br/>크기·SHA-256·형상 수 검증"]
+  end
+  pkg --> out["out/ 정적 사이트"] --> pages["GitHub Pages"]
+  subgraph browser["브라우저"]
+    ml["MapLibre GL<br/>배경지도 · 카메라"] --> js["main.js · stream.js<br/>UI · 타일 요청 스케줄"]
+    js --> wasm["Rust → WebAssembly<br/>LOD · 선택 · 자원 예산"]
+    wasm --> gpu["wgpu → WebGPU<br/>건물·지형 렌더링"]
+  end
+  pages --> ml
+  pages --> js
+```
+
+## 측정값
+
+2026-12-19, Apple M4 · 16 GB, headless Chrome(WebGPU), 1280×800, 새 프로필(캐시 없음), 로컬 정적 서버(`out/`). 네트워크 지연이 없는 조건이라 실제 공개 주소에서는 시간과 전송 시간이 더 걸린다.
+
+| 항목 | 전국 화면 | 서울 도심(`?place=seoul`) |
+|---|---|---|
+| 첫 화면 그리기(FCP) | 0.06초 | 0.07초 |
+| 모든 타일 표시 완료 | 0.26초 | 0.77초 |
+| 표시 건물 수 | 1,084개(지붕) | 5,506개(입체 5,503) |
+| 같은 출처 전송량 | 6.4 MB(57개 요청) | 6.9 MB(104개 요청) |
+| └ 그중 3D 자료 | 3.1 MB | 3.6 MB |
+| 렌더 제출 CPU p95 | 0.7 ms | 0.3 ms |
+
+- 서울 도심에서 8초 동안 360도 회전(새 타일을 받으면서 7,672개 건물 표시): `requestAnimationFrame` 60 fps, 앱이 잰 이동 중 프레임 간격 p95 29.8 ms(가장 느린 5% 프레임이 약 34 fps), 렌더 제출 CPU p95 0.2 ms, GPU 형상 43 MiB / 예산 96 MiB.
+- 같은 출처 전송량에는 WASM(1.3 MB)과 MapLibre가 들어 있다. 배경지도 타일은 OpenStreetMap 타일 서버에서 받으므로 이 표에 들어 있지 않다.
+- 수치는 앱의 **레이어 → 표시 설정** 패널에 표시되는 계측값(`dist/beta_3/performance.js`)과 브라우저 Resource Timing으로 얻었다.
+
+## 개발 문서
+
+국내 지형·건물을 웹에서 탐색하는 지도다. 전국 도시철도는 OSM 자료를 별도로 패키징해 함께 표시할 수 있다. 배경은 MapLibre, 입체 형상은 Rust/wgpu와 WebAssembly로 그린다. 루트 주소는 `/beta_3/`로 이동한다.
 
 국내 지형·건물을 웹에서 탐색하는 지도다. 전국 도시철도는 OSM 자료를 별도로 패키징해 함께 표시할 수 있다. 배경은 MapLibre, 입체 형상은 Rust/wgpu와 WebAssembly로 그린다. 루트 주소는 `/beta_3/`로 이동한다.
 
