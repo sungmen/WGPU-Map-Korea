@@ -52,17 +52,19 @@ git -C "$dest" add -A
 git -C "$dest" commit -q -m "chore(site): 정적 사이트 게시본" -m "개발 저장소 ${source_commit}에서 패키징한 out/"
 git -C "$dest" checkout -q main
 
-# Personal-information check over both branches, binary files included.
+# Personal-information check over both branches, binary files included. This
+# script names the patterns it looks for, so it is left out of the scan.
 leaks=0
+scan=(main site -- . ':!scripts/export-public.sh')
 for pattern in "/Users/" "/home/" "$HOME"; do
-  if git -C "$dest" grep -q -a -F -e "$pattern" main site -- 2>/dev/null; then
+  if git -C "$dest" grep -q -a -F -e "$pattern" "${scan[@]}" 2>/dev/null; then
     echo "Found \"$pattern\" in:" >&2
-    git -C "$dest" grep -l -a -F -e "$pattern" main site -- >&2
+    git -C "$dest" grep -l -a -F -e "$pattern" "${scan[@]}" >&2
     leaks=1
   fi
 done
 own_email=$(git -C "$root" config user.email || true)
-if [[ -n $own_email ]] && git -C "$dest" grep -q -a -F -e "$own_email" main site --; then
+if [[ -n $own_email ]] && git -C "$dest" grep -q -a -F -e "$own_email" "${scan[@]}"; then
   echo "This checkout's git email appears in the export." >&2
   leaks=1
 fi
