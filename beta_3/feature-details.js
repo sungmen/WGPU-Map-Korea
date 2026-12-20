@@ -12,14 +12,12 @@ export function buildingDetails(building) {
   let heightSource = missing;
   if (building.source === 'OSM height') heightSource = 'OSM 높이 태그';
   if (building.source === 'building:levels') heightSource = '층수 × 3m 추정';
-  if (building.source === 'vworld-building-register') heightSource = '국토교통부 GIS건물통합정보 등록 높이';
   const height = heightSource !== missing && positiveNumber(building.height)
     ? numberFormat.format(building.height) + ' m' : missing;
   const levels = positiveNumber(building.levels) ? numberFormat.format(building.levels) + '층' : missing;
   const area = positiveNumber(building.areaMeters2) ? numberFormat.format(building.areaMeters2) + ' m²' : missing;
-  const gis = typeof building.globalId === 'string' && building.globalId.startsWith('gis/');
   const fields = [
-    {key: 'id', label: gis ? 'GIS 도형 ID' : 'OSM ID', value: typeof building.globalId === 'string' && building.globalId ? building.globalId : missing,
+    {key: 'id', label: 'OSM ID', value: typeof building.globalId === 'string' && building.globalId ? building.globalId : missing,
       href: osmElementHref(building.globalId)},
     {key: 'height', label: '높이', value: height},
     {key: 'height-source', label: '높이 근거', value: height === missing ? missing : heightSource},

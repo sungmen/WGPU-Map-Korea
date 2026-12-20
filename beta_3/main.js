@@ -7,16 +7,16 @@ import {createNationalStream,DEFAULT_TERRAIN_OPACITY} from './stream.js?v=cache-
 import {fetchPage,loadApartmentIds} from './resources.js?v=retry-limits';
 import {createNationalMetrics} from './performance.js';
 import {createFrameCamera,createPlanScheduler} from './camera-frame.js?v=rest-plan';
-import {connectNationalStartup,createReadyFrameHandler,disposeNationalDataset,prepareNationalDataset} from './startup.js?v=gis-osm';
+import {connectNationalStartup,createReadyFrameHandler,disposeNationalDataset,prepareNationalDataset} from './startup.js?v=osm-only';
 import {createMapControlSync,mapLayerIds,syncTerrainLegends} from './control-sync.js?v=terrain-elevation';
 import {connectPlaceSearch,createPlaceSearch} from './place-search.js?v=search-labels';
 import {MAP_VIEW_LIMITS,createMapClickMode,inMapBounds,makeViewLink,readViewLink} from './map-view-link.js';
-import {buildingDetails,createDetailList} from './feature-details.js?v=registered-height';
+import {buildingDetails,createDetailList} from './feature-details.js?v=osm-only';
 import {connectMeasurement} from './measurement.js?v=urban-terrain';
 import {createMetroNetworkLoader} from './metro-network.js';
 import {connectDirections,routingBase} from './directions.js?v=cancel-stale';
 import {connectFavorites} from './favorites.js';
-import {installMetroOverlay} from './metro-overlay.js?v=map-tools';
+import {installMetroOverlay} from './metro-overlay.js?v=osm-only';
 import {WebGpuUnsupportedError,detectWebGpu,isWebGpuUnsupported} from './webgpu-support.js';
 const $=s=>document.querySelector(s),scope=new AbortController(),listen=(target,type,fn)=>target.addEventListener(type,fn,{signal:scope.signal});
 const PLACES={

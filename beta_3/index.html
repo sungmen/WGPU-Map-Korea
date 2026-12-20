@@ -10,7 +10,7 @@
   <!-- Fetch every startup module at once instead of one import level at a
        time, main.js first. tests/module-preload.test.js keeps this list equal
        to main.js and its static import graph. -->
-  <link rel="modulepreload" href="./main.js?v=place-cleanup">
+  <link rel="modulepreload" href="./main.js?v=osm-only">
   <link rel="modulepreload" href="./deployment.js?v=gunpo-light">
   <link rel="modulepreload" href="../vendor/maplibre-gl.mjs">
   <link rel="modulepreload" href="../sky.js">
@@ -20,16 +20,16 @@
   <link rel="modulepreload" href="./resources.js?v=retry-limits">
   <link rel="modulepreload" href="./performance.js">
   <link rel="modulepreload" href="./camera-frame.js?v=rest-plan">
-  <link rel="modulepreload" href="./startup.js?v=gis-osm">
+  <link rel="modulepreload" href="./startup.js?v=osm-only">
   <link rel="modulepreload" href="./control-sync.js?v=terrain-elevation">
   <link rel="modulepreload" href="./place-search.js?v=search-labels">
   <link rel="modulepreload" href="./map-view-link.js">
-  <link rel="modulepreload" href="./feature-details.js?v=registered-height">
+  <link rel="modulepreload" href="./feature-details.js?v=osm-only">
   <link rel="modulepreload" href="./measurement.js?v=urban-terrain">
   <link rel="modulepreload" href="./metro-network.js">
   <link rel="modulepreload" href="./directions.js?v=cancel-stale">
   <link rel="modulepreload" href="./favorites.js">
-  <link rel="modulepreload" href="./metro-overlay.js?v=map-tools">
+  <link rel="modulepreload" href="./metro-overlay.js?v=osm-only">
   <link rel="modulepreload" href="./webgpu-support.js">
   <link rel="modulepreload" href="./data-cache.js?v=cache-keep">
   <link rel="modulepreload" href="./estimated-buildings.js?v=building-estimates">
@@ -238,6 +238,6 @@
       <button id="webgpu-fallback-close" type="button">닫기</button>
     </div>
   </aside>
-  <script type="module" src="./main.js?v=place-cleanup"></script>
+  <script type="module" src="./main.js?v=osm-only"></script>
 </body>
 </html>

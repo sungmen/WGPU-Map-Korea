@@ -1,4 +1,4 @@
-import {createDetailList, osmElementHref} from './feature-details.js?v=registered-height';
+import {createDetailList, osmElementHref} from './feature-details.js?v=osm-only';
 
 const source = 'local-national-metro';
 const railLayers = ['metro-outline', 'metro-line', 'metro-station'];
