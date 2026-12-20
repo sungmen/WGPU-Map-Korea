@@ -1,0 +1,394 @@
+.metro-picker,
+.metro-legend {
+  --metro-ink: var(--ink, #152539);
+  --metro-muted: var(--muted, #506476);
+  --metro-accent: var(--accent, #204f81);
+  --metro-surface: var(--surface, #fff);
+  --metro-border: var(--line, #dce5ec);
+  --metro-control: #f6f8f8;
+  --metro-hover: #edf4f7;
+  --metro-selected: #e8f1f5;
+  --metro-active-border: #a7c0d0;
+  --metro-gutter: var(--map-gutter, 12px);
+}
+
+.toolbar-actions .metro-trigger[aria-expanded="true"] {
+  border-color: #bed7da;
+  background: var(--selected, #e1eef0);
+  color: var(--teal, #18565c);
+}
+
+.metro-picker {
+  --metro-top: var(--map-panel-top, calc(var(--toolbar-height, 52px) + 7px));
+  --metro-clearance: max(calc(var(--map-attribution-clearance, 40px) + var(--metro-gutter)),
+                         calc(env(safe-area-inset-bottom, 0px) + 40px));
+  position: fixed;
+  inset: var(--metro-top) var(--metro-gutter) auto auto;
+  width: min(356px, calc(100vw - 2 * var(--metro-gutter)));
+  max-height: min(500px, calc(100dvh - var(--metro-top) - var(--metro-clearance)));
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--metro-border);
+  border-radius: 12px;
+  background: var(--metro-surface);
+  box-shadow: var(--shadow, 0 8px 24px rgb(21 37 57 / 16%));
+  color: var(--metro-ink);
+  font-size: 13px;
+}
+
+.metro-picker:popover-open {
+  display: flex;
+  flex-direction: column;
+}
+
+.metro-legend {
+  position: absolute;
+  z-index: 4;
+  bottom: calc(var(--map-attribution-clearance, 40px) + 22px);
+  left: var(--metro-gutter);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  width: max-content;
+  max-width: min(370px, calc(100vw - 2 * var(--metro-gutter) - 62px));
+  margin: 0;
+  padding: 5px 8px;
+  border: 1px solid var(--metro-border);
+  border-radius: 7px;
+  background: var(--metro-surface);
+  color: var(--metro-ink);
+  box-shadow: var(--shadow, 0 2px 6px rgb(21 37 57 / 9%));
+  list-style: none;
+  font-size: 11px;
+  font-weight: 650;
+  pointer-events: none;
+}
+
+.metro-legend[hidden] {
+  display: none;
+}
+
+.metro-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+}
+
+.metro-legend-swatch {
+  flex: none;
+  width: 14px;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--line-color);
+}
+
+.metro-station-labels {
+  position: absolute;
+  z-index: 3;
+  inset: 0;
+  overflow: hidden;
+  color: #172a36;
+  font: 700 12px/18px system-ui, sans-serif;
+  pointer-events: none;
+}
+
+.metro-station-label {
+  position: absolute;
+  top: 0;
+  left: 0;
+  height: 20px;
+  padding: 0 4px;
+  overflow: hidden;
+  border: 1px solid #243b4e44;
+  border-radius: 4px;
+  background: #fffffff3;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.metro-station-popup {
+  z-index: 4;
+}
+
+.metro-station-detail {
+  min-width: min(165px, calc(100vw - 64px));
+  color: var(--ink, #152539);
+  font: 12px/1.45 system-ui, sans-serif;
+  overflow-wrap: anywhere;
+}
+
+.metro-station-detail > strong {
+  display: block;
+  padding-inline-end: 18px;
+  font-size: 14px;
+}
+
+.metro-station-routes {
+  display: grid;
+  gap: 4px;
+  margin: 7px 0 0;
+  padding: 7px 0 0;
+  border-top: 1px solid var(--line, #dce5ec);
+  list-style: none;
+}
+
+.metro-station-route {
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+}
+
+.metro-station-route-swatch {
+  flex: none;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--line-color);
+}
+
+.metro-station-route small {
+  display: block;
+  color: var(--muted, #506476);
+}
+
+.metro-picker-header {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 12px 12px 15px;
+  border-bottom: 1px solid var(--metro-border);
+}
+
+.metro-picker-header h2 {
+  font-size: 17px;
+  line-height: 1.27;
+}
+
+.metro-picker-count {
+  display: block;
+  margin-top: 2px;
+  color: var(--metro-muted);
+  font-size: 11px;
+}
+
+.metro-picker-close {
+  flex: none;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border: 1px solid var(--metro-border);
+  border-radius: 7px;
+  background: var(--metro-control);
+  color: var(--metro-ink);
+  font-size: 20px;
+  line-height: 1;
+}
+
+.metro-picker-close:hover {
+  background: var(--metro-hover);
+}
+
+.metro-regions,
+.metro-actions {
+  display: flex;
+  flex: none;
+  gap: 5px;
+  padding-inline: 12px;
+}
+
+.metro-regions {
+  padding-top: 9px;
+  padding-bottom: 5px;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scrollbar-width: thin;
+}
+
+.metro-regions button,
+.metro-actions button {
+  flex: none;
+  min-height: 32px;
+  padding: 5px 8px;
+  border: 1px solid var(--metro-border);
+  border-radius: 7px;
+  background: var(--metro-control);
+  color: var(--metro-accent);
+  font-size: 12px;
+  font-weight: 650;
+  white-space: nowrap;
+}
+
+.metro-regions button:hover,
+.metro-actions button:not(:disabled):hover {
+  border-color: var(--metro-active-border);
+  background: var(--metro-hover);
+}
+
+.metro-regions button[aria-pressed="true"] {
+  border-color: var(--metro-accent);
+  background: var(--metro-accent);
+  color: #fff;
+}
+
+.metro-actions {
+  justify-content: flex-end;
+  padding-top: 2px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--metro-border);
+}
+
+.metro-actions button {
+  min-height: 29px;
+  background: var(--metro-surface);
+}
+
+.metro-actions button:disabled {
+  cursor: default;
+}
+
+.metro-lines {
+  min-height: 0;
+  padding: 0 12px 10px;
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+  scrollbar-width: thin;
+  scrollbar-gutter: stable;
+}
+
+.metro-line-group h3 {
+  margin: 10px 0 5px;
+  color: var(--metro-muted);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.metro-line-grid {
+  display: grid;
+  gap: 4px;
+}
+
+.metro-line-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 4px;
+}
+
+.metro-line-choice,
+.metro-line-only {
+  min-height: 37px;
+  padding: 6px 8px;
+  border: 1px solid var(--metro-border);
+  border-radius: 7px;
+  background: var(--metro-control);
+  color: var(--metro-ink);
+  line-height: 1.28;
+}
+
+.metro-line-choice {
+  display: grid;
+  grid-template-columns: 14px minmax(0, 1fr) 16px;
+  align-items: center;
+  gap: 8px;
+  text-align: left;
+}
+
+.metro-line-only {
+  min-width: 44px;
+  color: var(--metro-accent);
+  font-size: 12px;
+  font-weight: 650;
+  white-space: nowrap;
+}
+
+.metro-line-choice:hover,
+.metro-line-only:hover {
+  border-color: var(--metro-active-border);
+  background: var(--metro-hover);
+}
+
+.metro-line-choice[aria-pressed="true"] {
+  border-color: var(--metro-active-border);
+  background: var(--metro-selected);
+  color: var(--metro-ink);
+  font-weight: 650;
+}
+
+.metro-line-only[aria-current="true"] {
+  border-color: var(--metro-accent);
+  background: var(--metro-accent);
+  color: #fff;
+}
+
+.metro-line-swatch {
+  width: 14px;
+  height: 8px;
+  border: 1px solid #122a454d;
+  border-radius: 4px;
+  background: var(--line-color);
+}
+
+.metro-line-name {
+  overflow-wrap: anywhere;
+}
+
+.metro-line-mark {
+  justify-self: center;
+  color: var(--metro-accent);
+}
+
+.metro-line-choice[aria-pressed="false"] .metro-line-mark {
+  visibility: hidden;
+}
+
+.metro-line-choice[aria-pressed="true"] .metro-line-mark:empty::after {
+  display: block;
+  width: 8px;
+  height: 5px;
+  border: solid currentColor;
+  border-width: 0 0 2px 2px;
+  transform: translateY(-1px) rotate(-45deg);
+  content: "";
+}
+
+.metro-picker button:focus-visible {
+  outline: 2px solid var(--metro-accent);
+  outline-offset: -2px;
+}
+
+.metro-regions button[aria-pressed="true"]:focus-visible,
+.metro-line-only[aria-current="true"]:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: -4px;
+}
+
+.metro-error {
+  margin: 0;
+  padding: 10px 12px;
+  border-top: 1px solid #f0cdd1;
+  background: #fff1f2;
+  color: #8a2536;
+}
+
+.metro-retry {
+  align-self: start;
+  margin: 8px 12px;
+  border-color: var(--metro-border);
+  background: var(--metro-control);
+  color: var(--metro-accent);
+}
+
+@media (max-width: 600px) {
+  .metro-picker {
+    max-height: min(470px, calc(100dvh - var(--metro-top) - var(--metro-clearance)));
+  }
+
+  .metro-line-choice,
+  .metro-line-only {
+    min-height: 42px;
+  }
+}

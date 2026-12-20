@@ -1,0 +1,12 @@
+대한민국 OSM 장소 검색 데이터
+
+© OpenStreetMap. 원자료 제공 Geofabrik. 가공 검색 데이터는 ODbL 1.0으로 제공합니다.
+https://www.openstreetmap.org/copyright
+https://opendatacommons.org/licenses/odbl/1-0/
+https://download.geofabrik.de/asia/south-korea.html
+
+원본 추출본: south-korea-261009.osm.pbf (2026-10-09)
+원본 SHA-256: 70007aa979f8e362ca609fdc2d6302164c2f1379f11c8fc5fd39a7a2e79d3c17
+
+search/index.json에 전체 검색 파일의 상대 경로, 크기, SHA-256이 있습니다.
+건물명, 주소, 관심 장소와 좌표는 해당 OSM 스냅샷에 등록된 범위에서 제공합니다.

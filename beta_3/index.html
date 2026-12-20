@@ -1,0 +1,243 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#fdfdfc">
+  <title>대한민국 입체지도</title>
+  <link rel="stylesheet" href="../vendor/maplibre-gl.css">
+  <link rel="stylesheet" href="./style.css?v=mobile-touch-4">
+  <link rel="stylesheet" href="./metro.css?v=metro-static">
+  <!-- Fetch every startup module at once instead of one import level at a
+       time, main.js first. tests/module-preload.test.js keeps this list equal
+       to main.js and its static import graph. -->
+  <link rel="modulepreload" href="./main.js?v=place-cleanup">
+  <link rel="modulepreload" href="./deployment.js?v=gunpo-light">
+  <link rel="modulepreload" href="../vendor/maplibre-gl.mjs">
+  <link rel="modulepreload" href="../sky.js">
+  <link rel="modulepreload" href="../quality.js">
+  <link rel="modulepreload" href="../renderer-lifecycle.js">
+  <link rel="modulepreload" href="./stream.js?v=cache-keep">
+  <link rel="modulepreload" href="./resources.js?v=retry-limits">
+  <link rel="modulepreload" href="./performance.js">
+  <link rel="modulepreload" href="./camera-frame.js?v=rest-plan">
+  <link rel="modulepreload" href="./startup.js?v=gis-osm">
+  <link rel="modulepreload" href="./control-sync.js?v=terrain-elevation">
+  <link rel="modulepreload" href="./place-search.js?v=search-labels">
+  <link rel="modulepreload" href="./map-view-link.js">
+  <link rel="modulepreload" href="./feature-details.js?v=registered-height">
+  <link rel="modulepreload" href="./measurement.js?v=urban-terrain">
+  <link rel="modulepreload" href="./metro-network.js">
+  <link rel="modulepreload" href="./directions.js?v=cancel-stale">
+  <link rel="modulepreload" href="./favorites.js">
+  <link rel="modulepreload" href="./metro-overlay.js?v=map-tools">
+  <link rel="modulepreload" href="./webgpu-support.js">
+  <link rel="modulepreload" href="./data-cache.js?v=cache-keep">
+  <link rel="modulepreload" href="./estimated-buildings.js?v=building-estimates">
+  <link rel="modulepreload" href="./measurement-ground.js?v=urban-terrain">
+  <link rel="modulepreload" href="./terrain-data.js?v=urban-terrain">
+  <link rel="modulepreload" href="../pkg/korea_map.js?v=exact-yield">
+  <link rel="preload" href="../pkg/korea_map_bg.wasm?v=exact-yield" as="fetch" crossorigin>
+</head>
+<body>
+  <main id="map-shell" aria-label="대한민국 입체지도">
+    <div id="basemap"></div><canvas id="overlays" aria-hidden="true"></canvas>
+    <svg id="directions-line" aria-hidden="true" hidden><path class="directions-outline"></path><path class="directions-stroke"></path><g></g></svg>
+    <svg id="measure-route" aria-hidden="true" hidden><path class="measure-route-outline"></path><path class="measure-route-line"></path><g></g></svg>
+    <span id="measure-crosshair" aria-hidden="true" hidden></span>
+  </main>
+  <header class="topbar">
+    <h1>대한민국 입체지도</h1>
+    <button id="place-toggle" class="place-toggle" type="button" aria-expanded="false" aria-controls="region-picker" popovertarget="region-picker">
+      <strong id="place-name">위치 검색</strong><span class="place-chevron" aria-hidden="true"></span>
+    </button>
+    <div class="toolbar-controls">
+      <div class="toolbar-actions">
+        <button id="layers-toggle" type="button" aria-expanded="false" aria-controls="layer-controls" popovertarget="layer-controls">레이어</button>
+        <button id="metro-toggle" type="button" class="metro-trigger" popovertarget="metro-picker" aria-label="도시철도 호선 선택" aria-controls="metro-picker" aria-expanded="false" hidden>호선</button>
+        <button id="pin-toggle" type="button" aria-label="지도에 핀 놓기" aria-pressed="false">핀</button>
+        <button id="pin-clear" type="button" aria-label="지도 핀 지우기" title="핀 지우기" hidden>×</button>
+        <button id="share-toggle" type="button" aria-label="현재 지도 공유" aria-expanded="false" aria-controls="share-panel">공유</button>
+        <button id="route-toggle" type="button" aria-expanded="false" aria-controls="route-panel" popovertarget="route-panel" hidden>길찾기</button>
+        <button id="measure-toggle" type="button" aria-pressed="false" aria-controls="measure-panel">측정</button>
+      </div>
+      <div class="segmented" role="group" aria-label="지도 시점"><button id="flat" type="button" aria-pressed="false">2D</button><button id="tilt" type="button" class="active" aria-pressed="true">3D</button></div>
+    </div>
+  </header>
+  <nav class="panel places" id="region-picker" aria-labelledby="regions-title" popover>
+    <div class="panel-heading"><h2 id="regions-title">위치 검색</h2><button class="panel-close" type="button" aria-label="위치 검색 닫기" popovertarget="region-picker" popovertargetaction="hide">×</button></div>
+    <div class="place-search">
+      <label for="place-search">지도 검색</label>
+      <input id="place-search" type="search" placeholder="장소 · 도로명 주소" autocomplete="off" maxlength="120" aria-controls="place-search-results">
+      <p id="place-search-status" role="status"></p>
+      <ul id="place-search-results" aria-label="지도 검색 결과" role="list"></ul>
+    </div>
+    <section class="place-favorites" aria-labelledby="favorites-title">
+      <div class="favorites-heading">
+        <h3 id="favorites-title">즐겨찾기</h3>
+        <div class="favorites-actions">
+          <button id="favorite-save-pin" type="button" disabled>핀 저장</button>
+          <button id="favorite-save-center" type="button">중심 저장</button>
+        </div>
+      </div>
+      <p id="favorite-status" role="status"></p>
+      <ul id="favorite-list" aria-label="저장한 지도 위치" role="list"></ul>
+    </section>
+    <div class="region-options">
+      <button data-place="korea" class="active" aria-pressed="true">전국</button>
+      <button data-place="seoul">서울</button>
+      <button data-place="busan">부산</button>
+      <button data-place="daejeon">대전</button>
+      <button data-place="gwangju">광주</button>
+      <button data-place="jeju">제주</button>
+      <button data-place="ulleung">울릉도</button>
+      <button data-place="dokdo">독도</button>
+      <button data-place="baengnyeong">백령도</button>
+    </div>
+  </nav>
+  <aside class="panel layer-panel" id="layer-controls" aria-labelledby="layer-title" popover>
+    <div class="panel-heading"><h2 id="layer-title">레이어</h2><button class="panel-close" type="button" aria-label="레이어 닫기" popovertarget="layer-controls" popovertargetaction="hide">×</button></div>
+    <div class="layer-row">
+      <label><span class="layer-name">지형<small>Copernicus 30m 추정 지면</small></span><input id="ground" type="checkbox"></label>
+      <label class="opacity">투명도 <input id="ground-opacity" type="range" min="0" max="100" value="22" aria-label="지형 투명도"><output id="ground-opacity-value">22%</output></label>
+    </div>
+    <div class="layer-row">
+      <label><span class="layer-name">건물<small id="building-detail">원본 외곽선</small></span><input id="buildings" type="checkbox" checked></label>
+      <label class="opacity">투명도 <input id="buildings-opacity" type="range" min="0" max="100" value="8" aria-label="건물 투명도"><output id="buildings-opacity-value">8%</output></label>
+    </div>
+    <div id="subway-layer" class="layer-row" hidden>
+      <label><span class="layer-name">서울 지하철<small>1–8호선 · 역 심도 기반</small></span><input id="subway" type="checkbox"></label>
+      <label class="opacity">투명도 <input id="subway-opacity" type="range" min="0" max="100" value="0" aria-label="지하철 투명도"><output id="subway-opacity-value">0%</output></label>
+    </div>
+    <label class="option"><input id="slope" type="checkbox">지형 경사 색상</label>
+    <div id="elevation-legend" hidden>
+      <span>고도 (m)</span>
+      <div class="elevation-ramp" aria-hidden="true"></div>
+      <div class="elevation-ticks"><span>0</span><span>700</span><span>1,500</span><span>1,950</span></div>
+    </div>
+    <div id="slope-legend" hidden>초록 0° · 노랑 15° · 주황 30° · 빨강 45°+</div>
+    <div class="ground-readout" id="ground-readout" hidden><span>중심 지면</span><strong id="ground-height">—</strong></div>
+    <fieldset class="coverage-controls" id="coverage-controls">
+      <legend>3D 자료 범위</legend>
+      <div class="coverage-options">
+        <label><input type="checkbox" id="coverage-buildings" value="buildings"> 건물</label>
+        <label><input type="checkbox" id="coverage-terrain" value="terrain"> 지형</label>
+      </div>
+      <p id="coverage-panel-status"></p>
+      <button id="coverage-retry" type="button" hidden>범위 다시 불러오기</button>
+    </fieldset>
+    <div class="layer-actions">
+      <button id="selection-open" class="settings-toggle" type="button" aria-expanded="false" aria-controls="selection">건물 선택 목록 (0)</button>
+      <button id="settings-toggle" class="settings-toggle" type="button" aria-expanded="false" aria-controls="settings">표시 설정</button>
+    </div>
+    <div id="settings" hidden>
+      <div class="segmented" id="background-controls" role="group" aria-label="배경지도" hidden><button id="normal" type="button" class="active" aria-pressed="true">일반</button><button id="satellite" type="button" aria-pressed="false">위성</button></div>
+      <label class="pitch-label"><span>기울기</span><output id="pitch-value">40°</output><input id="pitch" type="range" min="0" max="80" value="40" aria-label="지도 기울기"></label>
+      <label>표시 품질 <select id="quality"><option value="economy">가볍게</option><option value="balanced" selected>균형</option><option value="sharp">선명하게</option></select></label>
+      <p id="status" class="system-status">전국 지도 준비 중</p>
+      <div class="stream-status"><strong id="stream-state">전국 자료 준비 중</strong><p id="stream-detail">3D 타일을 불러오는 중</p></div>
+      <pre id="gpu-stats">3D 준비 중</pre>
+      <pre id="performance-stats" aria-live="off">성능 측정 준비 중</pre>
+      <details id="diagnostics"><summary>자료 표시 진단</summary><pre id="stream-diagnostics"></pre></details>
+      <button id="restart" type="button">3D 다시 초기화</button>
+      <button id="retry" type="button">자료 다시 불러오기</button>
+    </div>
+  </aside>
+  <section id="metro-picker" class="metro-picker" popover aria-labelledby="metro-picker-title">
+    <header class="metro-picker-header">
+      <div><h2 id="metro-picker-title">도시철도 호선</h2><p id="metro-picker-count" class="metro-picker-count" role="status"></p></div>
+      <button type="button" class="metro-picker-close" popovertarget="metro-picker" popovertargetaction="hide" aria-label="호선 선택 닫기">×</button>
+    </header>
+    <div id="metro-regions" class="metro-regions" role="group" aria-label="도시철도 권역"></div>
+    <div class="metro-actions">
+      <button type="button" id="metro-select-all" disabled>전체 선택</button>
+      <button type="button" id="metro-clear" disabled>모두 해제</button>
+    </div>
+    <div id="metro-lines" class="metro-lines"></div>
+    <p id="metro-error" class="metro-error" role="status" hidden></p>
+    <button type="button" id="metro-retry" class="metro-retry" hidden>도시철도 다시 불러오기</button>
+  </section>
+  <section id="share-panel" class="panel share-panel" aria-labelledby="share-title" popover>
+    <div class="panel-heading"><h2 id="share-title">지도 링크 복사</h2><button class="panel-close" type="button" aria-label="지도 링크 닫기" popovertarget="share-panel" popovertargetaction="hide">×</button></div>
+    <p id="share-help">아래 링크를 선택해 복사하세요.</p>
+    <input id="share-link" type="url" readonly aria-label="현재 지도 링크" aria-describedby="share-help">
+  </section>
+  <section id="route-panel" class="panel route-panel" aria-labelledby="route-title" popover="manual">
+    <div class="panel-heading"><h2 id="route-title">자동차 길찾기</h2><button id="route-close" class="panel-close" type="button" aria-label="길찾기 닫기" popovertarget="route-panel" popovertargetaction="hide">×</button></div>
+    <div class="route-endpoint"><div><label for="route-start">출발지</label><output id="route-start">선택 전</output></div>
+      <button type="button" data-route-pick="start" aria-label="출발지 지도에서 선택" aria-pressed="false">지도 선택</button></div>
+    <div class="route-endpoint"><div><label for="route-end">도착지</label><output id="route-end">선택 전</output></div>
+      <button type="button" data-route-pick="end" aria-label="도착지 지도에서 선택" aria-pressed="false">지도 선택</button></div>
+    <div id="route-pick-actions" class="route-actions" hidden>
+      <button id="route-center" type="button">지도 중심 사용</button><button id="route-pin" type="button">핀 사용</button>
+    </div>
+    <div class="route-actions">
+      <button id="route-calculate" type="button" disabled>경로 찾기</button><button id="route-clear" type="button" disabled>초기화</button>
+    </div>
+    <p id="route-status" role="status"></p>
+  </section>
+  <div class="map-tools panel" role="group" aria-label="지도 조작">
+    <button id="zoom-in" aria-label="확대">+</button>
+    <button id="zoom-out" aria-label="축소">−</button>
+    <button id="north" aria-label="북쪽으로 회전">N</button>
+    <button id="locate" type="button" title="현재 위치로 이동">내 위치</button>
+  </div>
+  <section id="selection" class="panel selection" aria-labelledby="selection-title" hidden>
+    <div class="panel-heading"><h2 id="selection-title">건물 선택</h2><button id="selection-close" type="button" aria-label="건물 선택 닫기">×</button></div>
+    <p id="selection-count"></p><div id="candidates"></div><button id="clear-selection" type="button">선택 모두 해제</button>
+  </section>
+  <section id="measure-panel" class="panel measure-panel" aria-labelledby="measure-title" hidden>
+    <div class="panel-heading"><h2 id="measure-title">거리·고도 측정</h2><button id="measure-exit" type="button">종료</button></div>
+    <p id="measure-help">지도 또는 중심점 추가로 측정을 시작하세요.</p>
+    <div class="measure-actions">
+      <button id="measure-center" type="button">중심점 추가</button>
+      <button id="measure-undo" type="button">되돌리기</button>
+      <button id="measure-reset" type="button">초기화</button>
+    </div>
+    <dl class="measure-results">
+      <div><dt>수평 거리</dt><dd><output id="measure-distance">—</output></dd></div>
+      <div><dt>고도 차 <span>(끝−시작)</span></dt><dd><output id="measure-elevation-difference">—</output></dd></div>
+    </dl>
+    <p id="measure-profile-status" role="status"></p><button id="measure-retry" type="button" hidden>고도 다시 불러오기</button>
+    <svg id="measure-profile" viewBox="-24 0 304 100" role="img" aria-labelledby="measure-profile-title measure-profile-summary" hidden>
+      <title id="measure-profile-title">추정 지면 고도 단면</title><desc id="measure-profile-summary"></desc>
+      <path class="measure-axes" d="M32 10V77H273"></path>
+      <text x="29" y="13" id="measure-high" text-anchor="end"></text><text x="29" y="77" id="measure-low" text-anchor="end"></text>
+      <text x="33" y="94">0 m</text><text x="272" y="94" id="measure-profile-end" text-anchor="end"></text>
+      <path id="measure-profile-line"></path><g id="measure-profile-dots"></g>
+    </svg>
+    <details id="measure-sample-table" hidden><summary>단면 수치</summary>
+      <table aria-label="거리별 추정 지면 고도"><thead><tr><th scope="col">거리</th><th scope="col">고도</th><th scope="col">타일 수준</th></tr></thead><tbody id="measure-samples"></tbody></table>
+    </details>
+    <p class="measure-source">Copernicus GLO-30 DSM 기반 추정 지면 · EGM2008</p>
+  </section>
+  <ul id="metro-legend" class="metro-legend" aria-label="표시 중인 도시철도 호선" role="list" hidden></ul>
+  <aside class="coverage-legend panel" id="coverage-legend" aria-label="3D 자료 범위 범례" hidden>
+    <p id="coverage-status" role="status"></p>
+    <div id="coverage-key" hidden>
+      <span data-coverage-mode="buildings">건물</span><span data-coverage-mode="terrain">지형</span>
+      <p>옅은색 기본 · 진한색 상세. 축척에 따라 타일을 묶어 표시합니다.</p>
+    </div>
+  </aside>
+  <details class="source-note">
+    <summary>지도·데이터 출처</summary>
+    <p class="source-copy">배경지도와 건물에 OpenStreetMap 자료를 사용합니다. 건물 데이터는 Geofabrik 대한민국 추출본<span id="building-snapshot"></span>을 가공했으며 ODbL 1.0으로 제공합니다. 높이 정보가 없으면 지도 외곽선에 맞춰 아파트는 50m, 빌라·연립과 일반 건물은 12m 모형으로 표시합니다. 지형은 Copernicus GLO-30 DSM에서 추정했습니다. 원본 자료가 없는 지형은 표시하지 않습니다. <span id="metro-source" hidden>도시철도 선로와 역 위치는 OpenStreetMap 자료를 사용합니다.</span> <span id="subway-source" hidden>서울 지하철 높이는 추정 지면과 역 심도로 계산한 근사값입니다.</span></p>
+    <div class="source-links">
+      <a id="data-license" href="./DATA-LICENSE.txt">데이터 이용 조건과 면책문</a><a id="data-files" hidden>배포 데이터 파일 목록</a>
+      <a id="metro-data" hidden>전체 도시철도 GeoJSON</a><a id="metro-license" hidden>도시철도 데이터 이용 조건</a>
+      <a id="search-index" hidden>장소 검색 데이터 목록</a><a id="search-license" hidden>장소 검색 데이터 이용 조건</a>
+      <a href="../vendor/THIRD_PARTY_NOTICES.txt">WASM 오픈소스 고지</a><a href="../vendor/RUST-LIBRARY-COPYRIGHT.html">Rust 표준 라이브러리</a><a href="../vendor/MAPLIBRE-LICENSE.txt">MapLibre 라이선스</a>
+    </div>
+  </details>
+  <div id="message" role="status" hidden></div>
+  <aside id="webgpu-fallback" class="webgpu-fallback" aria-labelledby="webgpu-fallback-title" hidden>
+    <h2 id="webgpu-fallback-title">3D는 WebGPU 지원 브라우저에서 보입니다</h2>
+    <p>이 브라우저에서는 WebGPU를 쓸 수 없어 3D 건물과 지형을 그리지 않습니다. 배경지도, 위치 검색, 도시철도 호선은 그대로 사용할 수 있습니다.</p>
+    <p class="webgpu-fallback-browsers">지원 브라우저: Chrome·Edge 113 이상, Safari 26 이상, Windows의 Firefox 141 이상</p>
+    <div class="webgpu-fallback-actions">
+      <a href="../media/korea-3d-demo.mp4" target="_blank" rel="noopener">3D 데모 영상 보기</a>
+      <button id="webgpu-fallback-close" type="button">닫기</button>
+    </div>
+  </aside>
+  <script type="module" src="./main.js?v=place-cleanup"></script>
+</body>
+</html>
