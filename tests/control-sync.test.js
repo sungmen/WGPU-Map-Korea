@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {createMapControlSync} from '../dist/beta_3/control-sync.js';
+import {createMapControlSync} from '../dist/map/control-sync.js';
 function harness(initialOverrides) {
   const nodes=new Map(),queued=[],cancelled=[],scope={disposed:false},applied=[];
   const state={layers:{ground:true,buildings:true,subway:false},opacity:{ground:.18,buildings:.92,subway:1},

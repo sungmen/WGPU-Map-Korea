@@ -6,7 +6,7 @@
 
 ![서울 도심 3D 회전 데모](docs/media/korea-3d-demo.gif)
 
-[서울 도심 3D](https://sungmen.github.io/WGPU-Map-Korea/beta_3/?place=seoul) · [전국](https://sungmen.github.io/WGPU-Map-Korea/beta_3/) · [데모 영상](dist/media/korea-3d-demo.mp4)
+[서울 도심 3D](https://sungmen.github.io/WGPU-Map-Korea/map/?place=seoul) · [전국](https://sungmen.github.io/WGPU-Map-Korea/map/) · [데모 영상](dist/media/korea-3d-demo.mp4)
 
 3D는 WebGPU를 지원하는 브라우저(Chrome·Edge 113 이상, Safari 26 이상, Windows Firefox 141 이상)에서 보인다. 그 밖의 브라우저에서는 배경지도, 검색, 도시철도만 쓸 수 있다.
 
@@ -46,7 +46,7 @@ git clone --depth 1 -b site https://github.com/sungmen/WGPU-Map-Korea.git korea-
 python3 -m http.server --bind 127.0.0.1 --directory korea-map-site 8094
 ```
 
-브라우저에서 <http://127.0.0.1:8094/beta_3/>를 연다.
+브라우저에서 <http://127.0.0.1:8094/map/>를 연다.
 
 소스를 빌드하고 테스트하려면 Node.js, Rust `wasm32-unknown-unknown` 대상, wasm-bindgen-cli 0.2.129가 필요하다. 지도 자료 가공은 [tools/data-prep](tools/data-prep/README.md)에 있다.
 
@@ -59,5 +59,5 @@ npm test
 ## 라이선스
 
 - **코드:** [MIT](LICENSE)
-- **지도 데이터:** 건물·도시철도·장소는 © OpenStreetMap(ODbL), 지형은 Copernicus GLO-30이다. [데이터 이용 조건](dist/beta_3/DATA-LICENSE.txt) · [배경지도 타일 이용 정책](https://operations.osmfoundation.org/policies/tiles/)
+- **지도 데이터:** 건물·도시철도·장소는 © OpenStreetMap(ODbL), 지형은 Copernicus GLO-30이다. [데이터 이용 조건](dist/map/DATA-LICENSE.txt) · [배경지도 타일 이용 정책](https://operations.osmfoundation.org/policies/tiles/)
 - **제3자 구성 요소:** [MapLibre·JS](dist/vendor/MAPLIBRE-LICENSE.txt) · [WASM 의존성](dist/vendor/THIRD_PARTY_NOTICES.txt) · [Rust 표준 라이브러리](dist/vendor/RUST-LIBRARY-COPYRIGHT.html)

@@ -1,15 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {createMapClickMode, makeViewLink, readViewLink} from '../dist/beta_3/map-view-link.js';
+import {createMapClickMode, makeViewLink, readViewLink} from '../dist/map/map-view-link.js';
 
 const view = {center: {lng: 127.1012344, lat: 37.5145678}, zoom: 15.125, bearing: 329.5, pitch: 42.25};
 const pin = {type: 'station', id: 'node/4', name: '잠실역', lng: 127.1001, lat: 37.516};
 const layers = {ground: true, buildings: false, slope: true};
 
 test('round-trips a current view and search pin, keeping only supported Pages query state', () => {
-  const shared = new URL(makeViewLink('https://example.test/map/beta_3/?dataset=test&place=jamsil&line=2&route=A&route=B&token=private#fragment',
+  const shared = new URL(makeViewLink('https://example.test/map/map/?dataset=test&place=jamsil&line=2&route=A&route=B&token=private#fragment',
     view, pin, {...layers, subway: true}));
-  assert.equal(shared.pathname, '/map/beta_3/');
+  assert.equal(shared.pathname, '/map/map/');
   assert.equal(shared.searchParams.get('dataset'), 'test');
   assert.equal(shared.searchParams.get('place'), 'jamsil');
   assert.equal(shared.searchParams.get('line'), '2');
@@ -24,7 +24,7 @@ test('round-trips a current view and search pin, keeping only supported Pages qu
 });
 
 test('omits a removed pin and stale flags while preserving explicitly hidden metro routes', () => {
-  const link = new URL(makeViewLink('http://127.0.0.1:8099/beta_3/?route=&pin=127,37&layers=101', view));
+  const link = new URL(makeViewLink('http://127.0.0.1:8099/map/?route=&pin=127,37&layers=101', view));
   assert.deepEqual(link.searchParams.getAll('route'), ['']);
   assert.equal(link.searchParams.has('pin'), false);
   assert.equal(link.searchParams.has('layers'), false);

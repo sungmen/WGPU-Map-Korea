@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {connectNationalStartup,createReadyFrameHandler,disposeNationalDataset,prepareNationalDataset} from '../dist/beta_3/startup.js';
+import {connectNationalStartup,createReadyFrameHandler,disposeNationalDataset,prepareNationalDataset} from '../dist/map/startup.js';
 import {createRendererLifecycle} from '../dist/renderer-lifecycle.js';
 
 const deferred=()=>{let resolve,reject;const promise=new Promise((yes,no)=>{resolve=yes;reject=no;});return {promise,resolve,reject};};

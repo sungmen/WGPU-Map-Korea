@@ -1,5 +1,5 @@
 // Compare the raster DEM boundary in a real MapLibre render. No external tiles.
-// Usage: node scripts/check-national-dem-border.mjs CURRENT_BETA_3_URL [PREVIOUS_BETA_3_URL]
+// Usage: node scripts/check-national-dem-border.mjs CURRENT_MAP_URL [PREVIOUS_MAP_URL]
 import {mkdir,writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {pathToFileURL} from 'node:url';
@@ -8,12 +8,12 @@ import {withBenchmarkBrowser} from './lib/national-benchmark-support.mjs';
 const urls=process.argv.slice(2).map(raw=>{
   const url=new URL(raw);
   if(!['http:','https:'].includes(url.protocol)||!['127.0.0.1','localhost','[::1]'].includes(url.hostname)||
-    url.username||url.password||url.search||url.hash||!url.pathname.endsWith('/beta_3/')){
-    throw new Error('Each target must be a local beta_3/ URL');
+    url.username||url.password||url.search||url.hash||!url.pathname.endsWith('/map/')){
+    throw new Error('Each target must be a local map/ URL');
   }
   return url;
 });
-if(!urls.length||urls.length>2)throw new Error('Pass the current beta_3/ URL and, optionally, the previous one');
+if(!urls.length||urls.length>2)throw new Error('Pass the current map/ URL and, optionally, the previous one');
 const modulePath=process.env.PLAYWRIGHT_MODULE??'playwright-core';
 const {chromium}=await import(modulePath.startsWith('/')?pathToFileURL(modulePath).href:modulePath);
 const output=process.env.BENCH_OUTPUT;

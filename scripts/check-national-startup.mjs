@@ -10,7 +10,7 @@ const base=process.env.BENCH_URL??'http://127.0.0.1:8091';
 const output=resolve(process.env.BENCH_OUTPUT??resolve(root,'reports',`national-startup-${new Date().toISOString().replaceAll(':','-')}`));
 const modulePath=process.env.PLAYWRIGHT_MODULE??'playwright-core';
 const {chromium}=await import(modulePath.startsWith('/')?pathToFileURL(modulePath).href:modulePath);
-const original=await readFile(resolve(root,'dist/beta_3/main.js'),'utf8');
+const original=await readFile(resolve(root,'dist/map/main.js'),'utf8');
 const main=original+`\nlet checkMapLoaded=false;map.on('load',()=>{checkMapLoaded=true;});
 window.__startupCheck={map,snapshot:()=>({mapLoaded:checkMapLoaded,mapReady,rendererReady:ready(),hasManifest:!!manifest,hasMatrix:!!matrix,
   buildings:(stream?.stats.overviewCount??0)+(stream?.stats.detailCount??0),pending:stream?.stats.pending??null,
@@ -24,11 +24,11 @@ try{
   browser=await chromium.launch({headless:process.env.BENCH_HEADLESS==='1',executablePath:process.env.CHROME_PATH??'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'});
   const context=await browser.newContext({viewport:{width:1440,height:1000},deviceScaleFactor:1});
   await context.route('https://tile.openstreetmap.org/**',async route=>{rasterRequests++;await raster.promise;await route.abort().catch(()=>{});});
-  await context.route('**/beta_3/main.js*',route=>route.fulfill({status:200,contentType:'text/javascript',body:main}));
+  await context.route('**/map/main.js*',route=>route.fulfill({status:200,contentType:'text/javascript',body:main}));
   await context.route('**/pkg/korea_map_bg.wasm*',async route=>{wasmRequested=true;await wasm.promise;await route.continue().catch(()=>{});});
   page=await context.newPage();
   page.on('pageerror',error=>errors.push({message:String(error),stack:error.stack}));
-  await page.goto(base+'/beta_3/',{waitUntil:'domcontentloaded'});
+  await page.goto(base+'/map/',{waitUntil:'domcontentloaded'});
   await page.waitForFunction(()=>window.__startupCheck?.snapshot().mapReady,null,{timeout:10000});
   const deadline=Date.now()+10000;
   while(!wasmRequested&&Date.now()<deadline)await new Promise(resolve=>setTimeout(resolve,20));

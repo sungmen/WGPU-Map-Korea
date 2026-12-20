@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {MOTION_PLAN_MS,createFrameCamera,createPlanScheduler} from '../dist/beta_3/camera-frame.js';
+import {MOTION_PLAN_MS,createFrameCamera,createPlanScheduler} from '../dist/map/camera-frame.js';
 
 const sample=(position=0)=>({bounds:[position,0,position+1,1],zoom:15+position/10,
   matrix:[1,0,0,0,0,1,0,0,0,0,1,0,position,0,0,1],width:1920,height:1080});

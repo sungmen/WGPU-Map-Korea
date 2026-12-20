@@ -4,8 +4,8 @@ import {readFileSync} from 'node:fs';
 import {gzipSync} from 'node:zlib';
 import {createHash,webcrypto} from 'node:crypto';
 import init,* as native from '../dist/pkg/korea_map.js';
-import {createNationalStream,RETRY_DELAYS} from '../dist/beta_3/stream.js';
-import {DatasetRequestError,decodePayload,validateDescriptor} from '../dist/beta_3/resources.js';
+import {createNationalStream,RETRY_DELAYS} from '../dist/map/stream.js';
+import {DatasetRequestError,decodePayload,validateDescriptor} from '../dist/map/resources.js';
 
 globalThis.crypto??=webcrypto;
 await init({module_or_path:readFileSync(new URL('../dist/pkg/korea_map_bg.wasm',import.meta.url))});

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {createFavoritesStore} from '../dist/beta_3/favorites.js';
+import {createFavoritesStore} from '../dist/map/favorites.js';
 
 const seoul = {name: '서울시청', lng: 126.978, lat: 37.5665};
 const busan = {lng: 129.0756, lat: 35.1796};

@@ -248,7 +248,7 @@ impl CpuMesh {
 }
 
 fn elevation_color(metres: f64) -> [u8; 3] {
-    // Keep the displayed terrain legend in beta_3/style.css in sync.
+    // Keep the displayed terrain legend in map/style.css in sync.
     const STOPS: [(f64, [u8; 3]); 6] = [
         (0., [178, 191, 138]),
         (300., [118, 145, 100]),

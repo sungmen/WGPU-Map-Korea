@@ -5198,7 +5198,7 @@ mod tests {
             4 << 20,
         )
         .unwrap();
-        // `footprintDetails` in dist/beta_3/stream.js: IDs and offsets, the
+        // `footprintDetails` in dist/map/stream.js: IDs and offsets, the
         // retained fields as JSON, and each global ID string.
         let metadata: Value = serde_json::from_str(&built.metadata).unwrap();
         let details = metadata["buildings"]

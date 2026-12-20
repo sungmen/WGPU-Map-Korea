@@ -158,24 +158,24 @@ class PreviewMetroTest(unittest.TestCase):
                 with client.getresponse() as response:
                     return response.status, response.getheader("Content-Type"), response.read()
 
-        status, _, script = get("/beta_3/main.js")
+        status, _, script = get("/map/main.js")
         self.assertEqual(status, 200)
         self.assertRegex(script, rb"from '\./metro-overlay\.js(?:\?[^']+)?'")
         self.assertNotIn(b"const metroRoutes=", script)
-        self.assertEqual(get("/beta_3/metro.css")[:2], (200, "text/css"))
-        configuration = get("/beta_3/deployment.js")[2].decode()
+        self.assertEqual(get("/map/metro.css")[:2], (200, "text/css"))
+        configuration = get("/map/deployment.js")[2].decode()
         metro_config = json.loads(configuration.removeprefix("export const deployment=").strip().removesuffix(";"))["metro"]
         self.assertEqual(metro_config, {"path": ".." + preview.METRO_NETWORK_PATH,
                                        "byteLength": len(rail.read_bytes()), "sha256": hashlib.sha256(rail.read_bytes()).hexdigest()})
         self.assertEqual(get(preview.METRO_NETWORK_PATH), (200, "application/geo+json", rail.read_bytes()))
-        self.assertEqual(get("/beta_3/feature-details.js")[0], 200)
+        self.assertEqual(get("/map/feature-details.js")[0], 200)
         coverage_url = f"/data/korea/{dataset.name}/coverage.json.gz"
         status, content_type, compressed = get(coverage_url)
         self.assertEqual((status, content_type), (200, "application/gzip"))
         descriptor = json.loads(get(f"/data/korea/{dataset.name}/manifest.json")[2])["coverage"]
         self.assertEqual(descriptor["sha256"], hashlib.sha256(compressed).hexdigest())
         self.assertEqual(json.loads(gzip.decompress(compressed))["tiles"], [[7, 110, 50, 1]])
-        html = get("/beta_3/")[2].decode()
+        html = get("/map/")[2].decode()
         toolbar = html.split('<div class="toolbar-actions">', 1)[1].split('</div>', 1)[0]
         self.assertIn('popovertarget="metro-picker" aria-label="도시철도 호선 선택"', toolbar)
         self.assertIn('aria-controls="metro-picker" aria-expanded="false" hidden>호선</button>', toolbar)

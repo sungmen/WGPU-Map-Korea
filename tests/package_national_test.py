@@ -39,13 +39,13 @@ class NationalPackageTest(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name) / "beta"
-        self.app = self.root / "dist/beta_3"
+        self.app = self.root / "dist/map"
         self.app.mkdir(parents=True)
         for file in ("deployment.js", "DATA-LICENSE.txt"):
-            (self.app / file).write_bytes((package.ROOT / "dist/beta_3" / file).read_bytes())
+            (self.app / file).write_bytes((package.ROOT / "dist/map" / file).read_bytes())
         subprocess.run(["git", "init", "-q"], cwd=self.root, check=True)
         subprocess.run(["git", "add", "dist"], cwd=self.root, check=True)
-        self.config = self.root / "out/beta_3/deployment.js"
+        self.config = self.root / "out/map/deployment.js"
         self.lite_source = (self.root / ".local-data/pages-size-2026-11-25/site/data/korea"
                             / package.LITE_DATASET)
         self.full_source = self.root.parent / "data/south-korea/derived/beta_3" / package.FULL_DATASET

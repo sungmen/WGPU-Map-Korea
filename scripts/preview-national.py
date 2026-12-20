@@ -197,7 +197,7 @@ def preview_files(out, dataset, metro, routing_url=None):
         config["metro"].update(path=f"../{METRO_DIRECTORY}/network.geojson",
                                licensePath=f"../{METRO_DIRECTORY}/DATA-LICENSE.txt")
 
-    app = out / "beta_3"
+    app = out / "map"
     html = (app / "index.html").read_text(encoding="utf-8")
     daejeon_button = '<button data-place="daejeon">대전</button>'
     html = edit_once(html, daejeon_button, daejeon_button + '\n'
@@ -214,9 +214,9 @@ def preview_files(out, dataset, metro, routing_url=None):
                        'gwangju:{center:[126.84864,35.14677],')
     return {
         **coverage_response,
-        "/beta_3/deployment.js": (MIME["js"], ("export const deployment=" + json.dumps(config) + ";\n").encode()),
-        "/beta_3/index.html": (MIME["html"], html.encode()),
-        "/beta_3/main.js": (MIME["js"], source.encode()),
+        "/map/deployment.js": (MIME["js"], ("export const deployment=" + json.dumps(config) + ";\n").encode()),
+        "/map/index.html": (MIME["html"], html.encode()),
+        "/map/main.js": (MIME["js"], source.encode()),
         METRO_NETWORK_PATH: (MIME["json"], metro.raw),
         # These view endpoints remain available to local inspection tools.
         "/local-stations.json": ("application/json; charset=utf-8", metro.station_search()),
@@ -239,7 +239,7 @@ class PreviewHandler(SimpleHTTPRequestHandler):
     def send_head(self):
         request = urlsplit(self.path)
         request_path = request.path
-        if request_path == "/beta_3/":
+        if request_path == "/map/":
             request_path += "index.html"
         response = self.responses.get(request_path)
         if request_path == METRO_PATH and request.query:
@@ -297,7 +297,7 @@ def main():
     handler = partial(PreviewHandler, out=out, dataset=dataset,
                       responses=preview_files(out, dataset, metro, args.routing_url), metro=metro)
     with ThreadingHTTPServer(("127.0.0.1", args.port), handler) as server:
-        print(f"http://127.0.0.1:{args.port}/beta_3/", flush=True)
+        print(f"http://127.0.0.1:{args.port}/map/", flush=True)
         server.serve_forever()
 
 

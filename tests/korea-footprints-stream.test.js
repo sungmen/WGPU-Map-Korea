@@ -4,8 +4,8 @@ import {readFileSync} from 'node:fs';
 import {gzipSync} from 'node:zlib';
 import {createHash,webcrypto} from 'node:crypto';
 import init,* as native from '../dist/pkg/korea_map.js';
-import {createNationalStream} from '../dist/beta_3/stream.js';
-import {decodePayload,validateDescriptor} from '../dist/beta_3/resources.js';
+import {createNationalStream} from '../dist/map/stream.js';
+import {decodePayload,validateDescriptor} from '../dist/map/resources.js';
 
 globalThis.crypto??=webcrypto;
 await init({module_or_path:readFileSync(new URL('../dist/pkg/korea_map_bg.wasm',import.meta.url))});
@@ -255,7 +255,7 @@ test('the payloads of one chunk bundle are fetched together instead of one round
 });
 
 test('terrain starts off and toggling it moves the building base without changing its height',async t=>{
-  const html=readFileSync(new URL('../dist/beta_3/index.html',import.meta.url),'utf8');
+  const html=readFileSync(new URL('../dist/map/index.html',import.meta.url),'utf8');
   const groundInput=html.match(/<input\b[^>]*\bid="ground"[^>]*>/)?.[0];
   assert.ok(groundInput);
   const ground=/\schecked(?:[\s=>]|$)/.test(groundInput);

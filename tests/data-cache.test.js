@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {STORES_PER_FOLDER,createDataCache} from '../dist/beta_3/data-cache.js';
-import {sha256} from '../dist/beta_3/resources.js';
+import {STORES_PER_FOLDER,createDataCache} from '../dist/map/data-cache.js';
+import {sha256} from '../dist/map/resources.js';
 import {createDataCache as createPreviousDataCache} from './fixtures/data-cache-v1.js';
 
 // Minimal stand-in for the browser Cache Storage API.

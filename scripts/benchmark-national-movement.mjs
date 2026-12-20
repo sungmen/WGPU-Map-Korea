@@ -14,14 +14,14 @@ const config=benchmarkConfig(process.env),{base}=config;
 const dataset=process.env.BENCH_DATASET??'korea-261009-footprint-v3';
 if(!/^[a-zA-Z0-9_-]{1,80}$/.test(dataset))throw new Error('BENCH_DATASET must be a dataset folder name');
 const manifestFile=process.env.BENCH_MANIFEST??`../data/south-korea/derived/beta_3/${dataset}/manifest.json`;
-const appUrl=base+'/beta_3/'+(process.env.BENCH_DATASET?'?dataset='+dataset:'');
+const appUrl=base+'/map/'+(process.env.BENCH_DATASET?'?dataset='+dataset:'');
 const isExternalRequest=url=>['http:','https:'].includes(url.protocol)&&url.origin!==base;
 const output=resolve(process.env.BENCH_OUTPUT??resolve(root,'reports',`national-movement-${new Date().toISOString().replaceAll(':','-')}`));
 const playwright=process.env.PLAYWRIGHT_MODULE??'playwright-core';
 const {chromium}=await import(playwright.startsWith('/')?pathToFileURL(playwright).href:playwright);
 const read=name=>readFile(resolve(root,name),'utf8');
 const probe=await read('scripts/lib/national-movement-probe.js');
-const originalMain=await read('dist/beta_3/main.js'),originalStream=await read('dist/beta_3/stream.js');
+const originalMain=await read('dist/map/main.js'),originalStream=await read('dist/map/stream.js');
 function replaceOnce(source,needle,replacement){
   if(source.split(needle).length!==2)throw new Error(`Instrumentation anchor must occur once: ${needle.slice(0,80)}`);
   return source.replace(needle,replacement);
@@ -66,7 +66,7 @@ await writeFile(resolve(output,'results.json'),JSON.stringify({...report,runStat
 report.probeSha256=createHash('sha256').update(probe).digest('hex');
 await withBenchmarkBrowser({report,save,
   async prepare(){
-    const files=['dist/beta_3/index.html','dist/beta_3/style.css','dist/beta_3/main.js','dist/beta_3/stream.js','dist/beta_3/resources.js','dist/beta_3/camera-frame.js','dist/beta_3/performance.js','dist/beta_3/startup.js','dist/beta_3/control-sync.js','dist/renderer-lifecycle.js','dist/quality.js','dist/sky.js','dist/vendor/maplibre-gl.css','dist/vendor/maplibre-gl.mjs','dist/pkg/korea_map.js','dist/pkg/korea_map_bg.wasm',manifestFile];
+    const files=['dist/map/index.html','dist/map/style.css','dist/map/main.js','dist/map/stream.js','dist/map/resources.js','dist/map/camera-frame.js','dist/map/performance.js','dist/map/startup.js','dist/map/control-sync.js','dist/renderer-lifecycle.js','dist/quality.js','dist/sky.js','dist/vendor/maplibre-gl.css','dist/vendor/maplibre-gl.mjs','dist/pkg/korea_map.js','dist/pkg/korea_map_bg.wasm',manifestFile];
     const assets=[];
     for(const file of files){const sha256=createHash('sha256').update(await readFile(resolve(root,file))).digest('hex');report.sourceSha256[file]=sha256;
       assets.push({file,sha256,path:file.startsWith('dist/')?'/'+file.slice(5):`/data/korea/${dataset}/manifest.json`});}
@@ -76,8 +76,8 @@ await withBenchmarkBrowser({report,save,
 },async browser=>{
   report.browser=browser.version();
   const context=await browser.newContext({viewport:{width:1440,height:1000},deviceScaleFactor:1,reducedMotion:'no-preference',serviceWorkers:'block'});
-  await context.route(url=>url.origin===base&&url.pathname==='/beta_3/main.js',route=>route.fulfill({status:200,contentType:'text/javascript',body:main}));
-  await context.route(url=>url.origin===base&&url.pathname==='/beta_3/stream.js',route=>route.fulfill({status:200,contentType:'text/javascript',body:stream}));
+  await context.route(url=>url.origin===base&&url.pathname==='/map/main.js',route=>route.fulfill({status:200,contentType:'text/javascript',body:main}));
+  await context.route(url=>url.origin===base&&url.pathname==='/map/stream.js',route=>route.fulfill({status:200,contentType:'text/javascript',body:stream}));
   await context.route(isExternalRequest,route=>route.abort('blockedbyclient'));
   for(let round=1;round<=config.rounds;round++){
     const page=await context.newPage();

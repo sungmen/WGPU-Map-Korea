@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {requestDrivingRoute,routingBase} from '../dist/beta_3/directions.js';
+import {requestDrivingRoute,routingBase} from '../dist/map/directions.js';
 
 const a = {lng:126.978, lat:37.5665};
 const b = {lng:126.9883, lat:37.5511};

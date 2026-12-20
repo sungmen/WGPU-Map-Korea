@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {WebGpuUnsupportedError,detectWebGpu,isWebGpuUnsupported} from '../dist/beta_3/webgpu-support.js';
+import {WebGpuUnsupportedError,detectWebGpu,isWebGpuUnsupported} from '../dist/map/webgpu-support.js';
 
 test('a browser without navigator.gpu is unsupported',async()=>{
   assert.deepEqual(await detectWebGpu({gpu:undefined,search:''}),{supported:false,reason:'no-api'});

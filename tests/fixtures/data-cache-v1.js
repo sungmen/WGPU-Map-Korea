@@ -4,7 +4,7 @@
 // area or reopening the page reads them locally instead of from the network.
 // Entries are keyed by the SHA-256 the dataset descriptor promises and are
 // checked again when read, so a corrupt or foreign entry is never used.
-import {MIB,sha256} from '../../dist/beta_3/resources.js';
+import {MIB,sha256} from '../../dist/map/resources.js';
 
 const DIGEST=/^[0-9a-f]{64}$/;
 const PREFIX='wgpumap-data-v1:';

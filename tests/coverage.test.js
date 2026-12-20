@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {createCoverageIndex} from '../dist/beta_3/coverage.js';
+import {createCoverageIndex} from '../dist/map/coverage.js';
 
 const descriptor = tiles => ({version: 1, datasetId: 'fixture', rootZoom: 7, leafZoom: 13, tiles});
 const world = {west: -180, south: -85, east: 180, north: 85};

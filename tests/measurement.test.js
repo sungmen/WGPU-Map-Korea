@@ -3,8 +3,8 @@ import {createHash} from 'node:crypto';
 import {readFile} from 'node:fs/promises';
 import test from 'node:test';
 import {gzipSync} from 'node:zlib';
-import {createTerrainProfileSampler, MAX_PROFILE_SAMPLES} from '../dist/beta_3/measurement-ground.js';
-import {horizontalDistance, measurementPath, profileGeometry, projectMeasurementRoute} from '../dist/beta_3/measurement.js';
+import {createTerrainProfileSampler, MAX_PROFILE_SAMPLES} from '../dist/map/measurement-ground.js';
+import {horizontalDistance, measurementPath, profileGeometry, projectMeasurementRoute} from '../dist/map/measurement.js';
 import * as wasm from '../dist/pkg/korea_map.js';
 
 const origin = {lng: 126.978, lat: 37.5665};

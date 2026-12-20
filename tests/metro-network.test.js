@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import test from 'node:test';
-import {buildMetroNetwork, createMetroNetworkLoader} from '../dist/beta_3/metro-network.js';
+import {buildMetroNetwork, createMetroNetworkLoader} from '../dist/map/metro-network.js';
 
 const networkName = '수도권 전철';
 const routes = ['2', '8'].map((number, index) => ({id: `${networkName}:${number}`, name: `${number}호선`,

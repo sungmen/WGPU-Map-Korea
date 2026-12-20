@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {gzipSync} from 'node:zlib';
 import {createHash,webcrypto} from 'node:crypto';
-import {DatasetRequestError,isTransientError,datasetUrl,validateDescriptor,fetchCompressed,decodePayload,fetchPage,createSerialDecoder} from '../dist/beta_3/resources.js';
+import {DatasetRequestError,isTransientError,datasetUrl,validateDescriptor,fetchCompressed,decodePayload,fetchPage,createSerialDecoder} from '../dist/map/resources.js';
 globalThis.crypto??=webcrypto;
 const hash=bytes=>createHash('sha256').update(bytes).digest('hex');
 function payload(source=Buffer.from('verified public geometry')) {

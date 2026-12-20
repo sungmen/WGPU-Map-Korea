@@ -28,7 +28,7 @@ if [[ -n $(git -C "$root" status --porcelain --untracked-files=no) ]]; then
   echo "Commit or stash tracked changes first; only HEAD is exported." >&2
   exit 2
 fi
-if [[ ! -f $root/out/beta_3/index.html || ! -f $root/out/.nojekyll ]]; then
+if [[ ! -f $root/out/map/index.html || ! -f $root/out/.nojekyll ]]; then
   echo "Package the site into out/ first (scripts/package-national.py)." >&2
   exit 2
 fi

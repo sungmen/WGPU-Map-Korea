@@ -5,7 +5,7 @@ import {readFileSync} from 'node:fs';
 // The page loads about 30 ES modules whose imports nest five levels deep. The
 // browser finds each level only after the previous one arrives, so index.html
 // preloads the whole static graph. These checks keep that list exact.
-const page=new URL('../dist/beta_3/index.html',import.meta.url);
+const page=new URL('../dist/map/index.html',import.meta.url);
 const html=readFileSync(page,'utf8');
 const source=url=>readFileSync(new URL(url.pathname,url),'utf8');
 const IMPORT=/^\s*(?:import|export)\b[^;'"]*?\bfrom\s*['"]([^'"]+)['"]|^\s*import\s*['"]([^'"]+)['"]/gm;

@@ -12,8 +12,8 @@ import {readFileSync} from 'node:fs';
 import {resolve} from 'node:path';
 import {createHash,webcrypto} from 'node:crypto';
 import init,* as native from '../dist/pkg/korea_map.js';
-import {createNationalStream} from '../dist/beta_3/stream.js';
-import {decodePayload,validateDescriptor,fetchPageBytes,fetchCompressed} from '../dist/beta_3/resources.js';
+import {createNationalStream} from '../dist/map/stream.js';
+import {decodePayload,validateDescriptor,fetchPageBytes,fetchCompressed} from '../dist/map/resources.js';
 
 globalThis.crypto??=webcrypto;
 await init({module_or_path:readFileSync(new URL('../dist/pkg/korea_map_bg.wasm',import.meta.url))});

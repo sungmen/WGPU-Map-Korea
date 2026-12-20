@@ -1,5 +1,5 @@
 // Local WebGPU regression for streaming while moving with terrain off and on.
-// Pass one or more served beta_3/ URLs, including any Pages project path.
+// Pass one or more served map/ URLs, including any Pages project path.
 import {writeFile} from 'node:fs/promises';
 import {createHash} from 'node:crypto';
 import {pathToFileURL} from 'node:url';
@@ -26,12 +26,12 @@ if (!Number.isSafeInteger(rounds) || rounds < 1) throw new Error('BENCH_ROUNDS m
 if (!['animated', 'instant'].includes(motion)) throw new Error('BENCH_MOTION must be animated or instant');
 const duration = motion === 'animated' ? 320 : 0;
 const args = process.argv.slice(2);
-if (!args.length) throw new Error('Pass one or more local beta_3/ URLs');
+if (!args.length) throw new Error('Pass one or more local map/ URLs');
 const targets = args.map(raw => {
   const url = new URL(raw);
   if (!['http:', 'https:'].includes(url.protocol) || !['127.0.0.1', '[::1]', 'localhost'].includes(url.hostname) ||
-      url.username || url.password || url.search || url.hash || !url.pathname.endsWith('/beta_3/')) {
-    throw new Error('Each target must be a local HTTP(S) beta_3/ URL without credentials, query or fragment');
+      url.username || url.password || url.search || url.hash || !url.pathname.endsWith('/map/')) {
+    throw new Error('Each target must be a local HTTP(S) map/ URL without credentials, query or fragment');
   }
   return url;
 });

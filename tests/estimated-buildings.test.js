@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {applyEstimatedBuildingHeights} from '../dist/beta_3/estimated-buildings.js';
+import {applyEstimatedBuildingHeights} from '../dist/map/estimated-buildings.js';
 
 const origin = [0.85, 0, 0.387];
 const corners = [[0.001, 0.001], [0.001, 0.002], [0.002, 0.001], [0.002, 0.002]];

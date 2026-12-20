@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {gzipSync} from 'node:zlib';
-import {createPlaceSearch, distanceLabel, placeDisplayName, rankPlaceResults, searchBucket, searchWords} from '../dist/beta_3/place-search.js';
+import {createPlaceSearch, distanceLabel, placeDisplayName, rankPlaceResults, searchBucket, searchWords} from '../dist/map/place-search.js';
 
 const center = {lng: 126.978, lat: 37.566};
 const signal = () => new AbortController().signal;

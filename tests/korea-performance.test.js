@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {createNationalMetrics} from '../dist/beta_3/performance.js';
+import {createNationalMetrics} from '../dist/map/performance.js';
 test('national metrics distinguish an empty frame, rendered geometry and bounded moving intervals',()=>{
   let now=0;const monitor=createNationalMetrics({clock:()=>now,capacity:3});
   now=20;monitor.frame(.5,false,false);assert.equal(monitor.stats.firstGeometry,null);

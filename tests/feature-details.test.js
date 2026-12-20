@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {buildingDetails, osmElementHref} from '../dist/beta_3/feature-details.js';
+import {buildingDetails, osmElementHref} from '../dist/map/feature-details.js';
 
 function values({fields}) {
   return Object.fromEntries(fields.map(({key, value}) => [key, value]));

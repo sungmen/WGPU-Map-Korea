@@ -418,7 +418,7 @@ def package_data(source, data_root, expected_dataset, *, refinement_staging, wit
     if omitted_meshes:
         print(f"Compact terrain: omitted {len(omitted_meshes.difference(files)):,} packed mesh files")
     write_json(destination / MANIFEST_PATH, manifest)
-    shutil.copyfile(ROOT / "dist/beta_3" / DATA_LICENSE_PATH, destination / DATA_LICENSE_PATH)
+    shutil.copyfile(ROOT / "dist/map" / DATA_LICENSE_PATH, destination / DATA_LICENSE_PATH)
     if refreshed:
         with (destination / DATA_LICENSE_PATH).open("a", encoding="utf-8") as notice:
             notice.write(f"\n이 배포의 건물 원본은 {BUILDING_RELEASE['file']['file']} 추출본입니다.\n"
@@ -555,7 +555,7 @@ def main():
             if args.data_base:
                 outputs.insert(0, (data_root, ROOT / "release-data"))
         metro_config = stage_public_metro(site, metro) if metro is not None else None
-        with (site / "beta_3/deployment.js").open("a", encoding="utf-8") as config:
+        with (site / "map/deployment.js").open("a", encoding="utf-8") as config:
             config.write(f"\ndeployment.defaultDataset = {json.dumps(dataset)};\n")
             config.write("deployment.subway = false;\n")
             config.write(f"deployment.metro = {json.dumps(metro_config)};\n")

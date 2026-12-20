@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import test from 'node:test';
-import {tileCoordinates} from '../dist/beta_3/terrain-data.js';
-import {createTerrainDrape, DEM_SIZE, terrainRgb} from '../dist/beta_3/terrain-drape.js';
+import {tileCoordinates} from '../dist/map/terrain-data.js';
+import {createTerrainDrape, DEM_SIZE, terrainRgb} from '../dist/map/terrain-drape.js';
 import init, {GroundAtlas, lng_lat_from_mercator} from '../dist/pkg/korea_map.js';
 
 await init({module_or_path: readFileSync(new URL('../dist/pkg/korea_map_bg.wasm', import.meta.url))});
