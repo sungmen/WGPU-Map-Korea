@@ -64,6 +64,8 @@ for pattern in "/Users/" "/home/" "$HOME"; do
   fi
 done
 own_email=$(git -C "$root" config user.email || true)
+# A checkout that already commits as the noreply address has nothing to hide.
+[[ $own_email == "$email" ]] && own_email=
 if [[ -n $own_email ]] && git -C "$dest" grep -q -a -F -e "$own_email" "${scan[@]}"; then
   echo "This checkout's git email appears in the export." >&2
   leaks=1
