@@ -29,7 +29,7 @@ if [[ -n $(git -C "$root" status --porcelain --untracked-files=no) ]]; then
   exit 2
 fi
 if [[ ! -f $root/out/beta_3/index.html || ! -f $root/out/.nojekyll ]]; then
-  echo "Package the site into out/ first (see README, 배포)." >&2
+  echo "Package the site into out/ first (scripts/package-national.py)." >&2
   exit 2
 fi
 
