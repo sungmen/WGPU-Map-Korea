@@ -6,14 +6,11 @@ mod country;
 #[allow(dead_code)]
 mod footprint_codec;
 mod korea;
-mod korea_subway;
 mod korea_verify;
 mod metro;
 mod osm;
-mod overview;
 mod poi;
 mod serve;
-mod subway;
 mod terrain;
 #[path = "../../../src/terrain_geometry.rs"]
 mod terrain_geometry;
@@ -78,18 +75,6 @@ enum Command {
         #[arg(long)]
         dataset: PathBuf,
     },
-    /// Measure the compact outline format against an existing footprint dataset.
-    CompactTrial {
-        #[arg(long)]
-        dataset: PathBuf,
-        /// Also write each compact chunk here, named by its resource key.
-        #[arg(long)]
-        write: Option<PathBuf>,
-        /// A copy of the dataset whose chunks are replaced by ones rebuilt from
-        /// the compact format, for comparing the two on screen.
-        #[arg(long)]
-        rebuild_into: Option<PathBuf>,
-    },
     VerifyKorea {
         #[arg(long)]
         dataset: PathBuf,
@@ -110,9 +95,6 @@ enum Command {
         data: PathBuf,
         #[arg(long)]
         out: PathBuf,
-        /// Optional local directory with subway.json and subway.bin.gz.
-        #[arg(long)]
-        subway_source: Option<PathBuf>,
         /// Reuse a completed disk extraction index after verifying source hashes.
         #[arg(long)]
         resume: bool,
@@ -127,49 +109,6 @@ enum Command {
         snapshot: String,
         #[arg(long, default_value_t = 4)]
         workers: usize,
-    },
-    PrepareCountry {
-        #[arg(long, default_value = "../data/south-korea")]
-        data: PathBuf,
-        #[arg(long)]
-        pbf: Option<PathBuf>,
-    },
-    SeoulTerrain {
-        #[arg(long, default_value = "../data/south-korea/processed/terrain.vrt")]
-        source: PathBuf,
-        #[arg(long, default_value = ".local-data/seoul")]
-        out: PathBuf,
-        #[arg(long)]
-        skip_dem: bool,
-    },
-    SeoulBuildings {
-        #[arg(
-            long,
-            default_value = "../data/south-korea/processed/buildings.geojson"
-        )]
-        source: PathBuf,
-        #[arg(
-            long,
-            default_value = "../data/south-korea/raw/osm/south-korea-261009.osm.pbf"
-        )]
-        pbf: PathBuf,
-        #[arg(long, default_value = ".local-data/seoul")]
-        out: PathBuf,
-    },
-    SeoulOverview {
-        #[arg(long, default_value = ".local-data/seoul")]
-        out: PathBuf,
-    },
-    SeoulSubway {
-        #[arg(long, default_value = "../data/south-korea/raw/subway")]
-        source: PathBuf,
-        #[arg(
-            long,
-            default_value = "../data/south-korea/raw/osm/south-korea-261009.osm.pbf"
-        )]
-        pbf: PathBuf,
-        #[arg(long, default_value = ".local-data/seoul")]
-        out: PathBuf,
     },
 }
 fn main() -> Result<()> {
@@ -189,11 +128,6 @@ fn main() -> Result<()> {
             outline_chunks,
         } => korea::footprints::refresh(&terrain_source, &index, &receipt, &out, outline_chunks)?,
         Command::VerifyFootprints { dataset } => korea::footprints::verify(&dataset)?,
-        Command::CompactTrial {
-            dataset,
-            write,
-            rebuild_into,
-        } => korea::compact_trial::run(&dataset, write.as_deref(), rebuild_into.as_deref())?,
         Command::VerifyKorea { dataset, sources } => korea_verify::verify(&dataset, &sources)?,
         Command::Serve {
             dir,
@@ -203,27 +137,14 @@ fn main() -> Result<()> {
         Command::Korea {
             data,
             out,
-            subway_source,
             resume,
             bounds,
-        } => korea::generate(&data, &out, resume, &bounds, subway_source.as_deref())?,
+        } => korea::generate(&data, &out, resume, &bounds)?,
         Command::Download {
             data,
             snapshot,
             workers,
         } => country::download(&data, &snapshot, workers)?,
-        Command::PrepareCountry { data, pbf } => country::prepare(
-            &data,
-            &pbf.unwrap_or_else(|| data.join("raw/osm/south-korea-261009.osm.pbf")),
-        )?,
-        Command::SeoulTerrain {
-            source,
-            out,
-            skip_dem,
-        } => terrain::generate(&source, &out, skip_dem)?,
-        Command::SeoulBuildings { source, pbf, out } => buildings::seoul(&source, &pbf, &out)?,
-        Command::SeoulOverview { out } => overview::generate(&out)?,
-        Command::SeoulSubway { source, pbf, out } => subway::generate(&source, &pbf, &out)?,
     }
     println!("Completed in {:.2} s", started.elapsed().as_secs_f64());
     Ok(())
@@ -242,35 +163,9 @@ mod tests {
             "126.95,37.55,127.00,37.59",
         ])
         .unwrap();
-        let Command::Korea {
-            bounds,
-            subway_source,
-            ..
-        } = cli.command
-        else {
+        let Command::Korea { bounds, .. } = cli.command else {
             panic!("Expected Korea command")
         };
         assert_eq!(bounds, vec![126.95, 37.55, 127.00, 37.59]);
-        assert_eq!(subway_source, None);
-    }
-
-    #[test]
-    fn national_subway_input_requires_an_explicit_path() {
-        let cli = Cli::try_parse_from([
-            "wgpu-map-data",
-            "korea",
-            "--out",
-            "korea-v2-local",
-            "--subway-source",
-            ".local-data/seoul-subway",
-        ])
-        .unwrap();
-        let Command::Korea { subway_source, .. } = cli.command else {
-            panic!("Expected Korea command")
-        };
-        assert_eq!(
-            subway_source,
-            Some(PathBuf::from(".local-data/seoul-subway"))
-        );
     }
 }

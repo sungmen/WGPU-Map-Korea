@@ -103,7 +103,6 @@ function fixture({overlap=false,noData=false,minHeight=0,neighbor=false,edge=fal
   if(outlines){
     // The same L as one compact file; the browser rebuilds the packed buffers.
     for(const role of ['mesh','indices','instances','metadata'])delete overview[role];
-    buildings[0].source='vworld-building-register';
     const bytes=outlineChunk(origin,buildings[0],ring),rebuilt=new native.OutlineChunk(overviewKey,origin,bytes);
     const vertexCount=rebuilt.take_vertices().byteLength/28,indexCount=rebuilt.take_indices().length;rebuilt.free();
     overview.outlines=payload('overview/outlines.gz',bytes);

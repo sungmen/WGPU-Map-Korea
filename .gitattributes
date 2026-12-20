@@ -1,4 +1,3 @@
 /.openai export-ignore
 /.local-data export-ignore
 /reports export-ignore
-/tools/data-prep/fixtures/seoul-subway export-ignore

@@ -20,10 +20,6 @@ sha2 = "0.10"
 md-5 = "0.10"
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls"] }
 regex = "1"
-csv = "1"
-encoding_rs = "0.8"
-png = "0.18"
-roxmltree = "0.21"
 [profile.release]
 opt-level = 3
 lto = "thin"

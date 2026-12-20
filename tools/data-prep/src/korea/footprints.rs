@@ -239,7 +239,7 @@ enum CpuReservation {
     /// The 0ca8408 generator: also the anchored copy kept for picking
     /// (28-byte vertices, a second u32 index set, a 104-byte record each).
     ResidentWithAnchored,
-    /// Every generator from 11ab4a9 to 09d4c14, and preview-kogl-heights.py:
+    /// Every generator from 11ab4a9 to 09d4c14:
     /// four times the packed geometry and metadata, the instances, and 512
     /// bytes per building.
     Legacy,
@@ -710,11 +710,6 @@ pub fn refresh(
         .as_str()
         .context("Refresh dataset ID")?;
     let snapshot = receipt["snapshot"].as_str().context("Building snapshot")?;
-    let gis_source = match receipt.get("sourceKind") {
-        None => false,
-        Some(kind) if kind == "vworld-gis" => true,
-        _ => bail!("Unsupported building source"),
-    };
     ensure!(
         out.file_name().and_then(|name| name.to_str()) == Some(dataset),
         "Destination name does not match refresh receipt"
@@ -741,15 +736,13 @@ pub fn refresh(
         })
     };
     let file = &receipt["file"];
-    let expected_suffix = if gis_source { ".zip" } else { ".osm.pbf" };
     ensure!(
         file["file"]
             .as_str()
-            .is_some_and(|name| name.ends_with(expected_suffix))
+            .is_some_and(|name| name.ends_with(".osm.pbf"))
             && file["sha256"] == meta("source")?
             && file["bytes"].as_u64() == Some(meta("source_bytes")?.parse()?)
-            && meta("normalized")? == "[]"
-            && (!gis_source || meta("source_kind")? == "vworld-gis"),
+            && meta("normalized")? == "[]",
         "Building index does not match the verified source in the release receipt"
     );
 
@@ -768,13 +761,8 @@ pub fn refresh(
     });
     files.insert(0, file.clone());
     provenance["snapshot"] = json!(snapshot);
-    if gis_source {
-        provenance.as_object_mut().unwrap().remove("osm");
-        provenance["buildings"] = receipt["buildings"].clone();
-    } else {
-        provenance["osm"]["replication_timestamp"] = receipt["replication_timestamp"].clone();
-        provenance["osm"]["replication_sequence"] = receipt["replication_sequence"].clone();
-    }
+    provenance["osm"]["replication_timestamp"] = receipt["replication_timestamp"].clone();
+    provenance["osm"]["replication_sequence"] = receipt["replication_sequence"].clone();
     write_json(out.join("sources.json"), &provenance)?;
     let mut reused = BTreeSet::new();
 
@@ -907,11 +895,6 @@ pub fn refresh(
     manifest["derivedFromDatasetId"] = previous.clone();
     manifest["terrainSourceDatasetId"] = previous;
     manifest["snapshot"] = json!(snapshot);
-    if gis_source {
-        manifest["buildingCoverage"] = json!("seoul-vworld");
-        manifest["heightPolicy"] =
-            json!("VWorld A16 registered height; else floors*3m; else unknown 1.5m marker");
-    }
     manifest["canonicalBuildings"] = json!(count);
     manifest["sourceCanonicalBuildings"] = json!(count);
     manifest["footprints"]["maxCanonicalPerResource"] = json!(REFRESH_FEATURES);
@@ -968,7 +951,7 @@ pub fn derive(source: &Path, out: &Path) -> Result<()> {
         .as_array()
         .is_some_and(|resources| !resources.is_empty());
     if !has_subway {
-        crate::korea_subway::require_clean_output(&out)?;
+        super::require_clean_output(&out)?;
         manifest
             .as_object_mut()
             .unwrap()

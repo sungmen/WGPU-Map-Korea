@@ -1,11 +1,8 @@
 use anyhow::{Context, Result, bail, ensure};
 use geo::{BooleanOps, Intersects, LineString, MultiPolygon, Polygon};
-use osmpbfreader::{NodeId, OsmId, OsmObj, OsmPbfReader, Way};
-use std::{collections::BTreeMap, fs, path::Path};
+use osmpbfreader::{NodeId, OsmId, OsmObj, Way};
+use std::collections::BTreeMap;
 pub type Objects = BTreeMap<OsmId, OsmObj>;
-pub fn selected(path: &Path, predicate: impl FnMut(&OsmObj) -> bool) -> Result<Objects> {
-    Ok(OsmPbfReader::new(fs::File::open(path)?).get_objs_and_deps(predicate)?)
-}
 pub fn coordinates(way: &Way, objects: &Objects) -> Result<Vec<[f64; 2]>> {
     way.nodes
         .iter()
@@ -94,55 +91,6 @@ fn subtract_holes(
     );
     // Boolean subtraction also repairs holes touching an outer boundary.
     Ok(polygon.difference(&MultiPolygon(holes)))
-}
-pub fn boundary(path: &Path) -> Result<MultiPolygon<f64>> {
-    let objects = selected(path, |o| matches!(o,OsmObj::Relation(r)if r.id.0==2297418))?;
-    let OsmObj::Relation(r) = objects
-        .get(&OsmId::Relation(osmpbfreader::RelationId(2297418)))
-        .context("Seoul relation absent")?
-    else {
-        bail!("Invalid relation")
-    };
-    ensure!(
-        r.tags.get("boundary").map(|v| v.as_str()) == Some("administrative")
-            && r.tags.get("ISO3166-2").map(|v| v.as_str()) == Some("KR-11"),
-        "Unexpected Seoul boundary tags"
-    );
-    relation_polygon(r, &objects)
-}
-pub fn visit(path: &Path, mut f: impl FnMut(OsmObj) -> Result<()>) -> Result<()> {
-    for obj in OsmPbfReader::new(fs::File::open(path)?).iter() {
-        f(obj?)?;
-    }
-    Ok(())
-}
-pub fn route_objects(path: &Path, line5: bool) -> Result<(Objects, BTreeMap<i64, u8>)> {
-    let relations = selected(
-        path,
-        |o| matches!(o,OsmObj::Relation(r)if r.tags.get("route").map(|v|v.as_str())==Some("subway")&&r.tags.get("ref").and_then(|v|v.parse::<u8>().ok()).is_some_and(|n|(1..=8).contains(&n)&&(!line5||n==5))&&r.tags.get("name").is_some_and(|n|["서울","Seoul","수도권"].iter().any(|s|n.contains(s)))),
-    )?;
-    let mut ways = BTreeMap::new();
-    for obj in relations.values() {
-        if let OsmObj::Relation(r) = obj {
-            let Some(line) = r.tags.get("ref").and_then(|v| v.parse::<u8>().ok()) else {
-                continue;
-            };
-            for member in &r.refs {
-                if let OsmId::Way(id) = member.member {
-                    ways.entry(id.0).or_insert(line);
-                }
-            }
-        }
-    }
-    Ok((relations, ways))
-}
-pub fn building_objects(path: &Path) -> Result<Objects> {
-    selected(path, |o| {
-        let t = o.tags();
-        let building = t.get("building").is_some_and(|v| v != "no");
-        let part = t.get("building:part").is_some_and(|v| v != "no");
-        (o.is_relation() || o.is_way()) && (building || part)
-    })
 }
 #[cfg(test)]
 mod tests {

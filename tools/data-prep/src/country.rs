@@ -1,4 +1,4 @@
-use crate::{buildings::meters, common::*, osm, subway::clip_segment, terrain::Mosaic};
+use crate::common::*;
 use anyhow::{Context, Result, ensure};
 use md5::Md5;
 use serde_json::{Value, json};
@@ -164,6 +164,35 @@ fn inside(point: [f64; 2], ring: &[[f64; 2]]) -> bool {
     }
     yes
 }
+fn clip_segment(a: [f64; 2], b: [f64; 2], extent: f64) -> Option<([f64; 2], [f64; 2])> {
+    let dx = b[0] - a[0];
+    let dz = b[1] - a[1];
+    let mut low: f64 = 0.;
+    let mut high: f64 = 1.;
+    for (p, q) in [
+        (-dx, a[0] + extent),
+        (dx, extent - a[0]),
+        (-dz, a[1] + extent),
+        (dz, extent - a[1]),
+    ] {
+        if p == 0. {
+            if q < 0. {
+                return None;
+            }
+        } else if p < 0. {
+            low = low.max(q / p);
+        } else {
+            high = high.min(q / p);
+        }
+        if low > high {
+            return None;
+        }
+    }
+    Some((
+        [a[0] + dx * low, a[1] + dz * low],
+        [a[0] + dx * high, a[1] + dz * high],
+    ))
+}
 fn intersects(x: f64, y: f64, ring: &[[f64; 2]]) -> bool {
     if [[x, y], [x + 1., y], [x, y + 1.], [x + 1., y + 1.]]
         .into_iter()
@@ -262,7 +291,7 @@ pub fn download(root: &Path, snapshot: &str, workers: usize) -> Result<()> {
         Some(md5),
         Some("pbf"),
     ));
-    let mut manifest = json!({"region":"South Korea","coverage_basis":"Geofabrik South Korea extract polygon; not a legal boundary","elevation_type":"DSM; includes vegetation/building surfaces, not bare-earth DTM","resolution":"1 arc-second (nominal 30 m)","horizontal_crs":"EPSG:4326","vertical_datum":"EGM2008; verify with product documentation","elevation_source_release":"Copernicus DEM 2021 AWS release","building_source":"OpenStreetMap via Geofabrik; height/levels only where contributed","official_buildings":{"status":"requires_vworld_login","url":"https://www.vworld.kr/dtmk/dtmk_ntads_s002.do?svcCde=NA&dsId=18"},"sources":["https://registry.opendata.aws/copernicus-dem/","https://download.geofabrik.de/asia/south-korea.html"],"licenses":{"elevation":"Copernicus DEM licence; see raw/metadata/copernicus-readme.html","osm":"ODbL 1.0; attribution: OpenStreetMap contributors / Geofabrik"},"downloads":receipts,"failures":[],"status":"in_progress","bbox":bbox,"selected_elevation_tiles":tiles});
+    let mut manifest = json!({"region":"South Korea","coverage_basis":"Geofabrik South Korea extract polygon; not a legal boundary","elevation_type":"DSM; includes vegetation/building surfaces, not bare-earth DTM","resolution":"1 arc-second (nominal 30 m)","horizontal_crs":"EPSG:4326","vertical_datum":"EGM2008; verify with product documentation","elevation_source_release":"Copernicus DEM 2021 AWS release","building_source":"OpenStreetMap via Geofabrik; height/levels only where contributed","sources":["https://registry.opendata.aws/copernicus-dem/","https://download.geofabrik.de/asia/south-korea.html"],"licenses":{"elevation":"Copernicus DEM licence; see raw/metadata/copernicus-readme.html","osm":"ODbL 1.0; attribution: OpenStreetMap contributors / Geofabrik"},"downloads":receipts,"failures":[],"status":"in_progress","bbox":bbox,"selected_elevation_tiles":tiles});
     write_json(root.join("metadata.json"), &manifest)?;
     let queue = Arc::new(Mutex::new(std::mem::take(&mut jobs)));
     let (sender, receiver) = std::sync::mpsc::channel();
@@ -312,140 +341,6 @@ pub fn download(root: &Path, snapshot: &str, workers: usize) -> Result<()> {
     );
     write_json(root.join("metadata.json"), &manifest)?;
     ensure!(!failed, "Some public downloads failed; see metadata.json");
-    Ok(())
-}
-pub fn prepare(root: &Path, pbf: &Path) -> Result<()> {
-    let meta = read_json(root.join("metadata.json"))?;
-    ensure!(
-        meta["status"] == "public_sources_downloaded",
-        "Finish downloads before processing"
-    );
-    let out = root.join("processed");
-    fs::create_dir_all(&out)?;
-    let mosaic = Mosaic::open(&root.join("raw/elevation"))?;
-    let mut tiles = Vec::new();
-    for r in &mosaic.rasters {
-        let values = r.decode()?;
-        let min = values.iter().copied().fold(f32::INFINITY, f32::min);
-        let max = values.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-        tiles.push(json!({"file":r.path.file_name().unwrap().to_string_lossy(),"width":r.width,"height":r.height,"dtype":"float32","crs":"EPSG:4326","bounds":[r.west,r.north-r.height as f64*r.step,r.west+r.width as f64*r.step,r.north],"minimum_surface_elevation_m":min,"maximum_surface_elevation_m":max}));
-    }
-    let west = mosaic
-        .rasters
-        .iter()
-        .map(|r| r.west)
-        .fold(f64::INFINITY, f64::min);
-    let north = mosaic
-        .rasters
-        .iter()
-        .map(|r| r.north)
-        .fold(f64::NEG_INFINITY, f64::max);
-    let east = mosaic
-        .rasters
-        .iter()
-        .map(|r| r.west + r.width as f64 * r.step)
-        .fold(f64::NEG_INFINITY, f64::max);
-    let south = mosaic
-        .rasters
-        .iter()
-        .map(|r| r.north - r.height as f64 * r.step)
-        .fold(f64::INFINITY, f64::min);
-    let step = mosaic.rasters[0].step;
-    let width = ((east - west) / step).round() as usize;
-    let height = ((north - south) / step).round() as usize;
-    let mut vrt = format!(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\"?><VRTDataset rasterXSize=\"{width}\" rasterYSize=\"{height}\"><SRS>EPSG:4326</SRS><GeoTransform>{west},{step},0,{north},0,-{step}</GeoTransform><VRTRasterBand dataType=\"Float32\" band=\"1\"><NoDataValue>nan</NoDataValue>"
-    );
-    for r in &mosaic.rasters {
-        let name = r.path.file_name().unwrap().to_string_lossy();
-        ensure!(
-            !name.contains(['<', '>', '&', '\"']),
-            "Invalid raster filename"
-        );
-        vrt.push_str(&format!("<SimpleSource><SourceFilename relativeToVRT=\"1\">../raw/elevation/{name}</SourceFilename><SourceBand>1</SourceBand><SrcRect xOff=\"0\" yOff=\"0\" xSize=\"3600\" ySize=\"3600\"/><DstRect xOff=\"{}\" yOff=\"{}\" xSize=\"3600\" ySize=\"3600\"/></SimpleSource>",((r.west-west)/step).round(),((north-r.north)/step).round()));
-    }
-    vrt.push_str("</VRTRasterBand></VRTDataset>");
-    write(out.join("terrain.vrt"), vrt)?;
-    let objects = osm::building_objects(pbf)?;
-    let partial = out.join("buildings.geojson.part");
-    let mut output = BufWriter::new(fs::File::create(&partial)?);
-    output.write_all(b"{\"type\":\"FeatureCollection\",\"features\":[\n")?;
-    let mut counts = json!({"building_areas_seen":0,"building_features":0,"geometry_failures":0,"features_with_height_m":0,"features_with_levels_tag":0,"features_with_unparsed_height":0,"features_with_missing_height":0});
-    let mut geometry_failures = Vec::new();
-    let mut first = true;
-    for obj in objects.values() {
-        let (geometry, kind, id) = match obj {
-            osmpbfreader::OsmObj::Way(w)
-                if w.nodes.len() >= 4
-                    && w.nodes.first() == w.nodes.last()
-                    && (w.tags.get("building").is_some_and(|v| v != "no")
-                        || w.tags.get("building:part").is_some_and(|v| v != "no")) =>
-            {
-                let points = osm::coordinates(w, &objects)?;
-                let ring = geo::LineString::from(
-                    points.into_iter().map(|p| (p[0], p[1])).collect::<Vec<_>>(),
-                );
-                (
-                    Ok(geo::MultiPolygon(vec![geo::Polygon::new(ring, vec![])])),
-                    "way",
-                    w.id.0,
-                )
-            }
-            osmpbfreader::OsmObj::Relation(r)
-                if r.tags.get("building").is_some_and(|v| v != "no")
-                    || r.tags.get("building:part").is_some_and(|v| v != "no") =>
-            {
-                (osm::relation_polygon(r, &objects), "relation", r.id.0)
-            }
-            _ => continue,
-        };
-        counts["building_areas_seen"] = json!(counts["building_areas_seen"].as_u64().unwrap() + 1);
-        let geometry = match geometry {
-            Ok(g) => g,
-            Err(error) => {
-                geometry_failures
-                    .push(json!({"building_id":format!("{kind}/{id}"),"error":error.to_string()}));
-                counts["geometry_failures"] =
-                    json!(counts["geometry_failures"].as_u64().unwrap() + 1);
-                continue;
-            }
-        };
-        let tags = obj.tags();
-        let raw = tags.get("height").map(|v| v.as_str());
-        let height = meters(&json!(raw)).filter(|v| *v > 0.);
-        let feature = json!({"type":"Feature","geometry":geojson::Geometry::from(&geometry),"properties":{"building_id":format!("{kind}/{id}"),"source":"OpenStreetMap","building":tags.get("building").map(|v|v.as_str()),"building_part":tags.get("building:part").map(|v|v.as_str()),"name":tags.get("name").map(|v|v.as_str()),"height_m":height,"height_raw":raw,"height_source":height.map(|_|"OSM height tag"),"height_estimated":false,"building_levels_raw":tags.get("building:levels").map(|v|v.as_str()),"min_height_raw":tags.get("min_height").map(|v|v.as_str()),"ground_elevation_m":null}});
-        if !first {
-            output.write_all(b",\n")?;
-        }
-        serde_json::to_writer(&mut output, &feature)?;
-        first = false;
-        for (key, flag) in [
-            ("building_features", true),
-            ("features_with_height_m", height.is_some()),
-            (
-                "features_with_levels_tag",
-                tags.get("building:levels").is_some(),
-            ),
-            (
-                "features_with_unparsed_height",
-                raw.is_some() && height.is_none(),
-            ),
-            ("features_with_missing_height", height.is_none()),
-        ] {
-            if flag {
-                counts[key] = json!(counts[key].as_u64().unwrap() + 1);
-            }
-        }
-    }
-    output.write_all(b"\n]}\n")?;
-    output.flush()?;
-    drop(output);
-    fs::rename(partial, out.join("buildings.geojson"))?;
-    counts["output_bytes"] = json!(fs::metadata(out.join("buildings.geojson"))?.len());
-    write_json(
-        root.join("quality_report.json"),
-        &json!({"elevation_tiles":tiles,"building_source":"OSM; contributed tags, not official surveyed heights","buildings_crs":"EPSG:4326","heights_inferred_from_levels":false,"ground_elevation_sampled":false,"official_buildings_downloaded":false,"buildings":counts,"geometry_failures":geometry_failures,"terrain_vrt":{"width":width,"height":height,"crs":"EPSG:4326","nodata":"NaN"},"generator":"wgpu-map-data Rust"}),
-    )?;
     Ok(())
 }
 #[cfg(test)]
