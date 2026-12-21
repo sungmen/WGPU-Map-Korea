@@ -37,6 +37,16 @@ flowchart LR
   pages --> js
 ```
 
+## 주요 개발 단계
+
+전체 이력은 [커밋 목록](https://github.com/sungmen/WGPU-Map-Korea/commits/main/)에 있다.
+
+1. **WebGPU 렌더러 (2026-10):** 카메라에 걸린 타일만 받아 그리는 wgpu 스트리밍을 만들고 [`8ef4c63`](https://github.com/sungmen/WGPU-Map-Korea/commit/8ef4c63ddbd96f71ff0fcf4e51c93cdd3315ea44), Python 자료 가공을 Rust로 옮겼다 [`7329fdf`](https://github.com/sungmen/WGPU-Map-Korea/commit/7329fdfc0fd8d88148f7e7b0219568e2cecc7653).
+2. **서울에서 전국으로 (2026-10):** 전국 타일 원점과 압축 건물 렌더링 [`afb2ba0`](https://github.com/sungmen/WGPU-Map-Korea/commit/afb2ba0ae593a407b0be247b688ab53e3a5ebc21), 건물별 화면 오차 LOD [`a7fb00b`](https://github.com/sungmen/WGPU-Map-Korea/commit/a7fb00b56a211a7c832a1f2c4171ed70eed34b59).
+3. **배포 안정화 (2026-11):** 멈춘 자료 요청의 시간 제한과 재시도 [`8f20381`](https://github.com/sungmen/WGPU-Map-Korea/commit/8f20381e95a72ba204a8df3a5aaa7704890bdf3b), GitHub Pages용 단독 패키징 [`877d80c`](https://github.com/sungmen/WGPU-Map-Korea/commit/877d80c4f99a102484df6a67500b32cea5cf6dbe).
+4. **지도 도구 (2026-12):** 장소·역·도로명 검색 [`79ab9a0`](https://github.com/sungmen/WGPU-Map-Korea/commit/79ab9a0fb848b65155b59b103f03437b464f02fc), 자동차 길찾기와 즐겨찾기 [`46782db`](https://github.com/sungmen/WGPU-Map-Korea/commit/46782db47bd958f10ef2d9b0ed4be6a9895c31ab).
+5. **전국판 경량화 (2026-12):** 건물 청크를 압축 외곽선 파일 하나로 묶고 [`447d1c7`](https://github.com/sungmen/WGPU-Map-Korea/commit/447d1c785962b41b4858ceb6e534f9e0eaa96b13) 전국판을 v6로 바꿨으며 [`f3bd1ec`](https://github.com/sungmen/WGPU-Map-Korea/commit/f3bd1ecd74225b849ba66c884cf01e0ba30a9ce7), 한 번 받은 자료는 브라우저 캐시에 둔다 [`30075a5`](https://github.com/sungmen/WGPU-Map-Korea/commit/30075a525b2fc72eff4c5585a4f9ddcb647ca57f).
+
 ## 로컬 실행
 
 게시본이 들어 있는 `site` 브랜치를 받아 정적 서버로 연다.
